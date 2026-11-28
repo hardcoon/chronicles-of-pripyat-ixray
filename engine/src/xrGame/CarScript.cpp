@@ -34,6 +34,8 @@ void CCar::script_register(lua_State *L)
 		.def("weapon_inventory_ammo", &CCar::WeaponInventoryAmmo)
 		// COP_ENGINE_PATCH: COP-ENG-205 - read-only operator context for native QA/scripts.
 		.def("weapon_external_view_active", &CCar::IsWeaponExternalView)
+		// COP_ENGINE_PATCH: COP-ENG-289 - query the holder's actual camera.
+		.def("is_first_person_camera", &CCar::HUDView)
 		.def("CurrentVel",		&CCar::CurrentVel)
 		// COP_ENGINE_PATCH: COP-ENG-240 - explicit, validated car-only transaction.
 		.def("travel_route_begin", &CCar::TravelRouteBegin)

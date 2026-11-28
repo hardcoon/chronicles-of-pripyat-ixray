@@ -106,6 +106,23 @@ void CSoundRender_Emitter::switch_to_3D()
 	b2D 						= FALSE;											
 }
 
+void CSoundRender_Emitter::set_vehicle_radio_mix(const Fvector& position, bool listener_relative, float volume)
+{
+	const float level = _valid(volume) ? clampr(volume, 0.f, 3.f) : 0.f;
+	set_volume(_min(level, 1.f));
+	vehicle_radio_boost = _max(level, 1.f);
+
+	const bool use_relative = listener_relative || source()->channels_num() == 2;
+	if (use_relative && !b2D)
+		switch_to_2D();
+	else if (!use_relative && b2D)
+	{
+		switch_to_3D();
+		set_priority(1.f);
+	}
+	set_position(use_relative ? Fvector().set(0.f, 0.f, 0.f) : position);
+}
+
 u32	CSoundRender_Emitter::play_time	( )
 { 
 	if(m_current_state==stPlaying				|| 

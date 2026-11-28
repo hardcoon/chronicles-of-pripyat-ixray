@@ -503,6 +503,7 @@ void get_files_list(xr_vector<shared_str>& files, LPCSTR dir, LPCSTR file_ext)
 #include "UIGameCustom.h"
 #include "HUDManager.h"
 #include "save_path251.h"
+#include "automatic_save_user_name.h"
 
 class CCC_ALifeSave : public IConsole_Command
 {
@@ -558,7 +559,7 @@ public:
 		if (!xr_strlen(S)) {
 
 			++m_iQuickSave;
-			xr_sprintf(S, "%s - %s [%i]", Core.UserName, g_pStringTable->translate("quicksave").c_str(), m_iQuickSave);
+			xr_sprintf(S, "%s - %s [%i]", automatic_save_user_name().c_str(), g_pStringTable->translate("quicksave").c_str(), m_iQuickSave);
 			if (m_iQuickSave >= m_iQuickSavesCount)
 			{
 				m_iQuickSave = 0;

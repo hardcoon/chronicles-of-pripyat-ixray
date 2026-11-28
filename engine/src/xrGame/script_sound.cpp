@@ -9,6 +9,7 @@
 #include "StdAfx.h"
 #include "script_sound.h"
 #include "../xrSound/UserMusic183.h"
+#include "../xrSound/VehicleRadioSound.h"
 #include "script_game_object.h"
 #include "GameObject.h"
 #include "ai_space.h"
@@ -60,6 +61,11 @@ void CScriptSound::PlayAtPos		(CScriptGameObject *object, const Fvector &positio
 	THROW3						(m_sound._handle(),"There is no sound",*m_caSoundToPlay);
 //	Msg							("%6d : CScriptSound::Play (%s), delay %f, flags %d",m_sound._handle()->file_name(),delay,flags);
 	m_sound.play_at_pos			((object) ? &object->object() : nullptr, position,flags,delay);
+}
+
+void CScriptSound::SetVehicleRadioMix(const Fvector& position, bool listener_relative, float volume)
+{
+	xrVehicleRadioSetMix(m_sound, position, listener_relative, volume);
 }
 
 void CScriptSound::PlayNoFeedback	(CScriptGameObject *object,	u32 flags/*!< Looping */, float delay/*!< Delay */, Fvector pos, float vol)

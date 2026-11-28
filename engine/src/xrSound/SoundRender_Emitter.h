@@ -8,7 +8,9 @@
 class CSoundRender_Emitter : public CSound_emitter
 {
 	float						starting_delay;
+	float						vehicle_radio_boost = 1.f;
 public:
+	void set_vehicle_radio_mix(const Fvector& position, bool listener_relative, float volume);
 	enum State
 	{
 		stStopped		= 0,

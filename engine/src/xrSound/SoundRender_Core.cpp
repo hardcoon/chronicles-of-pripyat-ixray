@@ -11,6 +11,7 @@
 #include "SoundRender_Source.h"
 #include "UserMusic183.h"
 #include "SoundRender_Emitter.h"
+#include "VehicleRadioSound.h"
 #include <AL/efx.h>
 
 int		psSoundTargets			= 256 - 32;
@@ -33,6 +34,15 @@ float	psSoundVPlayers = 1.f;
 
 CSoundRender_Core*				SoundRender = nullptr;
 CSound_manager_interface*		Sound		= nullptr;
+
+// COP_ENGINE_PATCH: COP-ENG-289 - change one live emitter without rewinding its stream.
+void xrVehicleRadioSetMix(ref_sound& sound, const Fvector& position, bool listener_relative, float volume)
+{
+	if (!Sound || Sound->i_locked())
+		return;
+	if (auto* emitter = static_cast<CSoundRender_Emitter*>(sound._feedback()))
+		emitter->set_vehicle_radio_mix(position, listener_relative, volume);
+}
 
 CSoundRender_Core::CSoundRender_Core	()
 {

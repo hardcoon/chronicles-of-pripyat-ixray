@@ -36,6 +36,7 @@ public:
 	IC		void				SetPosition			(const Fvector &position);
 	IC		void				SetFrequency		(float frequency);
 	IC		void				SetVolume			(float volume);
+	void SetVehicleRadioMix(const Fvector& position, bool listener_relative, float volume);
 	IC		const CSound_params	*GetParams			();
 	IC		void				SetParams			(CSound_params *sound_params);
 			void				SetMinDistance		(const float fMinDistance);
