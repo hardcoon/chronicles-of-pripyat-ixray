@@ -1,13 +1,13 @@
 # Localization guide
 
-Chronicles of Pripyat ships Russian (`rus`), English (`eng`), and French (`fra`). French is bundled as a separate IX-Ray addon at `ixr_addons/~pf-french`. New languages can use the same addon layout. Use a current build for the latest string IDs. UTF-8 localization support shipped with `2026.11.22-dev.116`. [Dev release notes](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases/tag/dev-2026.08.26.1)
+Chronicles of Pripyat ships Russian (`rus`), English (`eng`), French (`fra`), and Simplified Chinese (`chs`). French is bundled as a separate IX-Ray addon at `ixr_addons/~pf-french`. New languages can use the same addon layout. Use a current build for the latest string IDs. UTF-8 localization support shipped with `2026.11.22-dev.116`. [Dev release notes](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases/tag/dev-2026.08.26.1)
 
 ## Localization changes
 
 This log starts after the [dev.126 translation inventory](#translation-files-in-20261126-dev126). Each game version has its own collapsible entry, even if no localization files changed. The entry lists added, changed, and removed localization files by locale and installed path, including files installed by the launcher but not tracked in Git. Newer versions go first. A new translation may reuse an existing string ID from another language; it is not necessarily a new game string. Git-only source changes stay under Unreleased until they ship.
 
 <details>
-<summary>Unreleased — optional Simplified Chinese menu support</summary>
+<summary>2026.11.29-dev.131</summary>
 
 ### Simplified Chinese (chs)
 
@@ -18,7 +18,7 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 - Added `pf_fa_localization_credit_chs` to thank ALittleHuman in the menu.
 - Added seven dialog labels: `pf_fa_back_plain`, `pf_fa_delete`, `pf_fa_load`, `pf_fa_load_title`, `pf_fa_save`, `pf_fa_save_title`, `pf_fa_settings_title`.
 - Added 92 settings labels:
-+  - `pf_fa_opt_mm_mp_cancel`, `pf_fa_opt_pf_ui_enable_developer_mode`, `pf_fa_opt_renderer_r4`, `pf_fa_opt_ui_mm_aberration`, `pf_fa_opt_ui_mm_action`
+  - `pf_fa_opt_mm_mp_cancel`, `pf_fa_opt_pf_ui_enable_developer_mode`, `pf_fa_opt_renderer_r4`, `pf_fa_opt_ui_mm_aberration`, `pf_fa_opt_ui_mm_action`
   - `pf_fa_opt_ui_mm_advanced`, `pf_fa_opt_ui_mm_alternative`, `pf_fa_opt_ui_mm_anisotropic`, `pf_fa_opt_ui_mm_apply`, `pf_fa_opt_ui_mm_bobbing_factor`
   - `pf_fa_opt_ui_mm_brightness`, `pf_fa_opt_ui_mm_cancel`, `pf_fa_opt_ui_mm_cas_sharpening`, `pf_fa_opt_ui_mm_contrast`, `pf_fa_opt_ui_mm_controls`
   - `pf_fa_opt_ui_mm_crosshair_distance`, `pf_fa_opt_ui_mm_crouch_toggle`, `pf_fa_opt_ui_mm_default`, `pf_fa_opt_ui_mm_detail_density`, `pf_fa_opt_ui_mm_dof`
@@ -38,7 +38,222 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
   - `pf_fa_opt_ui_mm_vis_distance`, `pf_fa_opt_ui_mm_volumetric_light`, `pf_fa_opt_ui_mm_vsync`, `pf_fa_opt_ui_mm_wpn_aim_toggle`, `pf_fa_opt_ui_rs_device_active`
   - `pf_fa_opt_ui_rs_fps_show`, `pf_fa_opt_ui_st_disable_hud`
 
-These 117 entries are in the source changes, not a shipped game update. They do not register Chinese by themselves. The client-side IRC change keeps Chinese text in UTF-8 in both PDA layouts; it does not change the network protocol. The external addon and its fonts are separate.
+The 117 custom menu entries and the Simplified Chinese addon are included in both the full game and the delta from dev.130. The client-side IRC change keeps Chinese text in UTF-8 in both PDA layouts; it does not change the network protocol. Strings without a Chinese translation fall back to English when the same ID exists.
+
+### Localization files in this release
+
+- Added: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/chs/zz_pf_field_archive.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_characters_zzzz_pf_console_cleanup_windows1251.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_dialogs_zaton_stcopwp.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_items_weapons_pf_attachment_compat.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_items_weapons_stcopwp_pf_attachment_compat.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_lz_iwp_flyaga_zzzz_pf_item_use_encoding.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_lz_new_mechanics_pf_anomalous_boots.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_lz_new_mechanics_pf_hf_repair.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_lz_new_mechanics_zzzz_pf_item_use_encoding.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_pf_door_qa_zzzz_pf_item_use_encoding.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_pf_npc_editor_zzzz_pf_item_use_encoding.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_pf_qa_point_logger_zzzz_pf_item_use_encoding.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_pf_scientist_bunker_zzzz_pf_item_use_encoding.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_pf_stash_qa_zzzz_pf_item_use_encoding.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_st_pripyat_full_iwp_zzzz_pf_console_cleanup_windows1251.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_ixray_zzzz_pf_console_cleanup_utf8.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_ixray_zzzz_pf_console_cleanup_windows1251.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_keybinding_pf_vehicle_radio.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_keybinding_zzzz_pf_console_cleanup_utf8.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_loadscreen_zzzz_pf_console_cleanup_utf8.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_mm_zzzz_pf_console_cleanup_utf8.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_mm_zzzz_pf_console_cleanup_windows1251.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_other_zzzz_pf_console_cleanup_windows1251.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_pda_pf_pa_loners.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_screen_zzzz_pf_console_cleanup_utf8.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/mod_ui_st_screen_zzzz_pf_console_cleanup_windows1251.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/pf_news_debug.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_achievement.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_characters.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_cop_armor_indicators.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_dcp_vehicle_ammo.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_dialog_manager.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_dialogs.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_dialogs_jupiter.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_dialogs_pripyat.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_dialogs_zaton.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_generate_fnames.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_generate_snames.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_artefacts.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_dead_air_letters.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_equipment.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_mutant_parts_lz_nm.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_outfit.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_quest.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_weapons.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_weapons_stcopwp.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_items_weapons_upgrades.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_itm_minimod_lz_nm.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_land_names.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_detector_batteries.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_dynamic_surge_cover.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_iwp_flyaga.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_iwp_gasmasks.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_new_mechanics.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_nlc_art_cooking.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_nlc_artifact_ui_labels.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_nlc_natural_artifacts.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_orders_field_supplies.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_orders_natural_artifacts.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_pda_hacking.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_lz_pripyat_city_notes.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_mp_mapdesc.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_mp_speechmenu.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_mp_teamdesc.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_accessibility_captions.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_active_metal_detectors.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_anomalous_boots.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_anomalous_upgrades.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_anomaly_scanner.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_beacon_dialogs.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_beacon_locator.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_beacon_safe_travel.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_binocular.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_bodycam.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_buffer.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_camera.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_chs_name.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_city_horrors.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_copyright_music.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_developer_achievement.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_developer_mode.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_door_qa.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_dynamic_hud.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_dynamic_stashes.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_emission_lamps.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_f1_item_spawner.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_garland.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_guardian_city_notes.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hawaiian_stash_sales.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_appliances.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_building.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_bulb.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_campfire_cooking.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_campfires.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_cooked_meat.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_encyclopedia.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_even_more_items.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_expansion.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_expansion_items.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_furniture.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_furniture_items.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_interaction.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_map.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_map2.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_map3.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_native_doors.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_nf.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_online_tv.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_radio_controls.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_radio_playlists.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_raw_meat.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_stock.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_workbench.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_interiors.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_inventory_ui_dialogs.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_irc_channel_controls.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_irc_chat.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_irc_multichannel.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_irc_network.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_irc_npcs.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_irc_profiles.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_irc_translate.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_jump_isolator.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_lore_coordinates.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_metal_detector.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_metal_part_repair_balance.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_minimap_settings.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_mod_options.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_monolith_hello.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_nes.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_nocturne.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_nocturne_route.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_novikov_anomaly_dialog.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_novikov_upgrade_access.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_npc_editor.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_ns.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_on_the_edge.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pa_dialogs.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pa_help.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pa_options.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pa_rumors.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_paq.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_past_memorial.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pda3d.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pda_achievements.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pda_hacking_boot_ui.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pda_player_stats.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_pda_vip.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_photo_cards.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_photographer.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_proc_group_markers.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_puzzles.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_puzzles_net.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_puzzles_solo.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_puzzles_unequal.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_puzzles_wordle.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_qa_point_logger.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_quest_statistics_fixes.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_runtime_editor.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_save_integrity.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_scientist_bunker.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_shift_transfer.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_sleep_timelapse.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_sleepbag_balance.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_smoke.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_sss.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_st_watch.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_stash_encyclopedia.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_stash_qa.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_stash_settings.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_story_continuation.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_story_documents.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_story_encounter.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_thirst.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_transparent_ui.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_travel.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_trees.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_unique_keys.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_user_gps.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_user_map_filter.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_user_map_markers.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_vehicle_hud.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_vehicle_service.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_vehicle_settings.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_video_settings.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_yanov.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_yanov_freedom_residents.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_yanov_nimble.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_yanov_nitro_services.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_yanov_radio.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pf_yanov_savka.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pripyat_full_iwp.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_pripyat_full_stashes.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_quests_general.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_quests_jupiter.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_quests_pripyat.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_quests_zaton.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/st_subtitles.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_credits.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_inventory.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_ixray.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_keybinding.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_loadscreen.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_mm.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_mp.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_other.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_pda.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/ui_st_screen.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/zz_pripyat_full_overrides.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/zzz_pf_experimental_far_view.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/zzz_pf_stash_statistics.xml`
+- Added: `ixr_addons/~pf-chs/configs/text/chs/zzzz_pf_vehicle_keybindings.xml`
 
 </details>
 
@@ -202,11 +417,11 @@ Updated existing in-game IRC translations:
 
 [Browse the French addon](ixr_addons/~pf-french)
 
-## Optional Simplified Chinese addon
+## Bundled Simplified Chinese addon
 
 [ALittleHuman's Simplified Chinese addon](https://github.com/ALittleHuman/STALKER-Localization-Toolkit-2.x/releases/tag/chop_chs_localization) was prepared against `2026.11.26-dev.126`. It uses `ixr_addons/~pf-chs`, locale ID `chs`, UTF-8 XML tables, and locale-specific fonts. Later game builds can add or change strings; a missing translation falls back to the English entry with the same ID when it exists.
 
-The game's optional CHS menu support provides the flag artwork, a separator, the Chinese menu labels, and the translation credit. It does not bundle the full language addon, its DLTX registration, or its fonts. In builds with this support, the flag and separator appear only if the game sees `configs/mod_system_pf_chs.ltx` from the installed addon. Clicking the flag selects `chs`. When adapting an older package, keep the current game's main-menu scripts and layouts.
+Starting with `2026.11.29-dev.131`, the full game and the delta bundle `~pf-chs`, its DLTX registrations, Chinese text, and locale-specific Pripyat Han TTFs made from [Noto Sans CJK SC](https://github.com/notofonts/noto-cjk/tree/Sans2.004). The [SIL Open Font License](ixr_addons/~pf-chs/OFL-Noto-CJK.txt) is included. No separate download or Windows font is required. In the main menu, click the Chinese flag to select `chs`. The default language is unchanged. The flag appears only if the game can see `configs/mod_system_pf_chs.ltx`. Keep the current game's scripts and layouts if you also maintain an external translation.
 
 ### Patch the original dev.126 addon
 
@@ -225,7 +440,7 @@ If the check fails, use a fresh copy of the specified archive. Do not apply the 
 
 ### 1. Choose a locale and create the folders
 
-Use a short lowercase locale ID. Use it consistently in the language list, the text directory, and the font directory. This example uses `chs` for Simplified Chinese, as in the optional addon. Use a different ID for a separate locale such as Traditional Chinese.
+Use a short lowercase locale ID. Use it consistently in the language list, the text directory, and the font directory. This example uses `chs` for Simplified Chinese, as in the bundled addon. Use a different ID for a separate locale such as Traditional Chinese.
 
 Here is a minimal layout for a Simplified Chinese addon.
 
