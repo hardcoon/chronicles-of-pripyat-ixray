@@ -84,15 +84,21 @@ function notify(id)
         game.translate_string(id),"pf_news_item_received",0,3000) end
 end
 
+local function initial_state(section,entry)
+    local own={section=section,is_on=false,condition=1,channel=1,volume=.5}
+    if entry and entry.kind=="radio" then own.collection="yanov";own.track=1 end
+    return own
+end
+
 function state(id)
     local object=simulator_object(id)
     if not object then return nil end
     local section=object:section_name()
-    if not definition(section) and not catalog.by_item[section] then return nil end
+    local entry=definition(section)
+    if not entry and not catalog.by_item[section] then return nil end
     local own=data[id]
     if not own or own.section~=section then
-        own={section=section,is_on=false,condition=1,channel=1,volume=.5}
-        if definition(section) and definition(section).kind=="radio" then own.collection="yanov";own.track=1 end
+        own=initial_state(section,entry)
         data[id]=own
     end
     return own
@@ -147,21 +153,14 @@ local function configure_light(object,entry,mode)
         (not mode and definition.has_shadows=="true")),"invalid_light_properties")
 end
 
-function create_placed(pose,item_id,world_section)
-    local sim=alife()
-    local source=simulator_object(item_id)
-    local entry=source and catalog.by_item[source:section_name()]
-    if not sim or not entry or not db.actor or tonumber(source.parent_id)~=db.actor:id() then return nil,"source_lost" end
-    if world_section and world_section~=entry.object then
-        local variant=catalog.by_object[world_section]
-        if not variant or variant.item~=entry.item or not entry.variants or
-            entry.variants[variant.variant]~=world_section then return nil,"invalid_variant" end
-        entry=variant
-    end
+local function spawn_placed(sim,pose,entry,source)
     if not pose or
         not pf_runtime_editor_geometry.finite(pose.position) or
         not pf_runtime_editor_geometry.finite(pose.rotation) then return nil,"invalid_pose" end
-    local previous=state(item_id)
+    local item_id=source and source.id
+    local previous
+    if item_id then previous=state(item_id)
+    else previous=initial_state(entry.item) end
     if entry.kind=="radio" and previous then pf_hf_media.radio_selection(previous) end
     local object
     local ok,err=pcall(function()
@@ -178,7 +177,12 @@ function create_placed(pose,item_id,world_section)
             object.m_level_vertex_id=pose.level_vertex_id
             object.m_game_vertex_id=pose.game_vertex_id
         end
-        if entry.kind=="light" then configure_light(object,entry,light_mode(entry.item,item_id)) end
+        local mode
+        if entry.kind=="light" then
+            mode=light_mode(entry.item,item_id)
+            configure_light(object,entry,mode)
+        end
+        if not source then data[object.id]=initial_state(entry.object,entry) end
         local own=state(object.id)
         own.condition=entry.kind=="light" and 1 or (previous and previous.condition or 1)
         own.channel=previous and previous.channel or 1
@@ -187,15 +191,36 @@ function create_placed(pose,item_id,world_section)
         own.collection=previous and previous.collection or "yanov"
         if entry.kind=="radio" then pf_hf_media.radio_copy_settings(previous,own) end
         own.cooking_charge=previous and previous.cooking_charge or 0
-        if entry.kind=="light" then own.light_mode=light_mode(entry.item,item_id) end
-        sim:release(source,true)
+        if entry.kind=="light" then own.light_mode=mode end
+        if source then sim:release(source,true) end
     end)
     if not ok then
         if object then data[object.id]=nil;pcall(function() sim:release(object,true) end) end
         return nil,tostring(err)
     end
-    data[item_id]=nil;pending[item_id]=nil
+    if item_id then data[item_id]=nil;pending[item_id]=nil end
     return object.id
+end
+
+function create_placed(pose,item_id,world_section)
+    local sim=alife()
+    local source=simulator_object(item_id)
+    local entry=source and catalog.by_item[source:section_name()]
+    if not sim or not entry or not db.actor or tonumber(source.parent_id)~=db.actor:id() then return nil,"source_lost" end
+    if world_section and world_section~=entry.object then
+        local variant=catalog.by_object[world_section]
+        if not variant or variant.item~=entry.item or not entry.variants or
+            entry.variants[variant.variant]~=world_section then return nil,"invalid_variant" end
+        entry=variant
+    end
+    return spawn_placed(sim,pose,entry,source)
+end
+
+function create_layout_object(pose,world_section)
+    local sim=alife()
+    local entry=catalog.by_object[world_section]
+    if not sim or not entry then return nil,"placement_unavailable" end
+    return spawn_placed(sim,pose,entry)
 end
 
 function prepare_copy(section,excluded_item_id)

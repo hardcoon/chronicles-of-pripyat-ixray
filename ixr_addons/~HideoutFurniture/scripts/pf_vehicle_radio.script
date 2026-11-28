@@ -1,4 +1,4 @@
--- The furniture player, with independent per-car save data and 3D steering-wheel audio.
+-- The furniture player, with independent per-car save data and a driver-only listening mode.
 local data={}
 local players={}
 local token=nil
@@ -10,15 +10,15 @@ local function is_car(object)
     local class=object:clsid()
     return class==clsid.car or (clsid.car_s and class==clsid.car_s)
 end
-function available(id)
-    local actor=db.actor
-    local object=actor and actor:alive() and actor:IsInCar() and actor:get_attached_vehicle()
-    return is_car(object) and object:id()==id and object:get_car():GetfHealth()>0
-end
 local function mounted_car()
     local actor=db.actor
     local object=actor and actor:alive() and actor:IsInCar() and actor:get_attached_vehicle()
-    if is_car(object) and object:get_car():GetfHealth()>0 then return object end
+    local car=is_car(object) and object:get_car()
+    if car and car:GetfHealth()>0 then return object,car end
+end
+function available(id)
+    local object=mounted_car()
+    return object~=nil and object:id()==id
 end
 function state(id)
     local object=level.object_by_id(id)
@@ -82,14 +82,16 @@ function handle_input(event,key,action)
     if not object then return false end
     release_driving_controls()
     return ui_pf_hf_media.show(object:id(),"radio",{state=state(object:id()),
-        available=available,close_key=key})
+        available=available,close_key=key,max_volume=3})
 end
 function update()
     local actor=db.actor
     local sim=actor and actor:alive() and alife() or nil
     if not sim then stop_all();return end
     if token and level.editor_input_owner()~=token then token=nil end
-    if actor:IsInCar() and not level.main_input_receiver() and not pf_runtime_editor.is_active() then
+    local mounted,car=mounted_car()
+    local listener_radio_id=mounted and not car:is_first_person_camera() and mounted:id()
+    if mounted and not level.main_input_receiver() and not pf_runtime_editor.is_active() then
         if not token and level.editor_input_owner()==0 then
             local owner=level.capture_editor_input(handle_input)
             if owner and owner~=0 then token=owner end
@@ -111,7 +113,9 @@ function update()
             stop_player(id);own.is_on=false
         elseif own.is_on then
             local player=players[id] or {};players[id]=player
-            pf_hf_media.update_radio(object,player,own,sound_position(object,player))
+            local listener_relative=id==listener_radio_id
+            local position=listener_relative and object:position() or sound_position(object,player)
+            pf_hf_media.update_radio(object,player,own,position,listener_relative)
         else
             stop_player(id)
         end

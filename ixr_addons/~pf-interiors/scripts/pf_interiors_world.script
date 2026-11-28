@@ -120,7 +120,7 @@ function install(layout,mode)
     local sim,actor=alife(),db.actor
     if not sim or not actor or not actor:alive() then return false,"pf_interiors_unavailable" end
     busy=true
-    local created,temporary={},{}
+    local created={}
     local ok,detail=pcall(function()
         for index,record in ipairs(layout.objects) do
             if mode~="skip" or not matches[index] then
@@ -137,15 +137,10 @@ function install(layout,mode)
                     server.position=vec(record.position);server.angle=vec(record.rotation)
                     server.m_level_vertex_id=pose.level_vertex_id;server.m_game_vertex_id=pose.game_vertex_id
                 else
-                    -- A fresh transient furniture item uses THIS game's stock
-                    -- radio/light/door defaults, never the sender's state.
-                    local item=assert(sim:create(entry.item,actor:position(),pose.level_vertex_id,pose.game_vertex_id,actor:id()))
-                    temporary[#temporary+1]={id=item.id,section=entry.item}
-                    id,failure=pf_hf_furniture.create_placed(pose,item.id,entry.object)
+                    -- Place the world object with receiver defaults and no
+                    -- temporary inventory spawn or release during the batch.
+                    id,failure=pf_hf_furniture.create_layout_object(pose,entry.object)
                     if not id then error(failure or "placement_failed") end
-                    -- The adapter has released the source. Its numeric ID may
-                    -- immediately be reused by the next furniture object.
-                    temporary[#temporary]=nil
                     created[#created+1]=id
                 end
             end
@@ -153,14 +148,6 @@ function install(layout,mode)
     end)
     if not ok then
         for index=#created,1,-1 do pcall(release_created,created[index]) end
-    end
-    for _,record in ipairs(temporary) do
-        local item=sim:object(record.id,true)
-        if not item then pf_hf_furniture.forget(record.id)
-        elseif item:section_name()==record.section and tonumber(item.parent_id)==actor:id() then
-            pcall(function() sim:release(item,true) end)
-            pf_hf_furniture.forget(record.id)
-        end
     end
     busy=false
     if not ok then

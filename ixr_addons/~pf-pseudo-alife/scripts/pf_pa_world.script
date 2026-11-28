@@ -58,8 +58,6 @@ function impl.settings()
     cfg.escort = 2 -- Fixed user rule: exactly one scientist and two military escorts.
     cfg.mutant_min = number("pf_pa_mutant_group_plan", "min_members", 1, 1, 3)
     cfg.mutant_max = number("pf_pa_mutant_group_plan", "max_members", 3, cfg.mutant_min, 3)
-    cfg.gigant_cap = number("pf_pa_mutant_group_plan", "pseudogigant_max", 1, 0, 10)
-    cfg.chimera_cap = number("pf_pa_mutant_group_plan", "chimera_max", 2, 0, 10)
     cfg.loot = {bandage = number("pf_pa_loot", "bandage_chance", 25, 0, 100),
         provisions = number("pf_pa_loot", "provisions_chance", 20, 0, 100),
         hydration = number("pf_pa_loot", "hydration_chance", 23, 0, 100),
@@ -96,7 +94,7 @@ function impl.population_plan()
     if rt.desired then impl.sync_plan(); return end
     local signature = table.concat({rt.cfg.stalkers, rt.cfg.mutants, tostring(rt.cfg.groups),
         tostring(rt.cfg.mutant_groups), table.concat(rt.cfg.sizes, ","), table.concat(rt.cfg.weights, ","),
-        rt.cfg.mutant_min, rt.cfg.mutant_max, rt.cfg.gigant_cap, rt.cfg.chimera_cap, rt.cfg.escort}, "/")
+        rt.cfg.mutant_min, rt.cfg.mutant_max, rt.cfg.escort}, "/")
     if rt.root.population and rt.root.population.signature == signature then return end
     local plan = {signature = signature, entries = {}, groups = {}, humans = 0, mutants = 0, escorts = 0}
     local factions = {"", "d", "f", "o", "b", "e"}
@@ -154,15 +152,10 @@ function impl.population_plan()
     else
         for i = 1, rt.cfg.stalkers do group("s", "", 1) end
     end
-    local rare = {[9] = rt.cfg.chimera_cap, [10] = rt.cfg.gigant_cap}
     while plan.mutants < rt.cfg.mutants do
         local size = rt.cfg.mutant_groups and rt.cfg.mutant_min + impl.random(rt.cfg.mutant_max - rt.cfg.mutant_min + 1) - 1 or 1
-        size = math.min(size, rt.cfg.mutants - plan.mutants)
-        local pool = {}
-        for species = 1, 10 do if not rare[species] or rare[species] > 0 then pool[#pool + 1] = species end end
-        local species = pool[impl.random(#pool)]
-        if species==7 then size=math.min(size,3) elseif species==8 then size=math.min(size,2) end
-        if rare[species] then size = math.min(size, rare[species]); rare[species] = rare[species] - size end
+        local species = impl.random(10)
+        size = math.min(size, rt.cfg.mutants - plan.mutants, pf_pa_plan.mutant_group_limit(species, rt.cfg.mutant_max))
         group("m", "", size, false, species)
     end
     assert(plan.humans <= SLOTS.s, "human population plus escorts exceeds slot capacity")
@@ -267,17 +260,19 @@ function impl.sync_plan()
 end
 
 function impl.capacity(g, entry)
+    if g.kind == "m" then
+        local species = tonumber(string.match(entry.section, "^pf_pa_m_(%d%d)_"))
+        if not impl.recruit_allowed(g, species) then return false end
+    end
     if not rt.desired then return true end
-    local alive={s=0,m=0};local rare={[9]=0,[10]=0}
-    local reserve={s=0,m=0};local rare_reserve={[9]=0,[10]=0}
+    local alive = {s=0,m=0}
+    local reserve = {s=0,m=0}
     for _,records in ipairs({rt.root.slots,rt.retired or {}}) do
         for _,record in pairs(records) do
             local server=alife():object(record.id)
             if impl.identity(record,server) and server:alive() then
                 local _,kind=impl.slot_key(record.section)
                 alive[kind]=alive[kind]+1
-                local species=tonumber(string.match(record.section,"^pf_pa_m_(%d%d)_"))
-                if rare[species] then rare[species]=rare[species]+1 end
             end
         end
     end
@@ -290,20 +285,13 @@ function impl.capacity(g, entry)
             end
             if present then
                 reserve[candidate.kind]=reserve[candidate.kind]+missing
-                local item=rt.root.population.entries[candidate.members[1]]
-                local species=tonumber(string.match(item.section,"^pf_pa_m_(%d%d)_"))
-                if rare_reserve[species] then rare_reserve[species]=rare_reserve[species]+missing end
                 if candidate.id==g.id then started=true end
             end
         end
     end
     local extra=started and 0 or #g.members
     local limit=g.kind=="s" and (rt.cfg.stalkers+rt.desired.escorts) or rt.cfg.mutants
-    if alive[g.kind]+reserve[g.kind]+extra>limit then return false end
-    local species=tonumber(string.match(entry.section,"^pf_pa_m_(%d%d)_"))
-    local cap=species==9 and rt.cfg.chimera_cap or species==10 and rt.cfg.gigant_cap
-    if cap and rare[species]+rare_reserve[species]+extra>cap then return false end
-    return true
+    return alive[g.kind]+reserve[g.kind]+extra<=limit
 end
 
 -- The facade injects a settings snapshot and pure desired recipes only on change.
@@ -1145,13 +1133,8 @@ end
 function impl.recruit_allowed(g, label)
     if g.kind=="s" then return true end
     local size = #g.members
-    if label==10 then return size==1 end
-    if label==9 then
-        return size<=math.max(1,rt.cfg.chimera_cap-rt.overrides.mutant_chimera+1)
-    end
-    local maximum=rt.overrides.mutant_group_max
-    if label==7 then maximum=math.min(maximum,3) elseif label==8 then maximum=math.min(maximum,2) end
-    return size>=1 and size<=maximum
+    local maximum = rt.overrides and rt.overrides.mutant_group_max or rt.cfg.mutant_max
+    return size >= 1 and size <= pf_pa_plan.mutant_group_limit(label, maximum)
 end
 
 function impl.shuffle_recruits(pool)

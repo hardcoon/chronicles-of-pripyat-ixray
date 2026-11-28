@@ -88,13 +88,112 @@ function apply_wear(actor,damage)
         end
     end,actor)
 end
+-- Collision landing checks retained from the active beacon implementation.
+local BEACON_LANDING = {
+	radii = {0.7, 1.5, 3, 5, 7.5, 10},
+	directions = {{1, 0}, {0.70710678, 0.70710678}, {0, 1}, {-0.70710678, 0.70710678},
+		{-1, 0}, {-0.70710678, -0.70710678}, {0, -1}, {0.70710678, -0.70710678}},
+	footprint = {-0.35, 0, 0.35},
+	body_heights = {0.2, 0.9, 1.7},
+	max_radius_sqr = 100,
+	min_radius_sqr = 0.36,
+	max_height_difference = 0.75,
+	floor_probe_up = 0.5,
+	floor_probe_range = 1,
+	floor_vertex_tolerance = 0.4,
+	floor_spread = 0.22,
+	lift = 0.15,
+	headroom = 1.9,
+	dynamic_radius = 1.1,
+	dynamic_center_height = 0.95,
+	max_nearby = 128
+}
+
+function impl.endpoint_anchor(position,lv,graph,native_graph)
+    local cell=graph.cell(lv)
+    if not cell or not cell.reachable or not level.is_accessible_vertex_id(lv)
+        or not native_graph:accessible(cell.gv) then return nil end
+    local point=level.vertex_position(lv)
+    local dx,dy,dz=point.x-position.x,point.y-position.y,point.z-position.z
+    local horizontal=dx*dx+dz*dz
+    if horizontal>BEACON_LANDING.max_radius_sqr or dy>BEACON_LANDING.max_height_difference then
+        return nil
+    end
+    return {lv=lv,gv=cell.gv,point=point,distance=horizontal+dy*dy,
+        same_floor=math.abs(dy)<=BEACON_LANDING.max_height_difference}
+end
+
+function impl.closer_anchor(a,b)
+    if a.same_floor~=b.same_floor then return a.same_floor end
+    if a.distance~=b.distance then return a.distance<b.distance end
+    return a.lv<b.lv
+end
+
+function impl.endpoint_anchors(position,saved_lv,graph,native_graph)
+    local saved=impl.endpoint_anchor(position,saved_lv,graph,native_graph)
+    if saved and saved.same_floor then return {saved} end
+
+    local by_vertex={}
+    if saved then by_vertex[saved.gv]=saved end
+    local mesh=graph.mesh_grid()
+    local radius=math.sqrt(BEACON_LANDING.max_radius_sqr)
+    local first_x=math.max(0,math.ceil((position.x-radius-mesh.min_x)/mesh.step))
+    local last_x=math.min(mesh.last_x,math.floor((position.x+radius-mesh.min_x)/mesh.step))
+    local first_z=math.max(0,math.ceil((position.z-radius-mesh.min_z)/mesh.step))
+    local last_z=math.min(mesh.last_z,math.floor((position.z+radius-mesh.min_z)/mesh.step))
+    local sample=vector()
+    -- One local grid search at trip start. A disconnected upper floor can have
+    -- a connected floor below it in the same X/Z column.
+    for ix=first_x,last_x do
+        local x=mesh.min_x+ix*mesh.step
+        for iz=first_z,last_z do
+            local z=mesh.min_z+iz*mesh.step
+            if (x-position.x)^2+(z-position.z)^2<=BEACON_LANDING.max_radius_sqr then
+                local y=position.y+BEACON_LANDING.max_height_difference
+                local previous
+                for _=1,3 do
+                    local lv=level.vertex_id(sample:set(x,y,z))
+                    if lv==previous or not level.valid_vertex_id(lv) then break end
+                    local anchor=impl.endpoint_anchor(position,lv,graph,native_graph)
+                    if anchor then
+                        local best=by_vertex[anchor.gv]
+                        if not best or impl.closer_anchor(anchor,best) then by_vertex[anchor.gv]=anchor end
+                        break
+                    end
+                    local lower=level.vertex_position(lv).y-mesh.step
+                    if lower>=y then break end
+                    previous,y=lv,lower
+                end
+            end
+        end
+    end
+    local anchors={}
+    for _,anchor in pairs(by_vertex) do anchors[#anchors+1]=anchor end
+    table.sort(anchors,impl.closer_anchor)
+    return anchors
+end
+
+function impl.connect_anchors(starts,goals,graph)
+    for _,start in ipairs(starts) do
+        for _,goal in ipairs(goals) do
+            local ids=graph.route(start.gv,goal.gv)
+            if ids then return start,goal,ids end
+        end
+    end
+end
+
 function build(actor,object,graph)
     assert(graph.ready(),"navigation unavailable")
-    local start_cell=graph.cell(actor:level_vertex_id())
-    local goal_cell=graph.cell(object.m_level_vertex_id)
-    assert(start_cell and goal_cell,"route endpoints are outside the navigation graph")
-    local ids=assert(graph.route(start_cell.gv,goal_cell.gv),"no route to beacon")
-    local route={points={impl.copy(actor:position())},segment_lengths={},total=0}
+    local position=actor:position()
+    local start_lv,goal_lv=actor:level_vertex_id(),object.m_level_vertex_id
+    local native_graph=game_graph()
+    local starts=impl.endpoint_anchors(position,start_lv,graph,native_graph)
+    local goals=impl.endpoint_anchors(object.position,goal_lv,graph,native_graph)
+    assert(#starts>0 and #goals>0,"route endpoints are outside the navigation graph")
+    local start,goal,ids=impl.connect_anchors(starts,goals,graph)
+    assert(ids,"no route to beacon")
+
+    local route={points={impl.copy(position)},segment_lengths={},total=0}
     local function add(point,length,lv)
         local prev=route.points[#route.points]
         length=length or impl.distance(prev,point)
@@ -104,8 +203,12 @@ function build(actor,object,graph)
         route.segment_lengths[#route.segment_lengths+1]=length
         route.total=route.total+length
     end
-    route.points[1].lv=actor:level_vertex_id()
-    for i,id in ipairs(start_cell.gv==goal_cell.gv and {} or ids) do
+    route.points[1].lv=start.lv
+    local crosses_graph=start.gv~=goal.gv
+    if crosses_graph and (start.lv~=start_lv or not start.same_floor) then
+        add(start.point,nil,start.lv)
+    end
+    for i,id in ipairs(crosses_graph and ids or {}) do
         local point=assert(graph.vertex(id),"graph vertex missing")
         local distance
         if i>1 then
@@ -116,7 +219,10 @@ function build(actor,object,graph)
         end
         add(point,distance,point.lv)
     end
-    add(object.position,nil,object.m_level_vertex_id)
+    if crosses_graph and (goal.lv~=goal_lv or not goal.same_floor) then
+        add(goal.point,nil,goal.lv)
+    end
+    add(object.position,nil,goal.lv)
     assert(route.total>0 and #route.points>=2,"empty route")
     return route
 end
@@ -145,27 +251,6 @@ function nearest_progress(route,position)
     end
     return best_progress,math.sqrt(best)
 end
-
--- Collision landing checks retained from the active beacon implementation.
-local BEACON_LANDING = {
-	radii = {0.7, 1.5, 3, 5, 7.5, 10},
-	directions = {{1, 0}, {0.70710678, 0.70710678}, {0, 1}, {-0.70710678, 0.70710678},
-		{-1, 0}, {-0.70710678, -0.70710678}, {0, -1}, {0.70710678, -0.70710678}},
-	footprint = {-0.35, 0, 0.35},
-	body_heights = {0.2, 0.9, 1.7},
-	max_radius_sqr = 100,
-	min_radius_sqr = 0.36,
-	max_height_difference = 0.75,
-	floor_probe_up = 0.5,
-	floor_probe_range = 1,
-	floor_vertex_tolerance = 0.4,
-	floor_spread = 0.22,
-	lift = 0.15,
-	headroom = 1.9,
-	dynamic_radius = 1.1,
-	dynamic_center_height = 0.95,
-	max_nearby = 128
-}
 
 function impl.beacon_landing_ray(probe, x, y, z, dx, dy, dz, distance)
 	probe:set_position(vector():set(x, y, z))

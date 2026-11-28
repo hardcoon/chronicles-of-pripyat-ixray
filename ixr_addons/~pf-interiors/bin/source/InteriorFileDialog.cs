@@ -14,6 +14,7 @@ using System.Windows.Forms;
 internal static class InteriorFileDialog
 {
     private static readonly Encoding TextEncoding = Encoding.GetEncoding(1251);
+    private static readonly Encoding JobUtf8 = new UTF8Encoding(false, true);
     private const int MaxBytes = 262144;
     [DllImport("shell32.dll")]
     private static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
@@ -50,7 +51,10 @@ internal static class InteriorFileDialog
             }
             else bytes.Add(input[i]);
         }
-        return TextEncoding.GetString(bytes.ToArray());
+        byte[] decoded = bytes.ToArray();
+        // The game escapes UTF-8 labels byte for byte. Older layout names can still be CP1251.
+        try { return JobUtf8.GetString(decoded); }
+        catch (DecoderFallbackException) { return TextEncoding.GetString(decoded); }
     }
     private static Dictionary<string, string> Read(string path)
     {
@@ -123,6 +127,8 @@ internal static class InteriorFileDialog
         {
             // A non-interactive check, also used by the addon build harness.
             if (Decode("%D2%E5%F1%F2") != "\u0422\u0435\u0441\u0442") return 1;
+            if (Decode("%D0%9A%D0%BE%D1%80%D0%B4") != "\u041A\u043E\u0440\u0434") return 4;
+            if (Decode("Caf%C3%A9 %25") != "Caf\u00E9 %") return 5;
             if (!SafeName("a/b").Equals("a_b.pfint")) return 2;
             if (String.IsNullOrEmpty(Downloads())) return 3;
             return 0;

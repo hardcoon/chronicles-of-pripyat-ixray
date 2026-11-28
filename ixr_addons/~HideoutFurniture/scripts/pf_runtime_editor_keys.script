@@ -1,0 +1,151 @@
+-- Physical overrides belong to the client profile. LTX supplies the defaults.
+local file_name = "pf_furniture_editor_keys.ltx"
+local section = "pf_runtime_editor_controls"
+commands = {"place", "move", "rotate", "height", "fine", "snap", "collision", "align",
+    "simple", "advanced", "preview", "display", "rotation_axis", "copy", "magnet", "cancel"}
+local defaults = {
+    place = "USE", move = "ACTION_WPN_FIRE", rotate = "ACTION_WPN_ZOOM",
+    height = "LSHIFT", fine = "LCONTROL", snap = "LMENU", collision = "TAB", align = "CAPITAL",
+    simple = "1", advanced = "2", preview = "3", display = "Q", rotation_axis = "R",
+    copy = "X", magnet = "Z", cancel = "ACTION_QUIT"
+}
+local fallbacks = {place = DIK_keys.DIK_F, cancel = DIK_keys.DIK_ESCAPE}
+
+local function profile_path()
+    return getFS():update_path("$app_data_root$", file_name)
+end
+
+function valid_key(key)
+    return type(key) == "number" and key >= 1 and key < 512 and key % 1 == 0 and
+        dik_to_keyname(key) ~= nil
+end
+
+function read()
+    local result = {}
+    local file = io.open(profile_path(), "rb")
+    if not file then return result end
+    local data = file:read(4097)
+    file:close()
+    if not data or #data > 4096 then return result end
+    for line in data:gmatch("[^\r\n]+") do
+        local name, value = line:match("^%s*(%l[%l_]*)%s*=%s*(%d+)%s*$")
+        local key = tonumber(value)
+        if defaults[name] and valid_key(key) then result[name] = key end
+    end
+    return result
+end
+
+function save(draft)
+    local lines = {"[" .. section .. "]"}
+    for _, name in ipairs(commands) do
+        local key = draft[name]
+        if key ~= nil then
+            if not valid_key(key) then return false end
+            lines[#lines + 1] = name .. " = " .. key
+        end
+    end
+    local path = profile_path()
+    local temporary = path .. ".tmp"
+    local rename = os.rename
+    local ffi_ok, ffi = pcall(require, "ffi")
+    if ffi_ok and ffi.os == "Windows" then
+        pcall(ffi.cdef, "int __stdcall MoveFileExA(const char*, const char*, unsigned long);")
+        pcall(ffi.cdef, "unsigned long __stdcall GetCurrentProcessId(void);")
+        local kernel = ffi.load("kernel32")
+        temporary = path .. "." .. tonumber(kernel.GetCurrentProcessId()) .. ".tmp"
+        rename = function(source, destination)
+            -- Replace the previous profile atomically and keep it on failure.
+            return kernel.MoveFileExA(source, destination, 9) ~= 0
+        end
+    end
+    local file = io.open(temporary, "wb")
+    if not file then return false end
+    local written = file:write(table.concat(lines, "\r\n"), "\r\n")
+    local closed = file:close()
+    if written and closed and rename(temporary, path) then return true end
+    os.remove(temporary)
+    return false
+end
+
+local function ini_value(ini, group, name)
+    if ini:section_exist(group) and ini:line_exist(group, name) then
+        return ini:r_string(group, name)
+    end
+end
+
+local function decode(value)
+    if not value then return end
+    value = value:upper()
+    local action = value == "USE" and "USE" or value:match("^ACTION_([A-Z_0-9]+)$")
+    if action then return nil, key_bindings["k" .. action] end
+    return DIK_keys[value] or DIK_keys["DIK_" .. value]
+end
+
+function resolve(draft, overrides, extension_key)
+    draft = draft or read()
+    local ini = system_ini()
+    local game_keys = {[key_bindings.kUSE] = {}, [key_bindings.kWPN_RELOAD] = {}}
+    local layout = {by_key = {}, by_command = {}, conflicts = {}, follows_game = {}}
+    for _, name in ipairs(commands) do
+        local key = (overrides and overrides[name]) or draft[name]
+        local action
+        if not key then
+            if name == "magnet" then
+                key = extension_key or decode(ini_value(ini, "pf_hf_building", "toggle_key"))
+            else
+                key, action = decode(ini_value(ini, section, name))
+            end
+            if not key and not action then key, action = decode(defaults[name]) end
+        end
+        if action then
+            game_keys[action] = game_keys[action] or {}
+            layout.follows_game[name] = action
+        end
+        layout.by_command[name] = key and {key} or {}
+    end
+    -- The input API returns the action for a physical key, including bind2.
+    -- Resolve once for a session or settings draft, never on the HUD frame path.
+    for key = 1, 511 do
+        local group = game_keys[dik_to_bind(key)]
+        if group then group[#group + 1] = key end
+    end
+    local function assign(name)
+        local action = layout.follows_game[name]
+        local candidates = action and game_keys[action] or layout.by_command[name]
+        if #candidates == 0 and fallbacks[name] then
+            candidates = {fallbacks[name]}
+            layout.follows_game[name] = nil
+        end
+        local assigned = {}
+        for _, key in ipairs(candidates) do
+            local owner = layout.by_key[key]
+            if owner then layout.conflicts[name] = owner
+            else
+                layout.by_key[key] = name
+                assigned[#assigned + 1] = key
+            end
+        end
+        layout.by_command[name] = assigned
+    end
+    assign("place")
+    assign("cancel")
+    for _, name in ipairs(commands) do
+        if name ~= "place" and name ~= "cancel" then assign(name) end
+    end
+    layout.pickup = game_keys[key_bindings.kUSE]
+    layout.edit = game_keys[key_bindings.kWPN_RELOAD]
+    return layout
+end
+
+function key_label(key)
+    if key == DIK_keys.MOUSE_1 then return game.translate_string("pf_rt_key_lmb") end
+    if key == DIK_keys.MOUSE_2 then return game.translate_string("pf_rt_key_rmb") end
+    if key then return dik_to_keyname(key) or tostring(key) end
+    return "-"
+end
+
+function label(keys)
+    local names = {}
+    for _, key in ipairs(keys) do names[#names + 1] = key_label(key) end
+    return #names > 0 and table.concat(names, " / ") or "-"
+end
