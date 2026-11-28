@@ -1,6 +1,5 @@
--- Text at the IRC/engine boundary is UTF-8, while Anomaly's Russian UI font
--- consumes Windows-1251 bytes. Keep chat state, IPC and profile data in UTF-8
--- and convert only when text enters or leaves a native UI widget.
+-- IRC messages, IPC and profile data use UTF-8.
+-- Convert only when text enters or leaves a native UI widget.
 
 local cp1251_to_unicode = {
     [0x80] = 0x0402, [0x81] = 0x0403, [0x82] = 0x201A, [0x83] = 0x0453,
@@ -79,10 +78,31 @@ end
 
 utf8_character = encode_utf8
 
--- IPC, history and editor state stay UTF-8. Native UI text uses Windows-1251,
--- including the engine's byte-oriented ellipsis path.
+-- The Simplified Chinese UI uses a Unicode font.
+function ui_language()
+    local console = get_console and get_console()
+    return console and console.get_token and console:get_token("language") or nil
+end
+
+local function ui_uses_utf8()
+    return ui_language() == "chs"
+end
+
+local function is_utf8(text)
+    local index = 1
+    while index <= #text do
+        local codepoint, next_index = decode_utf8(text, index)
+        if not codepoint then return false end
+        index = next_index
+    end
+    return true
+end
+
 function to_ui(value)
-    local text, result = tostring(value or ""), {}
+    local text = tostring(value or "")
+    if ui_uses_utf8() then return text end
+
+    local result = {}
     local index = 1
     while index <= #text do
         local codepoint, next_index = decode_utf8(text, index)
@@ -141,7 +161,10 @@ function color_runs(value, base_color)
     return runs
 end
 function from_ui(value)
-    local text, result = tostring(value or ""), {}
+    local text = tostring(value or "")
+    if ui_uses_utf8() and is_utf8(text) then return text end
+
+    local result = {}
     for index = 1, #text do
         local byte = text:byte(index)
         result[#result + 1] = byte < 0x80 and string.char(byte) or

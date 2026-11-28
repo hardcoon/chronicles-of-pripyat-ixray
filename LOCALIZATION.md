@@ -2,6 +2,192 @@
 
 Chronicles of Pripyat ships Russian (`rus`), English (`eng`), and French (`fra`). French is bundled as a separate IX-Ray addon at `ixr_addons/~pf-french`. New languages can use the same addon layout. Use a current build for the latest string IDs. UTF-8 localization support shipped with `2026.11.22-dev.116`. [Dev release notes](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases/tag/dev-2026.08.26.1)
 
+## Localization changes
+
+This log starts after the [dev.126 translation inventory](#translation-files-in-20261126-dev126). Each game version has its own collapsible entry, even if no localization files changed. The entry lists added, changed, and removed localization files by locale and installed path, including files installed by the launcher but not tracked in Git. Newer versions go first. A new translation may reuse an existing string ID from another language; it is not necessarily a new game string. Git-only source changes stay under Unreleased until they ship.
+
+<details>
+<summary>Unreleased — optional Simplified Chinese menu support</summary>
+
+### Simplified Chinese (chs)
+
+**`ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/chs/zz_pf_field_archive.xml`**
+
+- Added Chinese translations for menu actions: `pf_fa_back`, `pf_fa_continue`, `pf_fa_disconnect`, `pf_fa_load_game`, `pf_fa_logout`, `pf_fa_new_game`, `pf_fa_quit`, `pf_fa_quit_plain`, `pf_fa_quit_to_menu`, `pf_fa_return_game`, `pf_fa_save_game`, and `pf_fa_settings`.
+- Added Chinese translations for menu modes: `pf_fa_developer`, `pf_fa_experienced`, `pf_fa_internet`, `pf_fa_localnet`, and `pf_fa_stalker`.
+- Added `pf_fa_localization_credit_chs` to thank ALittleHuman in the menu.
+- Added seven dialog labels: `pf_fa_back_plain`, `pf_fa_delete`, `pf_fa_load`, `pf_fa_load_title`, `pf_fa_save`, `pf_fa_save_title`, `pf_fa_settings_title`.
+- Added 92 settings labels:
++  - `pf_fa_opt_mm_mp_cancel`, `pf_fa_opt_pf_ui_enable_developer_mode`, `pf_fa_opt_renderer_r4`, `pf_fa_opt_ui_mm_aberration`, `pf_fa_opt_ui_mm_action`
+  - `pf_fa_opt_ui_mm_advanced`, `pf_fa_opt_ui_mm_alternative`, `pf_fa_opt_ui_mm_anisotropic`, `pf_fa_opt_ui_mm_apply`, `pf_fa_opt_ui_mm_bobbing_factor`
+  - `pf_fa_opt_ui_mm_brightness`, `pf_fa_opt_ui_mm_cancel`, `pf_fa_opt_ui_mm_cas_sharpening`, `pf_fa_opt_ui_mm_contrast`, `pf_fa_opt_ui_mm_controls`
+  - `pf_fa_opt_ui_mm_crosshair_distance`, `pf_fa_opt_ui_mm_crouch_toggle`, `pf_fa_opt_ui_mm_default`, `pf_fa_opt_ui_mm_detail_density`, `pf_fa_opt_ui_mm_dof`
+  - `pf_fa_opt_ui_mm_dof_reload`, `pf_fa_opt_ui_mm_dof_talk`, `pf_fa_opt_ui_mm_dyn_crosshair`, `pf_fa_opt_ui_mm_dynamic_music`, `pf_fa_opt_ui_mm_eax`
+  - `pf_fa_opt_ui_mm_far_view_profile`, `pf_fa_opt_ui_mm_fullscreen`, `pf_fa_opt_ui_mm_gameplay`, `pf_fa_opt_ui_mm_gamma`, `pf_fa_opt_ui_mm_geometry_lod`
+  - `pf_fa_opt_ui_mm_grass_distance`, `pf_fa_opt_ui_mm_hashed_alpha_test`, `pf_fa_opt_ui_mm_hit_slowmo`, `pf_fa_opt_ui_mm_important_save`, `pf_fa_opt_ui_mm_invert_mouse`
+  - `pf_fa_opt_ui_mm_key`, `pf_fa_opt_ui_mm_keyboard_setup`, `pf_fa_opt_ui_mm_lang`, `pf_fa_opt_ui_mm_light_distance`, `pf_fa_opt_ui_mm_lights_details`
+  - `pf_fa_opt_ui_mm_master_volume`, `pf_fa_opt_ui_mm_mouse_sense`, `pf_fa_opt_ui_mm_mouse_sense_ui`, `pf_fa_opt_ui_mm_mt_tex_load`, `pf_fa_opt_ui_mm_music_pack`
+  - `pf_fa_opt_ui_mm_music_volume`, `pf_fa_opt_ui_mm_npc_torch`, `pf_fa_opt_ui_mm_puddles`, `pf_fa_opt_ui_mm_quality_presets`, `pf_fa_opt_ui_mm_r1_detail_textures`
+  - `pf_fa_opt_ui_mm_r2_cloud_shadows`, `pf_fa_opt_ui_mm_r2_detail_bump`, `pf_fa_opt_ui_mm_r2_details_shadows`, `pf_fa_opt_ui_mm_r2_steep_parallax`, `pf_fa_opt_ui_mm_r2_sun`
+  - `pf_fa_opt_ui_mm_r2_sun_quality`, `pf_fa_opt_ui_mm_r3_dynamic_wet_surfaces`, `pf_fa_opt_ui_mm_r3_volumetric_smoke`, `pf_fa_opt_ui_mm_r4_enable_tessellation`, `pf_fa_opt_ui_mm_r4_hud_shadows`
+  - `pf_fa_opt_ui_mm_r__smap_size`, `pf_fa_opt_ui_mm_r_actor_shadow`, `pf_fa_opt_ui_mm_r_scale_mode`, `pf_fa_opt_ui_mm_r_scale_preset`, `pf_fa_opt_ui_mm_renderer`
+  - `pf_fa_opt_ui_mm_resolution`, `pf_fa_opt_ui_mm_saturation`, `pf_fa_opt_ui_mm_screenshot_format`, `pf_fa_opt_ui_mm_show_crosshair`, `pf_fa_opt_ui_mm_show_weapon`
+  - `pf_fa_opt_ui_mm_simply`, `pf_fa_opt_ui_mm_snd_device`, `pf_fa_opt_ui_mm_soft_particles`, `pf_fa_opt_ui_mm_soft_water`, `pf_fa_opt_ui_mm_sound`
+  - `pf_fa_opt_ui_mm_ssao_text`, `pf_fa_opt_ui_mm_sslr_water`, `pf_fa_opt_ui_mm_sun_quality`, `pf_fa_opt_ui_mm_sun_shafts`, `pf_fa_opt_ui_mm_supersample`
+  - `pf_fa_opt_ui_mm_texture_quality`, `pf_fa_opt_ui_mm_tips`, `pf_fa_opt_ui_mm_vid_scale`, `pf_fa_opt_ui_mm_video`, `pf_fa_opt_ui_mm_vignette`
+  - `pf_fa_opt_ui_mm_vis_distance`, `pf_fa_opt_ui_mm_volumetric_light`, `pf_fa_opt_ui_mm_vsync`, `pf_fa_opt_ui_mm_wpn_aim_toggle`, `pf_fa_opt_ui_rs_device_active`
+  - `pf_fa_opt_ui_rs_fps_show`, `pf_fa_opt_ui_st_disable_hud`
+
+These 117 entries are in the source changes, not a shipped game update. They do not register Chinese by themselves. The client-side IRC change keeps Chinese text in UTF-8 in both PDA layouts; it does not change the network protocol. The external addon and its fonts are separate.
+
+</details>
+
+<details>
+<summary>2026.11.29-dev.130</summary>
+
+Added 2 localization XML files and changed 7. There are 60 added and 35 updated locale-specific entries. No string IDs were removed.
+
+For Yakov's claw and dummy order, the title now uses `lz_order_yakov_claw_dummy_title` instead of `lz_order_yakov_whisper_title`. The description and the notice board use `lz_order_yakov_claw_dummy_descr` instead of `lz_order_yakov_whisper_descr` and `lz_order_yakov_whisper_board_descr`. The earlier keys remain available for existing saves.
+
+### English (eng)
+
+**Changed:** `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_lz_nlc_art_cooking.xml`
+
+- Added: `lz_order_yakov_claw_dummy_descr`, `lz_order_yakov_claw_dummy_title`.
+- Changed: `lz_order_yakov_chimera_trophy_descr`, `lz_order_yakov_chimera_trophy_title`, `lz_order_yakov_common_tissue_descr`, `lz_order_yakov_controller_sample_descr`, `lz_order_yakov_controller_sample_title`, `lz_order_yakov_field_anatomy_descr`, `lz_order_yakov_field_meat_descr`, `lz_order_yakov_giant_organs_descr`.
+- Changed: `lz_order_yakov_hunter_trophies_descr`, `lz_order_yakov_predator_tissue_descr`, `lz_order_yakov_psi_organs_descr`.
+
+**Changed:** `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_expansion_items.xml`
+
+- Changed: `pf_hfe_table_2_desc`.
+
+**Changed:** `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_map3.xml`
+
+- Added: `pf_hfg_tent_desc`, `pf_hfg_tent_name`.
+
+**Added:** `ixr_addons/~pf-interiors/configs/text/eng/st_pf_editor_keys.xml`
+
+- Added: `pf_editor_keys_advanced`, `pf_editor_keys_align`, `pf_editor_keys_cancel`, `pf_editor_keys_capture`, `pf_editor_keys_collision`, `pf_editor_keys_conflict`, `pf_editor_keys_copy`, `pf_editor_keys_defaults`.
+- Added: `pf_editor_keys_display`, `pf_editor_keys_fine`, `pf_editor_keys_game`, `pf_editor_keys_height`, `pf_editor_keys_hint`, `pf_editor_keys_magnet`, `pf_editor_keys_move`, `pf_editor_keys_place`.
+- Added: `pf_editor_keys_preview`, `pf_editor_keys_rotate`, `pf_editor_keys_rotation_axis`, `pf_editor_keys_save_error`, `pf_editor_keys_simple`, `pf_editor_keys_snap`, `pf_editor_keys_taken`, `pf_editor_keys_title`.
+- Added: `pf_editor_keys_waiting`.
+
+### Russian (rus)
+
+**Changed:** `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_lz_nlc_art_cooking.xml`
+
+- Added: `lz_order_yakov_claw_dummy_descr`, `lz_order_yakov_claw_dummy_title`.
+- Changed: `lz_order_yakov_chimera_trophy_descr`, `lz_order_yakov_chimera_trophy_title`, `lz_order_yakov_common_tissue_descr`, `lz_order_yakov_controller_sample_descr`, `lz_order_yakov_controller_sample_title`, `lz_order_yakov_field_anatomy_descr`, `lz_order_yakov_field_meat_descr`, `lz_order_yakov_giant_organs_descr`.
+- Changed: `lz_order_yakov_hunter_trophies_descr`, `lz_order_yakov_predator_tissue_descr`, `lz_order_yakov_psi_organs_descr`.
+
+**Changed:** `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_expansion_items.xml`
+
+- Changed: `pf_hfe_table_2_desc`.
+
+**Changed:** `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_map3.xml`
+
+- Added: `pf_hfg_tent_desc`, `pf_hfg_tent_name`.
+
+**Added:** `ixr_addons/~pf-interiors/configs/text/rus/st_pf_editor_keys.xml`
+
+- Added: `pf_editor_keys_advanced`, `pf_editor_keys_align`, `pf_editor_keys_cancel`, `pf_editor_keys_capture`, `pf_editor_keys_collision`, `pf_editor_keys_conflict`, `pf_editor_keys_copy`, `pf_editor_keys_defaults`.
+- Added: `pf_editor_keys_display`, `pf_editor_keys_fine`, `pf_editor_keys_game`, `pf_editor_keys_height`, `pf_editor_keys_hint`, `pf_editor_keys_magnet`, `pf_editor_keys_move`, `pf_editor_keys_place`.
+- Added: `pf_editor_keys_preview`, `pf_editor_keys_rotate`, `pf_editor_keys_rotation_axis`, `pf_editor_keys_save_error`, `pf_editor_keys_simple`, `pf_editor_keys_snap`, `pf_editor_keys_taken`, `pf_editor_keys_title`.
+- Added: `pf_editor_keys_waiting`.
+
+### French (fra)
+
+**Changed:** `ixr_addons/~pf-french/configs/text/fra/st_lz_nlc_art_cooking.xml`
+
+- Added: `lz_order_yakov_claw_dummy_descr`, `lz_order_yakov_claw_dummy_title`.
+- Changed: `lz_order_yakov_chimera_trophy_descr`, `lz_order_yakov_chimera_trophy_title`, `lz_order_yakov_common_tissue_descr`, `lz_order_yakov_controller_sample_descr`, `lz_order_yakov_controller_sample_title`, `lz_order_yakov_field_anatomy_descr`, `lz_order_yakov_field_meat_descr`, `lz_order_yakov_giant_organs_descr`.
+- Changed: `lz_order_yakov_hunter_trophies_descr`, `lz_order_yakov_predator_tissue_descr`, `lz_order_yakov_psi_organs_descr`.
+
+</details>
+
+<details>
+<summary>2026.11.27-dev.129</summary>
+
+No localization XML files were added, changed, or removed.
+
+</details>
+
+<details>
+<summary>2026.11.27-dev.128</summary>
+
+No localization XML files were added, changed, or removed.
+
+</details>
+
+<details>
+<summary>2026.11.27-dev.127</summary>
+
+Added 124 French translations, updated 101 French translations, and changed one English label. No Russian strings changed, and no IDs were removed or renamed.
+
+### English (eng)
+
+**`gamedata/configs/text/eng/st_pf_vehicle_service.xml`**
+
+- Changed `pf_vehicle_service_amount`: the vehicle fuel dialog button now reads “Drain” instead of “To drain”.
+
+### French (fra)
+
+**`ixr_addons/~pf-french/configs/text/fra/st_pf_accessibility_captions.xml`**
+
+Added translations for visual sound captions:
+
+- Option and positional labels: `pf_acc_option_sound_captions`, `pf_acc_direction_back`, `pf_acc_direction_front`, `pf_acc_direction_left`, `pf_acc_direction_right`, `pf_acc_distance`.
+- Anomaly activity and detector signals: `pf_acc_anomaly`, `pf_acc_anomaly_many`, `pf_acc_artefact_detector`, `pf_acc_metal_detector`.
+- Mutant sounds, including singular and plural captions: `pf_acc_mutant_attacking`, `pf_acc_mutant_attacking_many`, `pf_acc_mutant_dying`, `pf_acc_mutant_dying_many`, `pf_acc_mutant_eating`, `pf_acc_mutant_eating_many`, `pf_acc_mutant_generic`, `pf_acc_mutant_generic_many`, `pf_acc_mutant_injuring`, `pf_acc_mutant_injuring_many`, `pf_acc_mutant_step`, `pf_acc_mutant_step_many`, `pf_acc_mutant_talking`, `pf_acc_mutant_talking_many`.
+- Stalker sounds, including singular and plural captions: `pf_acc_npc_attacking`, `pf_acc_npc_attacking_many`, `pf_acc_npc_dying`, `pf_acc_npc_dying_many`, `pf_acc_npc_eating`, `pf_acc_npc_eating_many`, `pf_acc_npc_generic`, `pf_acc_npc_generic_many`, `pf_acc_npc_injuring`, `pf_acc_npc_injuring_many`, `pf_acc_npc_step`, `pf_acc_npc_step_many`, `pf_acc_npc_talking`, `pf_acc_npc_talking_many`.
+
+**`ixr_addons/~pf-french/configs/text/fra/st_pf_anomalous_boots.xml`**
+
+- Added the Anomalous Boots name and description: `st_af_anomalous_boots_name`, `st_af_anomalous_boots_descr`.
+
+**`ixr_addons/~pf-french/configs/text/fra/st_pf_anomaly_scanner.xml`**
+
+Added translations for the M1 and M2 stationary anomaly-field scanners:
+
+- Item names, descriptions, and encyclopedia entry: `pf_scanner_name`, `pf_scanner_desc`, `pf_scanner_m2_name`, `pf_scanner_m2_desc`, `pf_scanner_encyclopedia_text`.
+- Installation, requirements, and feedback: `pf_scanner_install`, `pf_scanner_m1_installed`, `pf_scanner_m2_installed`, `pf_scanner_duplicate`, `pf_scanner_outside_field`, `pf_scanner_place_failed`, `pf_scanner_placed`, `pf_scanner_placement_changed`, `pf_scanner_too_far`.
+- Replacing an M1 with an M2: `pf_scanner_replace_name`, `pf_scanner_replace_question`, `pf_scanner_replace_warning`, `pf_scanner_replaced`.
+- Destruction prompts and feedback: `pf_scanner_destroy_complete`, `pf_scanner_destroy_progress`, `pf_scanner_destroy_question`, `pf_scanner_destroy_warning`, `pf_scanner_world_use`.
+- M2 artifact marker hint: `pf_scanner_artifact_hint`.
+
+**`ixr_addons/~pf-french/configs/text/fra/st_pf_dynamic_hud.xml`**
+
+- Added the Dynamic HUD and character-status icon options: `pf_mod_opt_dynamic_hud`, `pf_mod_opt_hud_icons`, `pf_hud_icons_all`, `pf_hud_icons_effects`, `pf_hud_icons_inventory`.
+
+**`ixr_addons/~pf-french/configs/text/fra/st_pf_hf_workbench.xml`**
+
+Updated existing portable-workbench translations:
+
+- Workbench item, placement, tabs, modes, selection, and availability: `pf_hf_workbench_item_name`, `pf_hf_workbench_item_desc`, `pf_hf_workbench_place`, `pf_hf_workbench_place_failed`, `pf_hf_tab_craft`, `pf_hf_tab_repair`, `pf_hf_craft_mode_create`, `pf_hf_craft_mode_disassemble`, `pf_hf_items_title`, `pf_hf_craft_detail_empty`, `pf_hf_no_upgrade_items`, `pf_hf_out_of_range`, `pf_hf_profile_medium`, `pf_hf_upgrade_repair_elsewhere`.
+- Parts and materials: `pf_hf_ceramic_desc`, `pf_hf_dampers_name`, `pf_hf_dampers_desc`, `pf_hf_electronics_desc`, `pf_hf_oil_desc`, `pf_hf_plastic_desc`, `pf_hf_rubber_desc`, `pf_hf_scrap_desc`, `pf_hf_weapon_part_name`.
+- Crafting effects and equipment properties: `pf_hf_craft_effect_anomaly_scanner`, `pf_hf_craft_effect_anomaly_scanner_m2`, `pf_hf_craft_effect_caliber`, `pf_hf_craft_effect_lead_insert`, `pf_hf_craft_effect_pouch`, `pf_hf_craft_effect_radio_beacon`, `pf_hf_craft_effect_weight`, `pf_hf_effect_prop_artefact`, `pf_hf_effect_prop_psy`, `pf_hf_effect_prop_tonnage`.
+- Dismantling, material pools, and salvage: `pf_hf_disassemble_crafted_description`, `pf_hf_disassemble_description`, `pf_hf_disassemble_detector_pool`, `pf_hf_disassemble_empty`, `pf_hf_disassemble_failed`, `pf_hf_disassemble_pool_amount`, `pf_hf_disassemble_result_title`, `pf_hf_disassemble_unavailable`, `pf_hf_salvage_component_result`, `pf_hf_salvage_equipment_result`, `pf_hf_salvage_weapon_result`.
+
+**`ixr_addons/~pf-french/configs/text/fra/st_pf_irc_chat.xml`**
+
+Updated existing in-game IRC translations:
+
+- Chat title, PDA tab, and encyclopedia: `pf_irc_title`, `pf_irc_tab`, `pf_irc_tab_hint`, `pf_irc_encyclopedia_pripyat4`, `pf_irc_encyclopedia_pripyat4_text`.
+- Login, connection settings, and the network helper: `pf_irc_enter`, `pf_irc_nick`, `pf_irc_nick_in_use`, `pf_irc_login_hint`, `pf_irc_login_remember`, `pf_irc_login_title`, `pf_irc_auto_login_hint`, `pf_irc_enabled_option`, `pf_irc_enabled_hint`, `pf_irc_helper_required_note`, `pf_irc_connection_settings`, `pf_irc_profile_new`, `pf_irc_key`, `pf_irc_show_key_hint`, `pf_irc_registered_guard`, `pf_irc_required_modes`, `pf_irc_save_reconnect`.
+- Connection states: `pf_irc_status_authorizing`, `pf_irc_status_blocked`, `pf_irc_status_connecting`, `pf_irc_status_reconnecting`, `pf_irc_status_starting`, `pf_irc_status_tls`.
+- Input, channel, and private-chat errors: `pf_irc_error_address`, `pf_irc_error_bad_key`, `pf_irc_error_channel`, `pf_irc_error_helper_missing`, `pf_irc_error_identity_missing`, `pf_irc_error_key`, `pf_irc_error_modes`, `pf_irc_error_nick_invalid`, `pf_irc_error_port`, `pf_irc_error_private_missing`, `pf_irc_error_private_required`, `pf_irc_error_private_self`, `pf_irc_error_profile`, `pf_irc_error_too_long`, `pf_irc_error_unregistered`, `pf_irc_error_unverified`, `pf_irc_error_user_not_found`.
+- Emoji, notifications, and participant controls: `pf_irc_emoji_toggle_hint`, `pf_irc_emoji_utf8_required`, `pf_irc_no_topic`, `pf_irc_notifications_private`, `pf_irc_private_messages_reserved`, `pf_irc_settings_note`, `pf_irc_mute`, `pf_irc_unmute`, `pf_irc_unmute_short`, `pf_irc_user_joined`, `pf_irc_user_left`.
+
+**`ixr_addons/~pf-french/configs/text/fra/st_pf_vehicle_service.xml`**
+
+- Changed `pf_vehicle_service_amount`: the fuel dialog button now reads “Siphonner” instead of “À siphonner”.
+- Added component headings and status labels: `pf_vehicle_service_battery_heading`, `pf_vehicle_service_battery_stat`, `pf_vehicle_service_belt_heading`, `pf_vehicle_service_belt_stat`, `pf_vehicle_service_coolant_heading`, `pf_vehicle_service_coolant_stat`, `pf_vehicle_service_hull_heading`, `pf_vehicle_service_hull_stat`, `pf_vehicle_service_plugs_heading`, `pf_vehicle_service_plugs_stat`.
+- Added service materials, quantities, and action labels: `pf_vehicle_service_item_count`, `pf_vehicle_service_materials`, `pf_vehicle_service_mineral_water`, `pf_vehicle_service_plain_water`, `pf_vehicle_service_rubber`, `pf_vehicle_service_scrap`, `pf_vehicle_service_spark_set`, `pf_vehicle_service_vehicle`, `pf_vehicle_service_waters`, `pf_vehicle_service_use`.
+- Added names for the stock vehicle models: `pf_vehicle_service_model_veh_btr`, `pf_vehicle_service_model_veh_kamaz`, `pf_vehicle_service_model_veh_niva_g`, `pf_vehicle_service_model_veh_niva_w`, `pf_vehicle_service_model_veh_tr13`, `pf_vehicle_service_model_veh_uaz`, `pf_vehicle_service_model_veh_zaz`.
+- Added names for the DCP vehicle models: `pf_vehicle_service_model_veh_dcp_brdm`, `pf_vehicle_service_model_veh_dcp_brdm_nogun`, `pf_vehicle_service_model_veh_dcp_btr`, `pf_vehicle_service_model_veh_dcp_gaz24`, `pf_vehicle_service_model_veh_dcp_kamaz_army`, `pf_vehicle_service_model_veh_dcp_kamaz_army_tent`, `pf_vehicle_service_model_veh_dcp_lada_2101`, `pf_vehicle_service_model_veh_dcp_lada_2107`, `pf_vehicle_service_model_veh_dcp_lada_2108`, `pf_vehicle_service_model_veh_dcp_lada_dead`, `pf_vehicle_service_model_veh_dcp_luaz`, `pf_vehicle_service_model_veh_dcp_mercedes_w123`, `pf_vehicle_service_model_veh_dcp_moskvich_2715`, `pf_vehicle_service_model_veh_dcp_moskvich_408`, `pf_vehicle_service_model_veh_dcp_moskvich_412`, `pf_vehicle_service_model_veh_dcp_niva`, `pf_vehicle_service_model_veh_dcp_niva_2329`, `pf_vehicle_service_model_veh_dcp_niva_green`, `pf_vehicle_service_model_veh_dcp_paz3206`, `pf_vehicle_service_model_veh_dcp_raf`, `pf_vehicle_service_model_veh_dcp_uaz`, `pf_vehicle_service_model_veh_dcp_uaz_broken`, `pf_vehicle_service_model_veh_dcp_uaz_van`, `pf_vehicle_service_model_veh_dcp_uaz_van_broken`, `pf_vehicle_service_model_veh_dcp_zaz965`, `pf_vehicle_service_model_veh_dcp_zaz968_2`, `pf_vehicle_service_model_veh_dcp_zil`, `pf_vehicle_service_model_veh_dcp_zil131`.
+
+</details>
+
 ## French addon reference
 
 | Path inside `ixr_addons/~pf-french` | Purpose |
@@ -16,25 +202,44 @@ Chronicles of Pripyat ships Russian (`rus`), English (`eng`), and French (`fra`)
 
 [Browse the French addon](ixr_addons/~pf-french)
 
+## Optional Simplified Chinese addon
+
+[ALittleHuman's Simplified Chinese addon](https://github.com/ALittleHuman/STALKER-Localization-Toolkit-2.x/releases/tag/chop_chs_localization) was prepared against `2026.11.26-dev.126`. It uses `ixr_addons/~pf-chs`, locale ID `chs`, UTF-8 XML tables, and locale-specific fonts. Later game builds can add or change strings; a missing translation falls back to the English entry with the same ID when it exists.
+
+The game's optional CHS menu support provides the flag artwork, a separator, the Chinese menu labels, and the translation credit. It does not bundle the full language addon, its DLTX registration, or its fonts. In builds with this support, the flag and separator appear only if the game sees `configs/mod_system_pf_chs.ltx` from the installed addon. Clicking the flag selects `chs`. When adapting an older package, keep the current game's main-menu scripts and layouts.
+
+### Patch the original dev.126 addon
+
+The [CHS corrections patch](localization-patches/chs-dev126.patch) targets the original dev.126 `ixr_addons.7z` with SHA-256 `a540b26f0ed9a04d3ace899dd5945a016c1bff07d0c68f6540aa0f8466b45f87`. It corrects Lua format strings, XMLOverride targets, and binding labels in the external addon's XML. It does not include fonts, register another locale, or add a second copy of the game's menu string table.
+
+Start with a clean extraction. From the extracted directory containing `ixr_addons`, check and apply the patch before installing the addon. Replace the quoted path with the path to your copy of the patch.
+
+```sh
+git apply --check --ignore-space-change --whitespace=nowarn "/path/to/chs-dev126.patch"
+git apply --ignore-space-change --whitespace=nowarn "/path/to/chs-dev126.patch"
+```
+
+If the check fails, use a fresh copy of the specified archive. Do not apply the patch a second time to an already corrected addon.
+
 ## Prepare a language addon
 
 ### 1. Choose a locale and create the folders
 
-Use a short lowercase locale ID. Use it consistently in the language list, the text directory, and the font directory. For Chinese, `zh-hans` and `zh-hant` can be registered as separate locales for Simplified and Traditional Chinese.
+Use a short lowercase locale ID. Use it consistently in the language list, the text directory, and the font directory. This example uses `chs` for Simplified Chinese, as in the optional addon. Use a different ID for a separate locale such as Traditional Chinese.
 
 Here is a minimal layout for a Simplified Chinese addon.
 
 ```text
 ixr_addons/
-  ~pf-zh-hans/
+  ~pf-chs/
     addon.init
     configs/
-      mod_system_pf_zh_hans.ltx
+      mod_system_pf_chs.ltx
       text/
-        zh-hans/
-          st_pf_zh_hans.xml
+        chs/
+          st_pf_chs.xml
     fonts/
-      zh-hans/
+      chs/
         default.ttf
 ```
 
@@ -54,8 +259,10 @@ description: Simplified Chinese text and fonts for Chronicles of Pripyat.
 Start with the English files from the installed game and its enabled addons. Use `zz_pf_field_archive.xml` for the project's custom main menu and `ui_st_mm.xml` for standard menu strings. The inventory below also lists item descriptions, dialogues, quests, and PDA files. If a file exists in several layers, work from the version loaded by the game and check for related XMLOverride fragments.
 
 - Keep every `<string id="...">` value. Translate the text inside `<text>`. Use each ID once in the final tables for your locale.
-- Preserve placeholders such as `%s`, `%d`, and `$$ACTION_...$$`, along with markup such as `%c[...]` and any `\n` sequences used for line breaks. Escape XML characters such as `&` as `&amp;`.
-- Save new tables as UTF-8 and set the XML declaration to `encoding="UTF-8"`. Use ordinary table names such as `st_pf_zh_hans.xml`. A `mod_*.xml` file is an XMLOverride fragment and is loaded through its matching base XML.
+- Keep the same number, type, and order of format specifiers that consume arguments. If a repair label receives condition first and item name second, leave `%d%%` before `%s`: `%d` takes the number, `%%` prints a literal percent sign, and `%s` takes the name. Reordering the specifiers can make Lua reject the string.
+- Copy each `$$ACTION_...$$` binding token unchanged, including its identifier and both pairs of dollar signs. Preserve markup such as `%c[...]` and any `\n` sequences used for line breaks. Escape XML characters such as `&` as `&amp;`.
+- Save new tables as UTF-8 and set the XML declaration to `encoding="UTF-8"`. Use ordinary table names such as `st_pf_chs.xml`.
+- For an XMLOverride replacement, point the `mod_*.xml` filename at the correct base XML and make sure that base table loads in your locale. Put `override="replace"` on the matching `<string>` with the existing ID. A fragment without a loadable target will not apply. Put standalone strings in an ordinary table.
 - Translate as much as you have ready. Missing and empty entries use the English entry for the same ID when it exists.
 
 This example translates the custom **New Game** label and names the locale in the language selector. For a pack that includes both Chinese locales, give each locale its own tables.
@@ -66,7 +273,7 @@ This example translates the custom **New Game** label and names the locale in th
   <string id="pf_fa_new_game">
     <text>新游戏</text>
   </string>
-  <string id="zh-hans">
+  <string id="chs">
     <text>简体中文</text>
   </string>
 </string_table>
@@ -76,7 +283,7 @@ This example translates the custom **New Game** label and names the locale in th
 
 ### 3. Add the font files
 
-Put a TTF with a Unicode character map in `fonts/zh-hans/default.ttf`. The game tries the font family named in `fonts.ltx` inside the selected locale's font directory and uses that locale's `default.ttf` when the requested file is absent. Include all characters used by the translation, plus Latin letters, digits, and punctuation used by English fallback text, controls, and numbers.
+Put a TTF with a Unicode character map in `fonts/chs/default.ttf`. The game tries the font family named in `fonts.ltx` inside the selected locale's font directory and uses that locale's `default.ttf` when the requested file is absent. Include all characters used by the translation, plus Latin letters, digits, and punctuation used by English fallback text, controls, and numbers.
 
 Both Chinese writing systems work with the game's horizontal left-to-right UI. The shipped font atlas size is `4096 × 4096`. The engine loads the font's glyphs into the atlas when it initializes a UI font. A large CJK font can exceed the limit at larger font sizes and resolutions. If it does, use a TTF subset with the characters your pack needs and test the result in-game. Include the font's redistribution license with the pack.
 
@@ -84,16 +291,16 @@ Both Chinese writing systems work with the game's horizontal left-to-right UI. T
 
 ### 4. Register and test the language
 
-French supplies the base language list through `configs/localization.ltx`. In your own addon, add this DLTX patch as `configs/mod_system_pf_zh_hans.ltx`. It appends `zh-hans` to the current `languages` list.
+French supplies the base language list through `configs/localization.ltx`. This DLTX patch goes in the separate addon as `configs/mod_system_pf_chs.ltx`. It appends `chs` to the current `languages` list.
 
 ```ini
 ![string_table]
->languages = zh-hans
+>languages = chs
 ```
 
-If you want a translated name in the language list while English is selected, define the `zh-hans` ID in a uniquely named English string table in your addon, with a value such as `Simplified Chinese`.
+If you want a translated name in the language list while English is selected, define the `chs` ID in a uniquely named English string table in your addon, with a value such as `Simplified Chinese`.
 
-1. Install the addon folder directly under the game's `ixr_addons` directory and fully restart the game. Select the new entry under **Language** in the game options or enter `language zh-hans` in the console. The main-menu flag shortcuts use separate UI assets and callbacks.
+1. Install the addon folder directly under the game's `ixr_addons` directory and fully restart the game. Select the new entry under **Language** in the game options or enter `language chs` in the console. The main-menu flag shortcuts use separate UI assets and callbacks.
 2. Check the main menu, inventory, dialogue, and PDA at the resolutions you plan to support. Look for missing glyphs, clipped text, poor line breaks, and incorrect substitutions in strings with placeholders.
 3. Check one translated string and one English fallback string. Switch between languages and restart the game to check that the selection is saved. Include the tested game build and translation credits when you share the addon.
 
