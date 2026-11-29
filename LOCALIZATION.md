@@ -6,6 +6,135 @@ Chronicles of Pripyat ships Russian (`rus`), English (`eng`), French (`fra`), an
 
 This log starts after the [dev.126 translation inventory](#translation-files-in-20261126-dev126). Each game version has its own collapsible entry, even if no localization files changed. The entry lists added, changed, and removed localization files by locale and installed path, including files installed by the launcher but not tracked in Git. Newer versions go first. A new translation may reuse an existing string ID from another language; it is not necessarily a new game string. Git-only source changes stay under Unreleased until they ship.
 
+Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
+
+<details>
+<summary>2026.11.29-dev.132</summary>
+
+The stock tables moved without changes to their text or string IDs. The retired IRC copy was removed; the active IRC addon is unchanged. Hideout Furniture added the two wooden-table size labels in English and Russian.
+
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_items_mutant_parts_lz_nm.xml` → `ixr_addons/zz_main/configs/text/eng/st_items_mutant_parts_lz_nm.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_itm_minimod_lz_nm.xml` → `ixr_addons/zz_main/configs/text/eng/st_itm_minimod_lz_nm.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_lz_detector_batteries.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_detector_batteries.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_lz_dynamic_surge_cover.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_dynamic_surge_cover.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_lz_iwp_flyaga.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_iwp_flyaga.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_lz_iwp_gasmasks.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_iwp_gasmasks.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_lz_new_mechanics.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_new_mechanics.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_pf_beacon_locator.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_beacon_locator.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/eng/st_pf_beacon_safe_travel.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_beacon_safe_travel.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/mod_st_lz_iwp_flyaga_zzzz_pf_item_use_encoding.xml` → `ixr_addons/zz_main/configs/text/rus/mod_st_lz_iwp_flyaga_zzzz_pf_item_use_encoding.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/mod_st_lz_new_mechanics_zzzz_pf_item_use_encoding.xml` → `ixr_addons/zz_main/configs/text/rus/mod_st_lz_new_mechanics_zzzz_pf_item_use_encoding.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_items_mutant_parts_lz_nm.xml` → `ixr_addons/zz_main/configs/text/rus/st_items_mutant_parts_lz_nm.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_itm_minimod_lz_nm.xml` → `ixr_addons/zz_main/configs/text/rus/st_itm_minimod_lz_nm.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_lz_detector_batteries.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_detector_batteries.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_lz_dynamic_surge_cover.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_dynamic_surge_cover.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_lz_iwp_flyaga.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_iwp_flyaga.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_lz_iwp_gasmasks.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_iwp_gasmasks.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_lz_new_mechanics.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_new_mechanics.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_pf_beacon_locator.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_beacon_locator.xml`
+- Moved: `ixr_addons/zz_lz-new-mechanics/configs/text/rus/st_pf_beacon_safe_travel.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_beacon_safe_travel.xml`
+- Moved: `ixr_addons/zzz_lz-pda-hacking/configs/text/eng/st_lz_pda_hacking.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_pda_hacking.xml`
+- Moved: `ixr_addons/zzz_lz-pda-hacking/configs/text/eng/st_pf_pda_hacking_boot_ui.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_pda_hacking_boot_ui.xml`
+- Moved: `ixr_addons/zzz_lz-pda-hacking/configs/text/rus/st_lz_pda_hacking.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_pda_hacking.xml`
+- Moved: `ixr_addons/zzz_lz-pda-hacking/configs/text/rus/st_pf_pda_hacking_boot_ui.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_pda_hacking_boot_ui.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_cop_armor_indicators.xml` → `ixr_addons/zz_main/configs/text/eng/st_cop_armor_indicators.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_lz_nlc_art_cooking.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_nlc_art_cooking.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_lz_nlc_artifact_ui_labels.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_nlc_artifact_ui_labels.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_lz_nlc_natural_artifacts.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_nlc_natural_artifacts.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_lz_orders_field_supplies.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_orders_field_supplies.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_lz_orders_natural_artifacts.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_orders_natural_artifacts.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_lz_pripyat_city_notes.xml` → `ixr_addons/zz_main/configs/text/eng/st_lz_pripyat_city_notes.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_anomalous_upgrades.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_anomalous_upgrades.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_beacon_dialogs.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_beacon_dialogs.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_binocular.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_binocular.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_metal_part_repair_balance.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_metal_part_repair_balance.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_monolith_hello.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_monolith_hello.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_novikov_upgrade_access.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_novikov_upgrade_access.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_sleepbag_balance.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_sleepbag_balance.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_stash_encyclopedia.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_stash_encyclopedia.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/eng/st_pf_yanov_nitro_services.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_yanov_nitro_services.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/mod_zz_pripyat_full_overrides_pf_metal_detector_range.xml` → `ixr_addons/zz_main/configs/text/rus/mod_zz_pripyat_full_overrides_pf_metal_detector_range.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_cop_armor_indicators.xml` → `ixr_addons/zz_main/configs/text/rus/st_cop_armor_indicators.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_lz_nlc_art_cooking.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_nlc_art_cooking.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_lz_nlc_artifact_ui_labels.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_nlc_artifact_ui_labels.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_lz_nlc_natural_artifacts.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_nlc_natural_artifacts.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_lz_orders_field_supplies.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_orders_field_supplies.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_lz_orders_natural_artifacts.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_orders_natural_artifacts.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_lz_pripyat_city_notes.xml` → `ixr_addons/zz_main/configs/text/rus/st_lz_pripyat_city_notes.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_anomalous_upgrades.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_anomalous_upgrades.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_beacon_dialogs.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_beacon_dialogs.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_binocular.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_binocular.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_metal_part_repair_balance.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_metal_part_repair_balance.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_monolith_hello.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_monolith_hello.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_novikov_upgrade_access.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_novikov_upgrade_access.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_sleepbag_balance.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_sleepbag_balance.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_stash_encyclopedia.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_stash_encyclopedia.xml`
+- Moved: `ixr_addons/zzzzzzzzz_lz-nlc-art-cooking-dev/configs/text/rus/st_pf_yanov_nitro_services.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_yanov_nitro_services.xml`
+- Moved: `ixr_addons/zzzzzzzzzz_pf-inventory-ui-la-visual-dev/configs/text/eng/st_pf_inventory_ui_dialogs.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_inventory_ui_dialogs.xml`
+- Moved: `ixr_addons/zzzzzzzzzz_pf-inventory-ui-la-visual-dev/configs/text/rus/st_pf_inventory_ui_dialogs.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_inventory_ui_dialogs.xml`
+- Moved: `ixr_addons/zzzzzzzzzz_pf-lore-coordinate-note/configs/text/eng/st_pf_lore_coordinates.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_lore_coordinates.xml`
+- Moved: `ixr_addons/zzzzzzzzzz_pf-lore-coordinate-note/configs/text/rus/st_pf_lore_coordinates.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_lore_coordinates.xml`
+- Moved: `ixr_addons/zzzzzzzzzz_pf-procedural-anomalies-test/configs/text/eng/st_pf_novikov_anomaly_dialog.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_novikov_anomaly_dialog.xml`
+- Moved: `ixr_addons/zzzzzzzzzz_pf-procedural-anomalies-test/configs/text/eng/st_pf_proc_group_markers.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_proc_group_markers.xml`
+- Moved: `ixr_addons/zzzzzzzzzz_pf-procedural-anomalies-test/configs/text/rus/st_pf_novikov_anomaly_dialog.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_novikov_anomaly_dialog.xml`
+- Moved: `ixr_addons/zzzzzzzzzz_pf-procedural-anomalies-test/configs/text/rus/st_pf_proc_group_markers.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_proc_group_markers.xml`
+- Moved: `ixr_addons/zzzzzzzzzzz_pf-jump-isolator/configs/text/eng/st_pf_jump_isolator.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_jump_isolator.xml`
+- Moved: `ixr_addons/zzzzzzzzzzz_pf-jump-isolator/configs/text/rus/st_pf_jump_isolator.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_jump_isolator.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzz_pf-unique-keys/configs/text/eng/st_pf_unique_keys.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_unique_keys.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzz_pf-unique-keys/configs/text/rus/st_pf_unique_keys.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_unique_keys.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/chs/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/chs/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/cze/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/cze/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/eng/mod_ui_st_ixray_zzzz_pf_console_cleanup_utf8.xml` → `ixr_addons/zz_main/configs/text/eng/mod_ui_st_ixray_zzzz_pf_console_cleanup_utf8.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/eng/mod_ui_st_mm_zzzz_pf_console_cleanup_utf8.xml` → `ixr_addons/zz_main/configs/text/eng/mod_ui_st_mm_zzzz_pf_console_cleanup_utf8.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/eng/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/eng/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/fra/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/fra/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/ger/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/ger/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/ita/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/ita/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/pol/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/pol/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/rus/mod_ui_st_ixray_zzzz_pf_console_cleanup_utf8.xml` → `ixr_addons/zz_main/configs/text/rus/mod_ui_st_ixray_zzzz_pf_console_cleanup_utf8.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/rus/mod_ui_st_mm_zzzz_pf_console_cleanup_utf8.xml` → `ixr_addons/zz_main/configs/text/rus/mod_ui_st_mm_zzzz_pf_console_cleanup_utf8.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/rus/mod_ui_st_screen_zzzz_pf_console_cleanup_utf8.xml` → `ixr_addons/zz_main/configs/text/rus/mod_ui_st_screen_zzzz_pf_console_cleanup_utf8.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/rus/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/rus/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzz_pf-field-archive-menu/configs/text/spa/zz_pf_field_archive.xml` → `ixr_addons/zz_main/configs/text/spa/zz_pf_field_archive.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzz_pf-yanov-radio/configs/text/eng/st_pf_yanov_radio.xml` → `ixr_addons/zz_radio_yanov/configs/text/eng/st_pf_yanov_radio.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzz_pf-yanov-radio/configs/text/rus/st_pf_yanov_radio.xml` → `ixr_addons/zz_radio_yanov/configs/text/rus/st_pf_yanov_radio.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzz_pf-weapon-attachment-compat/configs/text/eng/mod_st_items_weapons_pf_attachment_compat.xml` → `ixr_addons/zz_main/configs/text/eng/mod_st_items_weapons_pf_attachment_compat.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzz_pf-weapon-attachment-compat/configs/text/rus/mod_st_items_weapons_pf_attachment_compat.xml` → `ixr_addons/zz_main/configs/text/rus/mod_st_items_weapons_pf_attachment_compat.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/eng/st_pf_nes.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_nes.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/eng/st_pf_puzzles.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_puzzles.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/eng/st_pf_puzzles_net.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_puzzles_net.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/eng/st_pf_puzzles_solo.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_puzzles_solo.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/eng/st_pf_puzzles_unequal.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_puzzles_unequal.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/eng/st_pf_puzzles_wordle.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_puzzles_wordle.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/rus/st_pf_nes.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_nes.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/rus/st_pf_puzzles.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_puzzles.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/rus/st_pf_puzzles_net.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_puzzles_net.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/rus/st_pf_puzzles_solo.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_puzzles_solo.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/rus/st_pf_puzzles_unequal.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_puzzles_unequal.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-puzzles/configs/text/rus/st_pf_puzzles_wordle.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_puzzles_wordle.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-user-map-filter/configs/text/eng/st_pf_user_map_filter.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_user_map_filter.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzz_pf-user-map-filter/configs/text/rus/st_pf_user_map_filter.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_user_map_filter.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzz_pf-user-gps-coordinates/configs/text/eng/st_pf_user_gps.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_user_gps.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzz_pf-user-gps-coordinates/configs/text/rus/st_pf_user_gps.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_user_gps.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-quest-statistics-fixes/configs/text/eng/st_pf_quest_statistics_fixes.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_quest_statistics_fixes.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-quest-statistics-fixes/configs/text/rus/st_pf_quest_statistics_fixes.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_quest_statistics_fixes.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-anomaly-scanner/configs/text/eng/st_pf_anomaly_scanner.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_anomaly_scanner.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-anomaly-scanner/configs/text/eng/st_pf_guardian_city_notes.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_guardian_city_notes.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-anomaly-scanner/configs/text/rus/st_pf_anomaly_scanner.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_anomaly_scanner.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-anomaly-scanner/configs/text/rus/st_pf_guardian_city_notes.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_guardian_city_notes.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-anomalous-boots/configs/text/eng/mod_st_lz_new_mechanics_pf_anomalous_boots.xml` → `ixr_addons/zz_main/configs/text/eng/mod_st_lz_new_mechanics_pf_anomalous_boots.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-anomalous-boots/configs/text/eng/st_pf_anomalous_boots.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_anomalous_boots.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-anomalous-boots/configs/text/rus/mod_st_lz_new_mechanics_pf_anomalous_boots.xml` → `ixr_addons/zz_main/configs/text/rus/mod_st_lz_new_mechanics_pf_anomalous_boots.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-anomalous-boots/configs/text/rus/st_pf_anomalous_boots.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_anomalous_boots.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-accessibility-captions/configs/text/eng/st_pf_accessibility_captions.xml` → `ixr_addons/zz_main/configs/text/eng/st_pf_accessibility_captions.xml`
+- Moved: `ixr_addons/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz_pf-accessibility-captions/configs/text/rus/st_pf_accessibility_captions.xml` → `ixr_addons/zz_main/configs/text/rus/st_pf_accessibility_captions.xml`
+- Removed from the game packages: `ixr_addons/zzzzzzzzzzzzzzzz_pf-irc-chat/configs/text/eng/st_pf_irc_chat.xml`
+- Removed from the game packages: `ixr_addons/zzzzzzzzzzzzzzzz_pf-irc-chat/configs/text/rus/st_pf_irc_chat.xml`
+- Changed: `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_expansion_items.xml` — added `pf_hfe_table_2_size_big` and `pf_hfe_table_2_size_small`.
+- Changed: `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_expansion_items.xml` — added `pf_hfe_table_2_size_big` and `pf_hfe_table_2_size_small`.
+
+</details>
+
 <details>
 <summary>2026.11.29-dev.131</summary>
 

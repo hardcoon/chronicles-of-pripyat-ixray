@@ -11,9 +11,9 @@ A standalone S.T.A.L.K.E.R. project about exploring Greater Pripyat, finding wha
 | Engine | Modified IX-Ray |
 | Installation | Standalone |
 | Original release | August 27, 2026 |
-| Current game build | `2026.11.26-dev.126` |
-| Launcher | `1.6.1` |
-| Optional Winter addon | `1.70` — installed separately through the launcher |
+| Current game build | `2026.11.29-dev.132` |
+| Launcher | `1.6.2` |
+| Optional Winter addon | `1.72` — installed separately through the launcher |
 
 [Download the launcher](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases/download/dev-2026.08.26.1/ChroniclesLauncher.exe) · [Official AP-PRO thread](https://ap-pro.ru/forums/topic/15193-chronicles-of-pripyat/) · [Screenshots](https://disk.yandex.ru/d/tP9oWk9lmLc-Wg)
 
@@ -105,11 +105,19 @@ It installs the complete base game; you do not need to apply earlier patches fir
 
 - **Check for updates** checks whether a new game build is available. It does not perform a full hash scan just because you are already up to date.
 - The optional startup update notification can be configured in **About**. It checks update metadata, not the contents of your game files.
-- **Verify files**, in the left sidebar, checks the installed game's hashes and managed addons. It reports mismatches; it does not automatically install an update or repair files.
+- **Verify files**, in the left sidebar, checks the installed game's hashes and managed addons. It reports mismatches and can offer a repair. Downloading and applying the repair still requires confirmation.
 
 The launcher can download from **GitHub** or **Gitea**. Select the source from **Download source** in the left sidebar. Availability depends on your connection and provider. If you cannot reach the servers, use the fallback download below; receiving subsequent patches still requires access to a working download source. I cannot upload every new build to Yandex Disk immediately.
 
 **Fallback:** [prebuilt game on Yandex Disk — `2026.10.31-dev.106`](https://disk.yandex.ru/d/Pyh2GZiydupJKw). This is an older, ready-to-play build, not the current release.
+
+### Updating an older installation
+
+Close the game completely. Open the launcher, install the launcher update if offered, and use **Check for updates** in the existing game folder. If the game was installed from an older release ZIP, select that same folder and let the launcher check it before confirming the update.
+
+Starting with dev.132, the launcher installs the consolidated `zz_main` and `zz_radio_yanov` addons and removes the retired managed files and addon markers. Launcher 1.6.2 also removes empty directories left by retired addons; it preserves directories with user files. Do not copy the old addon folders back over the updated game. Existing saves can be reused. Restart the game after updating.
+
+For current text paths and lists of changed files by version, see the [localization guide](LOCALIZATION.md).
 
 ### Winter is a separate addon
 
