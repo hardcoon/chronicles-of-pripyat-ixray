@@ -25,6 +25,7 @@ public:
 		u32						size_real;		// 
 		u32						size_compressed;// if (size_real==size_compressed) - uncompressed
 		time_t					modif;			// for editor
+		u64						full_size = 0;	// native size, beyond the legacy 32-bit metadata
 	};
 	struct	archive
 	{
@@ -78,6 +79,8 @@ private:
 	bool IsArchivePhase = false;
 
 	void						Register		(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, time_t modif);
+	friend void RegisterFile(CLocatorAPI& fs, LPCSTR name, u32 vfs, u32 crc, u32 ptr,
+		u64 size_real, u64 size_compressed, time_t modif);
 	void						ProcessArchive	(LPCSTR path);
 	void						ProcessOne		(LPCSTR path, system_file* F);
 	bool						Recurse			(LPCSTR path);	

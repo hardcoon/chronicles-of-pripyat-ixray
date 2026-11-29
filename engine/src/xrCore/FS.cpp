@@ -49,33 +49,54 @@ bool file_handle_internal(LPCSTR file_name, intptr_t& size, int& file_handle)
 #ifdef IXR_WINDOWS
 	size = _filelengthi64(file_handle);
 #else
-	size = _filelength(file_handle);
+	struct stat st = {};
+	size = fstat(file_handle, &st) == 0 ? st.st_size : -1;
 #endif
-	return (true);
+	if (size >= 0)
+		return true;
+
+	_close(file_handle);
+	return false;
 }
 
 void *FileDownload(LPCSTR file_name, const int &file_handle, intptr_t&file_size)
 {
-	void *buffer = Memory.mem_alloc(file_size);
+	// COP_ENGINE_PATCH: COP-ENG-291 - CRT _read accepts at most INT_MAX bytes per call.
+	constexpr size_t blockSize = 8 * 1024 * 1024;
+	const size_t length = static_cast<size_t>(file_size);
+	auto* buffer = static_cast<u8*>(Memory.mem_alloc(length));
 
-	int r_bytes	= _read(file_handle,buffer,file_size);
-    R_ASSERT3(static_cast<size_t>(r_bytes) == file_size, "Can't read from file : ", file_name);
-    R_ASSERT3(!_close(file_handle), "can't close file : ", file_name);
+	size_t consumed = 0;
+	while (consumed < length)
+	{
+		const auto requested = static_cast<unsigned int>(std::min(blockSize, length - consumed));
+		const auto bytesRead = _read(file_handle, buffer + consumed, requested);
+		if (bytesRead <= 0)
+		{
+			const int readError = errno;
+			_close(file_handle);
+			Memory.mem_free(buffer);
+			if (bytesRead < 0)
+				Msg("! Can't read file '%s' (errno %d)", file_name, readError);
+			else
+				Msg("! Unexpected end of file '%s' after %zu of %zu bytes", file_name, consumed, length);
+			Debug.do_exit(std::string("Can't read file: ") + file_name);
+			return nullptr;
+		}
+		consumed += bytesRead;
+	}
 
-	return (buffer);
+	const int closed = _close(file_handle);
+	R_ASSERT3(closed == 0, "Can't close file: ", file_name);
+	return buffer;
 }
 
 void* FileDownload(LPCSTR file_name, intptr_t& buffer_size)
 {
 	int file_handle;
-	bool HandleComplete = file_handle_internal(file_name, buffer_size, file_handle);
-	R_ASSERT3(
-		HandleComplete,
-		"can't open file : ",
-		file_name
-	);
-
-	return (FileDownload(file_name, file_handle, buffer_size));
+	CHECK_OR_EXIT(file_handle_internal(file_name, buffer_size, file_handle),
+		std::string("Can't open or determine the size of file: ") + file_name);
+	return FileDownload(file_name, file_handle, buffer_size);
 }
 
 typedef char MARK[9];
@@ -473,17 +494,26 @@ CVirtualFileRW::~CVirtualFileRW()
 
 CVirtualFileReader::CVirtualFileReader(const char* cFileName)
 {
-	// Open the file
 	hSrcFile = Platform::CreateFile(cFileName, false);
+#ifdef IXR_WINDOWS
+	LARGE_INTEGER fileSize = {};
+	CHECK_OR_EXIT(GetFileSizeEx(hSrcFile, &fileSize),
+		std::string("Can't open or determine the size of file: ") + cFileName);
+	Size = fileSize.QuadPart;
+#else
 	Size = Platform::GetFileSize(hSrcFile);
+#endif
 
 	if (Size == 0)
+	{
+		Platform::CloseFile(hSrcFile);
 		return;
+	}
 
 	hSrcMap = Platform::CreateMapData(hSrcFile, true);
 
 #ifdef IXR_WINDOWS
-	R_ASSERT3(hSrcMap != INVALID_HANDLE_VALUE, cFileName, Debug.error2string(GetLastError()));
+	R_ASSERT3(hSrcMap, cFileName, Debug.error2string(GetLastError()));
 #endif
 
 	data = (char*)Platform::MapFile(hSrcMap, Size, true);
