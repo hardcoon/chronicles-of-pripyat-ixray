@@ -7,7 +7,39 @@ local function visible_length(value)
 	return count
 end
 
+local function wrap_cjk_paragraph(paragraph, limit)
+	local result = {}
+	local line_length = 0
+	local word = ""
+	local function append(token, width)
+		if line_length > 0 and line_length + width > limit then
+			table.insert(result, "\\n")
+			line_length = 0
+		end
+		table.insert(result, token)
+		line_length = line_length + width
+	end
+	for character in string.gmatch(paragraph, "[%z\1-\127\194-\244][\128-\191]*") do
+		if string.byte(character) >= 227 then
+			append(word, visible_length(word))
+			word = ""
+			-- A CJK glyph needs more horizontal space than a Latin character.
+			-- Explicit breaks also avoid the native long-token splitter.
+			append(character, 3)
+		elseif character == " " then
+			append(word .. " ", visible_length(word) + 1)
+			word = ""
+		else
+			word = word .. character
+		end
+	end
+	append(word, visible_length(word))
+	return table.concat(result)
+end
+
+
 local function wrap_paragraph(paragraph, limit)
+	if string.find(paragraph, "[\227-\244]") then return wrap_cjk_paragraph(paragraph, limit) end
 	if paragraph == "" or string.match(paragraph, "^%s*$") then return paragraph end
 	local result = {}
 	local line_length = 0
@@ -45,6 +77,7 @@ local CATEGORY_ORDER = {
 	lz_ghost_city_encyclopedia = 20,
 	lz_pripyat_before_accident_encyclopedia = 30,
 	pf_photographer_encyclopedia = 35,
+	pf_history_encyclopedia = 38,
 	lz_nm_encyclopedia_mutants = 40,
 	lz_nm_encyclopedia_mechanics = 50,
 	lz_nlc_art_cooking_recipes = 60
@@ -194,9 +227,15 @@ function lz_encyclopedia_tab:ResolveArticleString(section, article, fallback)
 end
 
 function lz_encyclopedia_tab:RefreshArticles()
+	local category = self.category_list and
+		self.categories[self.category_list:GetSelectedIndex() + 1]
+	local article = category and self.article_list and
+		category.articles[self.article_list:GetSelectedIndex() + 1]
 	self:LoadArticles()
 	self:UpdateCaption()
-	if self.category_list then self:InitCategories() end
+	if self.category_list then
+		self:InitCategories(category and category.section, article)
+	end
 end
 
 function lz_encyclopedia_tab:UpdateCaption()
@@ -234,29 +273,33 @@ function lz_encyclopedia_tab:InitCallbacks()
 	self:AddCallback("category_list", ui_events.LIST_ITEM_SELECT, self.SelectCategory, self)
 end
 
-function lz_encyclopedia_tab:InitCategories()
+function lz_encyclopedia_tab:InitCategories(selected_section, selected_article)
 	self.category_list:RemoveAll()
-	for _, category in ipairs(self.categories) do
+	local selected_index = 1
+	for index, category in ipairs(self.categories) do
 		local item = lz_encyclopedia_entry()
 		item.text:SetText(LIST_ENTRY_INDENT .. utf8_text(game.translate_string(category.section)))
 		self.category_list:AddExistingItem(item)
+		if category.section == selected_section then selected_index = index end
 	end
-	if #self.categories > 0 then self:SelectCategory(1) end
+	if #self.categories > 0 then self:SelectCategory(selected_index, selected_article) end
 end
 
-function lz_encyclopedia_tab:SelectCategory(index)
+function lz_encyclopedia_tab:SelectCategory(index, selected_article)
 	index = index or (self.category_list:GetSelectedIndex() + 1)
 	self.category_list:SetSelectedIndex(index - 1)
 	self.article_list:RemoveAll()
 	local category = self.categories[index]
 	if not category then return end
-	for _, article in ipairs(category.articles) do
+	local selected_index = 1
+	for article_index, article in ipairs(category.articles) do
 		local item = lz_encyclopedia_entry()
 		local title_id = self:ResolveArticleString("encyclopedia_article_titles", article, article)
 		item.text:SetText(LIST_ENTRY_INDENT .. utf8_text(game.translate_string(title_id)))
 		self.article_list:AddExistingItem(item)
+		if article == selected_article then selected_index = article_index end
 	end
-	if #category.articles > 0 then self:SelectArticle(1) end
+	if #category.articles > 0 then self:SelectArticle(selected_index) end
 end
 
 function lz_encyclopedia_tab:SelectArticle(article_index)

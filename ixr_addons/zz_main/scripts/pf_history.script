@@ -1,0 +1,252 @@
+-- Console review of the historical encyclopedia. Info portions are stored by
+-- the actor, so the unlocked articles remain available after save/load.
+-- run_string pf_history.show_all()
+
+function show_all()
+	if not db.actor then
+		printf("[PF HISTORY] Load a game before opening the historical reference.")
+		return false
+	end
+
+	local ini = ini_file("plugins\\lz_new_mechanics_encyclopedia.ltx")
+	local category = "pf_history_encyclopedia"
+	local unlocked = 0
+	for line = 0, ini:line_count(category) - 1 do
+		local _, article = ini:r_line(category, line, "", "")
+		if unlock(article, false) then unlocked = unlocked + 1 end
+	end
+
+	local pda = ActorMenu.get_pda_menu()
+	if pda then
+		if not pda:IsShown() then pda:ShowDialog(true) end
+		pda:GetTabControl():SetActiveTab("eptEncyclopedia")
+		pda:SetActiveSubdialog("eptEncyclopedia")
+		local ui = ui_lz_encyclopedia_tab.get_ui()
+		for index, entry in ipairs(ui.categories) do
+			if entry.section == category then
+				ui:SelectCategory(index)
+				break
+			end
+		end
+	end
+	printf("[PF HISTORY] %d articles available, %d newly unlocked.",
+		ini:line_count(category), unlocked)
+	return true
+end
+
+-- These callbacks belong to native SCRIPTZN objects without Lua binders. Once initialization
+-- finishes, no Lua update callback remains registered for this feature.
+local history_state = { ini = nil, by_article = {}, retiring = {} }
+local history_impl = {}
+
+function history_impl.ini()
+	if not history_state.ini then
+		history_state.ini = ini_file("plugins\\pf_history_zones.ltx")
+	end
+	return history_state.ini
+end
+
+-- Native PDA ranking checks only this saved flag, never all article flags.
+function achievement_functor()
+	return db.actor ~= nil and db.actor:has_info("pf_history_historian_gained")
+end
+
+function history_impl.check_achievement(notify)
+	if not db.actor or achievement_functor() then return false end
+	local ini = ini_file("plugins\\lz_new_mechanics_encyclopedia.ltx")
+	local category = "pf_history_encyclopedia"
+	if ini:line_count(category) == 0 then return false end
+	for line = 0, ini:line_count(category) - 1 do
+		local _, article = ini:r_line(category, line, "", "")
+		if not db.actor:has_info(ini:r_string("encyclopedia_unlocks", article)) then return false end
+	end
+	db.actor:give_info_portion("pf_history_historian_gained")
+	if notify then
+		xr_sound.set_sound_play(db.actor:id(), "pda_tips")
+		db.actor:give_game_news(
+			string.format(game.translate_string("pf_history_achievement_received"),
+				game.translate_string("pf_history_historian_name")),
+			game.translate_string("pf_history_historian_descr"),
+			"pf_historian_icon", 0, 10000)
+	end
+	return true
+end
+
+function history_impl.retire(section)
+	local key = "pf_history_id_" .. section
+	local id = xr_logic.pstor_retrieve(db.actor, key, 0)
+	local server = id ~= 0 and alife():object(id, true) or nil
+	if server and server:section_name() == section then
+		if history_state.retiring[section] ~= id then
+			history_state.retiring[section] = id
+			alife():release(server, true)
+		end
+		-- Online destruction is queued. Keep its saved ID until absence is
+		-- confirmed so a save during that queue can finish cleanup on load.
+		return
+	end
+	history_state.retiring[section] = nil
+	xr_logic.pstor_store(db.actor, key, 0)
+end
+
+function history_impl.retire_article(article)
+	for _, section in ipairs(history_state.by_article[article] or {}) do
+		history_impl.retire(section)
+	end
+end
+
+function history_impl.set_shapes(server, section)
+	local ini = history_impl.ini()
+	local previous = net_packet()
+	server:STATE_Write(previous)
+	local prefix_size = previous:w_tell() - 2
+	previous:r_seek(prefix_size)
+	-- CSE_ALifeSpaceRestrictor writes its empty shape count and restrictor
+	-- type after the dynamic-object state. Refuse a changed wire format.
+	assert(previous:r_u8() == 0, "Historical zone has a nonempty initial shape")
+	previous:r_u8()
+	previous:r_seek(0)
+	local packet = net_packet()
+	for index = 1, prefix_size do packet:w_u8(previous:r_u8()) end
+	local count = ini:line_count(section) - 1
+	assert(count > 0 and count <= 240, "Historical zone shape count")
+	packet:w_u8(count)
+	for index = 1, count do
+		local text = ini:r_string(section, string.format("box_%03d", index))
+		local values = {}
+		for value in string.gmatch(text, "[^,]+") do
+			values[#values + 1] = assert(tonumber(value))
+		end
+		assert(#values == 6, "Historical zone box coordinates")
+		assert(values[4] > 0 and values[5] > 0 and values[6] > 0, "Historical zone box size")
+		packet:w_u8(1)
+		packet:w_vec3(vector():set(values[4], 0, 0))
+		packet:w_vec3(vector():set(0, values[5], 0))
+		packet:w_vec3(vector():set(0, 0, values[6]))
+		packet:w_vec3(vector():set(values[1], values[2], values[3]))
+	end
+	packet:w_u8(3) -- eRestrictorTypeNone, without AI navigation restrictions.
+	packet:r_seek(0)
+	server:STATE_Read(packet, packet:w_tell())
+end
+
+function history_impl.create(section)
+	local simulator = alife()
+	local position = history_impl.ini():r_vector(section, "position")
+	local server = simulator:create(section, position,
+		db.actor:level_vertex_id(), db.actor:game_vertex_id())
+	if not server then return false end
+	if server.online then
+		simulator:release(server, true)
+		printf("! [PF HISTORY] Refused to change an online zone shape: %s", section)
+		return false
+	end
+	local ok, error_text = pcall(history_impl.set_shapes, server, section)
+	if not ok then
+		simulator:release(server, true)
+		printf("! [PF HISTORY] Could not initialize %s: %s", section, tostring(error_text))
+		return false
+	end
+	xr_logic.pstor_store(db.actor, "pf_history_id_" .. section, server.id)
+	return true
+end
+
+function history_impl.prepare()
+	local ini = history_impl.ini()
+	if level.name() ~= ini:r_string("history", "level") then return false end
+	history_state.started = time_global_async()
+	history_state.pending = {}
+	history_state.by_article = {}
+	for line = 0, ini:line_count("history_zones") - 1 do
+		local _, section, article = ini:r_line("history_zones", line, "", "")
+		local sections = history_state.by_article[article] or {}
+		history_state.by_article[article] = sections
+		sections[#sections + 1] = section
+		if db.actor:has_info(article .. "_unlocked") then
+			history_impl.retire(section)
+		else
+			local id = xr_logic.pstor_retrieve(db.actor, "pf_history_id_" .. section, 0)
+			local existing = id ~= 0 and alife():object(id, true) or nil
+			if not existing or existing:section_name() ~= section then
+				history_impl.create(section)
+			end
+			if xr_logic.pstor_retrieve(db.actor, "pf_history_id_" .. section, 0) ~= 0 then
+				history_state.pending[section] = article
+			end
+		end
+	end
+	return true
+end
+
+function history_impl.initialize()
+	if not db.actor or not alife() or not app_ready() or device().precache_frame > 0 then return end
+	if not history_state.pending and not history_impl.prepare() then
+		UnregisterScriptCallback("update", history_impl.initialize)
+		return
+	end
+	for section, article in pairs(history_state.pending) do
+		if db.actor:has_info(article .. "_unlocked") then
+			history_impl.retire(section)
+			history_state.pending[section] = nil
+		else
+			local id = xr_logic.pstor_retrieve(db.actor, "pf_history_id_" .. section, 0)
+			local zone = level.object_by_id(id)
+			if zone and zone:section() == section then
+				zone:set_callback(callback.zone_enter, on_zone_enter)
+				history_state.pending[section] = nil
+				-- A loaded actor can already be inside when the native object
+				-- becomes available. Check that initial state exactly once.
+				if zone:inside(db.actor:position()) then on_zone_enter(zone, db.actor) end
+			end
+		end
+	end
+	if not next(history_state.pending) or time_global_async() - history_state.started > 10000 then
+		UnregisterScriptCallback("update", history_impl.initialize)
+		history_impl.check_achievement(true)
+	end
+end
+
+function history_impl.on_load()
+	history_state.by_article = {}
+	history_state.pending = nil
+	history_state.retiring = {}
+	RegisterScriptCallback("update", history_impl.initialize)
+end
+
+function unlock(article, notify)
+	if not db.actor then return false end
+	local ini = ini_file("plugins\\lz_new_mechanics_encyclopedia.ltx")
+	if not ini:line_exist("pf_history_encyclopedia", article) then return false end
+	local info = ini:r_string("encyclopedia_unlocks", article)
+	if db.actor:has_info(info) then return false end
+	db.actor:give_info_portion(info)
+	history_impl.retire_article(article)
+	if notify then
+		local title_id = ini:r_string("encyclopedia_article_titles", article)
+		local title = "%c[255,216,186,140]" .. game.translate_string(title_id) .. "%c[default]"
+		local text = string.format(game.translate_string("pf_history_entry_added"), title)
+		news_manager.send_tip(db.actor, text, nil, nil, nil, nil)
+	end
+	history_impl.check_achievement(notify)
+	if notify then ui_lz_encyclopedia_tab.refresh_if_created() end
+	return true
+end
+
+function on_zone_enter(zone, visitor)
+	local actor = db.actor
+	if not actor or not visitor then return end
+	local is_player = visitor:id() == actor:id()
+	if not is_player and actor:IsInCar() then
+		local vehicle = actor:get_attached_vehicle()
+		is_player = vehicle and vehicle:id() == visitor:id()
+	end
+	if is_player then
+		local article = history_impl.ini():r_string("history_zones", zone:section())
+		unlock(article, true)
+	end
+end
+
+-- mod_script imports this namespace. Its only update registration is removed
+-- after the one-time load initialization, including for existing saves.
+RegisterScriptCallback("load", history_impl.on_load)
+history_impl.on_load()
