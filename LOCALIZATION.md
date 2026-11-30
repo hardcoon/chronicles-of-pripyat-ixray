@@ -9,14 +9,18 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
-<summary>Unreleased</summary>
+<summary>2026.11.30-dev.133</summary>
 
-The Historical Reference adds 51 articles, an article discovery notification, and the Historian achievement with its PDA notification. These changes are in Git and have not shipped in a game update.
+The Historical Reference adds 51 articles, an article discovery notification, and the Historian achievement with its PDA notification. The options and furniture tables add labels for 3D PDA brightness and the small rug.
 
 - Added (English): `ixr_addons/zz_main/configs/text/eng/st_pf_history.xml` — 107 strings.
 - Added (Russian): `ixr_addons/zz_main/configs/text/rus/st_pf_history.xml` — 107 strings.
 - Added (French): `ixr_addons/~pf-french/configs/text/fra/st_pf_history.xml` — 107 strings.
 - Added (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/st_pf_history.xml` — 107 strings.
+- Changed (English): `gamedata/configs/text/eng/st_pf_mod_options.xml` — 3D PDA brightness.
+- Changed (Russian): `gamedata/configs/text/rus/st_pf_mod_options.xml` — 3D PDA brightness.
+- Changed (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_even_more_items.xml` — small rug.
+- Changed (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_even_more_items.xml` — small rug.
 
 Achievement keys: `pf_history_historian_name`, `pf_history_historian_descr`, and `pf_history_achievement_received`. Keep the notification's `%s` placeholder for the localized achievement name.
 

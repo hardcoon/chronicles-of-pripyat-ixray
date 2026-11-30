@@ -1832,12 +1832,11 @@ end
 local function open_hacking_dialog(request, pda_id, pda_section, usb)
 	if request ~= open_request then return end
 	local server_pda = alife():object(pda_id, true)
-	if not server_pda or server_pda:section_name() ~= pda_section then
+	if not server_pda or tonumber(server_pda.parent_id) ~= db.actor:id() or
+		server_pda:section_name() ~= pda_section then
 		message("lz_ph_open_failed")
 		return
 	end
-	local hud = get_hud()
-	if hud then hud:HideActorMenu() end
 
 	if not dialog_singleton then
 		local ok, created = pcall(function() return lz_ph_hacking_dialog() end)
@@ -1851,6 +1850,52 @@ local function open_hacking_dialog(request, pda_id, pda_section, usb)
 	if not dialog_singleton:Open(pda_id, pda_section, usb) then
 		message("lz_ph_open_failed")
 	end
+end
+
+local function after_inventory_closes(request, pda_id, pda_section, usb)
+	local actor = db.actor
+	if request ~= open_request or not actor or not actor:alive() then return end
+	local hud = get_hud()
+	local inventory = ActorMenu.get_actor_menu()
+	if not hud or not inventory then
+		message("lz_ph_open_failed")
+		return
+	end
+
+	local pda_slot = CInventory.PDA_SLOT
+	local restoring_pda = actor:get_hud_animator_restored_slot() == pda_slot
+	hud:HideActorMenu()
+	local ready_frame = device().frame + 2
+	local deadline = time_global() + 10000
+	local ready = false
+	level.add_call(
+		function()
+			local actor = db.actor
+			if request ~= open_request or not actor or not actor:alive() then return true end
+			if time_global() >= deadline or inventory:IsShown() then return true end
+			-- The backpack queues the restored slot at the end of its outro.
+			-- A restored PDA must add its passive window before the hack takes input.
+			if actor:is_hud_animator_active() then
+				restoring_pda = restoring_pda or actor:get_hud_animator_restored_slot() == pda_slot
+				ready_frame = device().frame + 2
+				return false
+			end
+			if device().frame < ready_frame then return false end
+			local pda = ActorMenu.get_pda_menu()
+			local pda_shown = pda and pda:IsShown()
+			if (restoring_pda or actor:active_slot() == pda_slot) and not pda_shown then return false end
+			if pda_shown and pda:IsEnabled() then return true end
+			ready = true
+			return true
+		end,
+		function()
+			if ready then
+				open_hacking_dialog(request, pda_id, pda_section, usb)
+			elseif request == open_request and time_global() >= deadline then
+				message("lz_ph_open_failed")
+			end
+		end
+	)
 end
 
 function use_stash_pda(pda)
@@ -1880,7 +1925,7 @@ function use_stash_pda(pda)
 			return time_global() >= ready_at
 		end,
 		function()
-			open_hacking_dialog(request, pda_id, section, usb)
+			after_inventory_closes(request, pda_id, section, usb)
 		end
 	)
 	return false
@@ -1940,6 +1985,7 @@ function debug_spawn_next_usb_stash()
 end
 
 function on_game_load()
+	open_request = open_request + 1
 	usb_install_pending = false
 	reflash_pending = false
 end

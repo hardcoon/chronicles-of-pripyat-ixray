@@ -1,0 +1,714 @@
+-- Adapted from Anomaly Donation Bridge 1.5.7 (Hardcoon): the priority frontier,
+-- checked steering arcs, rear-axle tracking and checked reverse manoeuvres.
+-- IX-Ray supplies ground support and collision checks for the actual car.
+local SEARCH = {forward={0,-.38,.38,-.78,.78}, reverse={0,-.65,.65},
+    manoeuvre={0,-.25,.25,-.5,.5,-.75,.75,-1,1},
+    max_arcs=1500, escape_arcs=3200, milliseconds=5000, slice_seconds=.003, live_start=36,
+    reverse_cost=2.4, reverse_limit=10.5,
+    side_margin=.34, exit_clearance=2.75}
+
+local function distance2(a, b)
+    return (a.x-b.x)^2 + (a.z-b.z)^2
+end
+
+local function angle_delta(a, b)
+    return math.atan2(math.sin(a-b), math.cos(a-b))
+end
+
+local function rear(point, yaw, offset)
+    return point.x-math.sin(yaw)*offset, point.z-math.cos(yaw)*offset
+end
+
+local function arc_point(point, yaw, curvature, distance, offset)
+    local rx, rz = rear(point, yaw, offset)
+    local heading = yaw + curvature*distance
+    if math.abs(curvature) < .0001 then
+        rx, rz = rx+distance*math.sin(yaw), rz+distance*math.cos(yaw)
+    else
+        rx = rx+(math.cos(yaw)-math.cos(heading))/curvature
+        rz = rz+(math.sin(heading)-math.sin(yaw))/curvature
+    end
+    return vector():set(rx+math.sin(heading)*offset, point.y, rz+math.cos(heading)*offset), heading
+end
+
+local function repeats_failed_manoeuvre(failed, point, yaw, gear)
+    if not failed then return false end
+    for _, pose in ipairs(failed) do
+        local radius = pose.radius or 1.2
+        if pose.gear==gear and distance2(pose.point,point)<radius^2
+            and math.abs(angle_delta(yaw,pose.yaw))<(pose.heading_range or .42) then return true end
+    end
+    return false
+end
+
+local function pose_fits(car,point,yaw,live,wide,checkpoint,tight)
+    if tight then return car:autodrive_escape_probe(point,yaw,live) end
+    if not car:autodrive_probe(point,yaw,live) then return false end
+    if wide then
+        local x,z=math.cos(yaw)*SEARCH.side_margin,-math.sin(yaw)*SEARCH.side_margin
+        for side=-1,1,2 do
+            if checkpoint then checkpoint() end
+            local shifted=vector():set(point.x+side*x,point.y,point.z+side*z)
+            if not car:autodrive_probe(shifted,yaw,live) then return false end
+        end
+    end
+    return true
+end
+
+local function check_arc(car,start,steer,distance,shape,live,search,dense,tight)
+    local curvature = steer/shape.radius
+    local stride=steer==0 and 1.5 or 1
+    if dense or (search and search.escape and start.length<16) then
+        -- Use the donor's finer sweep for a shunt around a nearby obstacle.
+        stride=.55/(1+math.abs(curvature)*(math.abs(shape.rear)+2))
+    end
+    local steps=math.max(1,math.ceil(math.abs(distance)/stride))
+    local ground,path=start.point,{}
+    local gear = distance > 0 and 1 or -1
+    for index = 1, steps do
+        if search then search.checkpoint() end
+        local length = distance*index/steps
+        local point, yaw = arc_point(start.point, start.yaw, curvature, length, shape.rear)
+        point.y = ground.y
+        -- The native probe still reserves clearance around the real hull.
+        local wide=search and not search.narrow
+            and (not search.tight_origin or distance2(point,search.tight_origin)>SEARCH.exit_clearance^2)
+        local failed=search and start.length<(search.escape and 28 or 16) and search.failed or nil
+        if repeats_failed_manoeuvre(failed,point,yaw,gear)
+            or not pose_fits(car,point,yaw,live,wide,search and search.checkpoint,tight) then
+            -- Like the BTR search, retain a verified short approach useful
+            -- for starting the next turn in a confined space.
+            local last = path[#path]
+            if search and last and last.length-start.length >= 1.1 then
+                return path
+            end
+            return nil, point, yaw
+        end
+        ground = point
+        path[index] = {
+            point=ground, yaw=yaw, gear=gear, wide=wide,
+            length=start.length+math.abs(length), curvature=curvature
+        }
+    end
+    return path
+end
+
+-- The donor uses a binary heap so a detour can stay on the frontier while
+-- another promising turn is explored.
+local function push(heap, node)
+    local index = #heap+1
+    while index > 1 do
+        local parent = math.floor(index/2)
+        if heap[parent].score <= node.score then break end
+        heap[index], index = heap[parent], parent
+    end
+    heap[index] = node
+end
+
+local function pop(heap)
+    local first, last = heap[1], table.remove(heap)
+    if #heap == 0 then return first end
+    local index = 1
+    while index*2 <= #heap do
+        local child = index*2
+        if heap[child+1] and heap[child+1].score < heap[child].score then child = child+1 end
+        if last.score <= heap[child].score then break end
+        heap[index], index = heap[child], child
+    end
+    heap[index] = last
+    return first
+end
+
+local function key(point,yaw,reverse,fine)
+    -- The donor refines only confined manoeuvres and keeps the wide search coarse.
+    local cell,headings=fine and .75 or 1.5,fine and 48 or 24
+    local heading=(yaw%(2*math.pi))*headings/(2*math.pi)
+    local prefix=(reverse and "r:" or "f:")..(fine and "fine:" or "")
+    return prefix..math.floor(point.x/cell+.5)..":"..math.floor(point.y+.5)..":"..
+        math.floor(point.z/cell+.5)..":"..math.floor(heading+.5)%headings
+end
+
+local function finish(node, start)
+    local segments, path = {}, {start}
+    while node.parent do
+        segments[#segments+1] = node.arc
+        node = node.parent
+    end
+    for index = #segments, 1, -1 do
+        for _, pose in ipairs(segments[index]) do path[#path+1] = pose end
+    end
+    return path
+end
+
+-- The vehicle travel grid marks roads. Actual poses are checked against the car's hull.
+local function uint32(data,index)
+    local a,b,c,d = data:byte(index,index+3)
+    return a+b*256+c*65536+d*16777216
+end
+
+local function grid_float(data,index)
+    local value=uint32(data,index)
+    local sign=value>=2147483648 and -1 or 1
+    local power=math.floor(value/8388608)%256
+    local fraction=(value%8388608)/8388608
+    if power==255 then return end
+    if power==0 then return sign*math.ldexp(fraction,-126) end
+    return sign*math.ldexp(1+fraction,power-127)
+end
+
+local function read_travel_grid(data)
+    local bytes = #data
+    if bytes<36 or uint32(data,1)~=0x31565450 or uint32(data,5)~=1 then return end
+    local width,height = uint32(data,9),uint32(data,13)
+    local step,x0,zmax = grid_float(data,17),grid_float(data,21),grid_float(data,25)
+    if width<2 or height<2 or width>4096 or height>4096 or bytes~=36+width*height*4
+        or not (step and step>=1 and step<=4) or not (x0 and zmax) then return end
+    return {data=data, width=width, height=height, step=step, x0=x0, zmax=zmax}
+end
+
+local function read_travel_hint(grid,origin,yaw,actor_position,length,preferred_turn)
+    local data, width, height = grid.data, grid.width, grid.height
+    local step, x0, zmax = grid.step, grid.x0, grid.zmax
+    local away = math.atan2(origin.x-actor_position.x,origin.z-actor_position.z)
+    local axis = math.cos(angle_delta(yaw,away))<-.25 and away or yaw
+    local radius = length*.88
+    local best,best_score
+    for _,offset in ipairs({0,-.35,.35,-.7,.7,-1.05,1.05}) do
+        local bearing = axis+offset*preferred_turn
+        local x,z = origin.x+radius*math.sin(bearing),origin.z+radius*math.cos(bearing)
+        local col,row = math.floor((x-x0)/step),math.floor((zmax-z)/step)
+        local first_col,last_col = math.max(0,col-6),math.min(width-1,col+6)
+        local heading_cost = math.abs(offset)*7+8*(1-math.cos(bearing-away))
+        if first_col<=last_col then
+            for r=math.max(0,row-6),math.min(height-1,row+6) do
+                local index=37+4*(r*width+first_col)
+                for c=first_col,last_col do
+                    local lo,hi,clearance,flags = data:byte(index,index+3)
+                    index=index+4
+                    if clearance>0 and flags%2==1 then
+                        local raw_y = lo+hi*256
+                        local y = (raw_y<32768 and raw_y or raw_y-65536)*.01
+                        if math.abs(y-origin.y)<20 then
+                            local px,pz = x0+(c+.5)*step,zmax-(r+.5)*step
+                            local score = math.sqrt((px-x)^2+(pz-z)^2)+heading_cost+math.abs(y-origin.y)*.25
+                            if not best_score or score<best_score then
+                                best,best_score = vector():set(px,y,pz),score
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+function travel_hint(origin,yaw,actor_position,length,preferred_turn)
+    if not getFS or not r_file_as_string then return end
+    local path = "pf_travel\\"..level.name()..".nav"
+    local entry = getFS():exist("$game_config$",path)
+    if not entry then return end
+    local data = r_file_as_string(entry.name)
+    if type(data)~="string" then return end
+    local grid = read_travel_grid(data)
+    if grid then
+        return read_travel_hint(grid,origin,yaw,actor_position,length,preferred_turn), grid
+    end
+end
+
+-- The BTR uses a connected ground corridor to guide the turning-radius
+-- search. The travel grid supplies the ground here; the hull is checked
+-- independently below, including when the coarse corridor is inaccurate.
+local function travel_corridor(grid,origin,goal,checkpoint)
+    if not grid or not goal then return end
+    local width,height,step = grid.width,grid.height,grid.step
+    local function coordinates(point)
+        return math.floor((point.x-grid.x0)/step),math.floor((grid.zmax-point.z)/step)
+    end
+    local function index(col,row)
+        if col>=0 and row>=0 and col<width and row<height then return row*width+col end
+    end
+    local cells = {}
+    local function cell(col,row)
+        local id = index(col,row)
+        if not id then return end
+        local value = cells[id]
+        if value==nil then
+            local lo,hi,clearance,flags = grid.data:byte(37+id*4,40+id*4)
+            local y = lo+256*hi
+            if y>=32768 then y=y-65536 end
+            value = clearance>0 and {id=id,y=y*.01,road=flags%2==1} or false
+            cells[id] = value
+        end
+        return value or nil
+    end
+    local sc,sr = coordinates(origin)
+    local gc,gr = coordinates(goal)
+    local start,tail = cell(sc,sr),cell(gc,gr)
+    if not tail or math.abs(tail.y-goal.y)>2 then return end
+    local near = start and math.abs(start.y-origin.y)<1.5 and 1 or 9
+    local heap,cost = {}, {[tail.id]=0}
+    push(heap,{col=gc,row=gr,cell=tail,distance=0,score=0})
+    local reached
+    local expanded = 0
+    while #heap>0 and expanded<4800 do
+        checkpoint()
+        local node = pop(heap)
+        if node.distance==cost[node.cell.id] then
+            expanded = expanded+1
+            if (node.col-sc)^2+(node.row-sr)^2<near and math.abs(node.cell.y-origin.y)<1.5 then
+                reached=node
+                break
+            end
+            for dz=-1,1 do
+                for dx=-1,1 do
+                    local col,row = node.col+dx,node.row+dz
+                    local next_cell = (dx~=0 or dz~=0) and cell(col,row)
+                    local diagonal = dx~=0 and dz~=0
+                    if next_cell and (not diagonal or (cell(col,node.row) and cell(node.col,row))) then
+                        local rise=math.abs(next_cell.y-node.cell.y)
+                        local metres=step*(diagonal and 1.4142135624 or 1)
+                        if rise<metres*.65 then
+                            local weight=(next_cell.road and node.cell.road) and 1 or 1.35
+                            local distance=node.distance+metres*weight+4*math.max(0,rise-.15)
+                            if distance<(cost[next_cell.id] or math.huge) then
+                                cost[next_cell.id]=distance
+                                push(heap,{col=col,row=row,cell=next_cell,distance=distance,
+                                    score=distance+1.5*step*math.sqrt((col-sc)^2+(row-sr)^2)})
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not reached then return end
+    local extra=math.max(0,reached.distance-math.sqrt(distance2(origin,goal)))
+    return function(point)
+        local col,row=coordinates(point)
+        local exact=cost[index(col,row)]
+        if exact then return exact end
+        local nearest
+        for dz=-1,1 do
+            for dx=-1,1 do
+                local distance=cost[index(col+dx,row+dz)]
+                if distance then
+                    nearest=math.min(nearest or math.huge,distance+step*math.sqrt(dx^2+dz^2))
+                end
+            end
+        end
+        return nearest or math.sqrt(distance2(point,goal))+extra+8
+    end
+end
+
+function plan(origin, yaw, actor_position, goal_length, shape, now, preferred_turn, options)
+    options = options or {}
+    local destination = options.destination
+    local hint = options.hint
+    local arrival_radius = 2
+    local start = {point=origin, yaw=yaw, length=0}
+    local job = {deadline=now+SEARCH.milliseconds, start=start}
+    job.worker = coroutine.create(function()
+        local function checkpoint()
+            if os.clock() >= job.slice_deadline then coroutine.yield() end
+        end
+        local ground = vector():set(origin.x,origin.y,origin.z)
+        local fits=job.car:autodrive_probe(ground,yaw,false)
+        if not fits and not options.escape then return end
+        start.point=ground
+        local search={checkpoint=checkpoint,failed=options.failed,
+            escape=options.escape,narrow=options.narrow}
+        local tight=not fits or not pose_fits(job.car,ground,yaw,false,true,checkpoint)
+        if options.check_start and not tight then
+            local current=vector():set(ground.x,ground.y,ground.z)
+            tight=not job.car:autodrive_probe(current,yaw,true)
+        end
+        if tight then search.tight_origin=ground end
+        local frontier, best_cost = {{pose=start, cost=0, score=0}}, {}
+        local arcs, best = 0, nil
+        local away = destination and math.atan2(destination.x-origin.x,destination.z-origin.z)
+            or math.atan2(origin.x-actor_position.x,origin.z-actor_position.z)
+        local min_length=options.min_length or 50
+        local min_displacement=options.min_displacement or 50
+        local bearing=options.bearing
+        local east,north=bearing and math.sin(bearing),bearing and math.cos(bearing)
+        local live_start = options.live_start or SEARCH.live_start
+        local guide = travel_corridor(options.grid,ground,destination or hint,checkpoint)
+        local function enqueue(node, steer, distance)
+            local parent = node.pose
+            local reverse = distance < 0
+            if reverse then
+                local left = SEARCH.reverse_limit-(parent.reverse_length or 0)
+                if left < 1.4 then return end
+                distance = -math.min(-distance,left)
+            end
+            local guess, heading = arc_point(parent.point, parent.yaw, steer/shape.radius, distance, shape.rear)
+            local switch = parent.gear and (parent.gear < 0) ~= reverse
+            local cost = node.cost+math.abs(distance)*(reverse and SEARCH.reverse_cost or 1)+math.abs(steer)*.5+(switch and 9 or 0)
+            local fine=search.escape and parent.length<14
+            local signature=key(guess,heading,reverse,fine)
+            if cost >= (best_cost[signature] or math.huge) then return end
+            local displacement = math.sqrt(distance2(guess, origin))
+            local gain=displacement
+            if bearing then
+                local along=(guess.x-origin.x)*east+(guess.z-origin.z)*north
+                gain=.3*displacement+.7*along
+            end
+            local left=destination and math.max(0,math.sqrt(distance2(guess,destination))-arrival_radius)
+                or math.max(0,goal_length-gain)
+            local turn=parent.length<22
+                and 2.1*math.abs(angle_delta(heading+(reverse and math.pi or 0),bearing or away)) or 0
+            local estimate = 3.2*left
+            if guide then
+                local road_distance=guide(guess)
+                estimate=destination and (1.4*left+1.8*road_distance) or (1.9*left+1.55*road_distance)
+            elseif hint then
+                estimate=estimate+.85*math.sqrt(distance2(guess,hint))
+            end
+            -- A failed probe is a candidate pose and can be blocked by
+            -- moving traffic. Keep every live-clear escape available.
+            local revisit=0
+            if options.blocked and parent.length<60 then
+                for _,point in ipairs(options.blocked) do
+                    revisit=math.max(revisit,3.2-math.sqrt(distance2(guess,point)))
+                end
+            end
+            push(frontier, {parent=node, steer=steer, distance=distance, cost=cost, key=signature,
+                score=cost+estimate+turn+2*revisit})
+        end
+
+        local max_arcs=search.escape and SEARCH.escape_arcs or SEARCH.max_arcs
+        while #frontier>0 and arcs<max_arcs do
+            checkpoint()
+            local node = pop(frontier)
+            if node.parent and node.cost < (best_cost[node.key] or math.huge) then
+                arcs = arcs+1
+                local parent = node.parent.pose
+                local arc = check_arc(job.car, parent, node.steer, node.distance, shape,
+                    parent.length < live_start, search)
+                if arc and options.check_start and parent==start then
+                    local first={start}
+                    for _,pose in ipairs(arc) do first[#first+1]=pose end
+                    if not departure_command(job.car,first,2,start.point,start.yaw,0,shape) then
+                        job.rejected_starts=(job.rejected_starts or 0)+1
+                        arc=nil
+                    end
+                end
+                if arc then
+                    local pose = arc[#arc]
+                    node.cost = node.cost - (math.abs(node.distance)-(pose.length-parent.length))*
+                        (node.distance < 0 and SEARCH.reverse_cost or 1)
+                    if node.distance < 0 then
+                        pose.reverse_length = (parent.reverse_length or 0)+pose.length-parent.length
+                    end
+                    node.arc, node.pose = arc, pose
+                    local fine=search.escape and parent.length<14
+                    node.key=key(pose.point,pose.yaw,node.distance<0,fine)
+                end
+            end
+            local pose = node.pose
+            if pose and (not node.parent or node.cost < (best_cost[node.key] or math.huge)) then
+                if node.parent then best_cost[node.key] = node.cost end
+                local remaining = goal_length-pose.length
+                local displacement = distance2(pose.point, origin)
+                -- Like the donor's fixed order, an obstacle can alter the
+                -- route while leaving its stopping point in place.
+                if destination and node.parent and distance2(pose.point,destination)<=arrival_radius^2 then
+                    return finish(node,start)
+                end
+                local along=bearing and ((pose.point.x-origin.x)*east+(pose.point.z-origin.z)*north)
+                local score=bearing and (.6*pose.length+along) or pose.length
+                if not destination and pose.length>=min_length and displacement>=min_displacement^2
+                    and (not best or score>best.result_score
+                        or (score==best.result_score and displacement>best.displacement)) then
+                    node.displacement,node.result_score,best,job.best=displacement,score,node,node
+                    if pose.length>=goal_length-.01 then return finish(node,start) end
+                end
+                if remaining > .01 then
+                    local forward = remaining
+                    if destination then
+                        forward=math.min(forward,math.max(arrival_radius,math.sqrt(distance2(pose.point,destination))))
+                    end
+                    for _, steer in ipairs(SEARCH.forward) do
+                        enqueue(node, steer*preferred_turn, math.min(steer == 0 and 9 or 5, forward))
+                    end
+                    if remaining >= 2.5 then
+                        for _, steer in ipairs(SEARCH.reverse) do enqueue(node, steer*preferred_turn, -2.5) end
+                    end
+                    if search.escape and pose.length<12 then
+                        for _,steer in ipairs(SEARCH.manoeuvre) do
+                            enqueue(node,steer*preferred_turn,math.min(3,remaining))
+                            if remaining>=1.6 then
+                                enqueue(node,steer*preferred_turn,-1.6)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return best and finish(best, start)
+    end)
+    return job
+end
+
+function advance(job, car, now)
+    if now >= job.deadline then
+        return true, job.best and finish(job.best, job.start)
+    end
+    job.car = car
+    job.slice_deadline = os.clock()+SEARCH.slice_seconds
+    local ok, result = coroutine.resume(job.worker)
+    job.car = nil
+    if not ok then error(result) end
+    return coroutine.status(job.worker) == "dead", result
+end
+
+
+-- The Donation Bridge driver projects the rear axle onto the current gear's
+-- trajectory. Track that curve through steering corrections and brake at cusps.
+function track(path, index, origin, yaw, current_speed, shape)
+    if not path or not path[index] then return {done=true} end
+    local rx, rz = rear(origin,yaw,shape.rear)
+    local gear, last = path[index].gear, index
+    while path[last+1] and path[last+1].gear == gear do last=last+1 end
+    local found, fraction, error2, sx, sz
+    for i=index,math.min(last,index+8) do
+        local a,b=path[i-1],path[i]
+        local ax,az=rear(a.point,a.yaw,shape.rear)
+        local bx,bz=rear(b.point,b.yaw,shape.rear)
+        local dx,dz=bx-ax,bz-az
+        local t=math.max(0,math.min(1,((rx-ax)*dx+(rz-az)*dz)/math.max(.0001,dx*dx+dz*dz)))
+        local x,z=ax+t*dx,az+t*dz
+        local d2=(rx-x)^2+(rz-z)^2
+        if not error2 or d2<error2 then found,fraction,error2,sx,sz=i,t,d2,x,z end
+    end
+    if error2>6^2 then return end
+
+    local a,b,final=path[found-1],path[found],path[last]
+    local progress=a.length+(b.length-a.length)*fraction
+    local end_x,end_z=rear(final.point,final.yaw,shape.rear)
+    local end_gap=math.sqrt((rx-end_x)^2+(rz-end_z)^2)
+    local cusp=last<#path
+    local overrun=cusp and fraction>=.99 and end_gap<=1.5
+    local tolerance=path.tight and .18 or (path.retreat and .42 or .65)
+    if found==last and fraction>.4 and (end_gap<tolerance or overrun) then
+        if not cusp then return {done=true} end
+        if current_speed>.20 then return {index=last,speed=0,steer=0,progress=progress} end
+        if math.abs(angle_delta(final.yaw,yaw))>.7 then return end
+        return {index=last+1,speed=0,steer=0,progress=final.length}
+    end
+
+    local look=math.min(5,1.6+current_speed*.5+math.sqrt(error2))
+    local tx,tz=sx,sz
+    for i=found,last do
+        local pose=path[i]
+        local x,z=rear(pose.point,pose.yaw,shape.rear)
+        local dx,dz=x-tx,z-tz
+        local metres=math.sqrt(dx*dx+dz*dz)
+        if metres>=look then
+            tx,tz=tx+dx*look/metres,tz+dz*look/metres
+            break
+        end
+        look,tx,tz=look-metres,x,z
+    end
+
+    local dx,dz=tx-rx,tz-rz
+    local lateral=dx*math.cos(yaw)-dz*math.sin(yaw)
+    local forward=dx*math.sin(yaw)+dz*math.cos(yaw)
+    local delta=math.atan2(lateral*gear,forward*gear)
+    local curvature=2*lateral/math.max(.36,dx*dx+dz*dz)
+    local steer=math.max(-1,math.min(1,curvature*shape.radius))
+    local turn_limit=math.sqrt(1.2/math.max(.01,math.abs(steer)/shape.radius))
+    local remaining=math.max(end_gap,final.length-progress)
+    local cap=cusp and math.max(.85,math.sqrt(math.max(0,remaining-.4)*2))
+        or math.max(.5,math.sqrt(math.max(0,remaining-.25)*3))
+    local cruise=math.min(gear>0 and 5 or 3.2,turn_limit)/math.max(1,math.abs(delta)/.6)
+    if path.tight then cruise=math.min(cruise,1.2)
+    elseif path.retreat then cruise=math.min(cruise,2) end
+    local planned=(b.curvature or angle_delta(b.yaw,a.yaw)*gear/math.max(.01,b.length-a.length))*shape.radius
+    return {index=found,speed=gear*math.min(cruise,cap),steer=steer,remaining=remaining,progress=progress,last=last,
+        planned=math.max(-1,math.min(1,planned)),target_x=tx,target_z=tz}
+end
+
+local function steering_clear(car,point,yaw,command,velocity,shape,tight)
+    -- The stopping envelope always includes measured speed, even when the
+    -- chosen bend calls for less throttle. Recheck the actual swept hull.
+    local speed=math.max(velocity,math.abs(command.speed))
+    local stopping=velocity^2/5+velocity*.4+.15
+    local wanted=speed^2/5+speed*.4+.6
+    local metres=math.max(stopping,math.min(wanted,math.max(.15,command.remaining)))
+    local distance=command.speed>0 and metres or -metres
+    local trace,blocked,heading=check_arc(car,{point=point,yaw=yaw,length=0},command.steer,distance,shape,true,nil,true,tight)
+    return trace~=nil,blocked,heading
+end
+
+function clear_ahead(car,path,point,yaw,command,speed,shape)
+    local braking=speed^2/5+speed*.4+.15
+    local room=path.retreat and 2.5 or math.max(3.4,braking+1.55)
+    local limit=command.progress+math.min(command.remaining,room)
+    for index=command.index,command.last do
+        local pose=path[index]
+        local sample=vector():set(pose.point.x,pose.point.y,pose.point.z)
+        -- The route reserves side clearance during the search. The rolling
+        -- car still has that room to correct through the same physical lane.
+        if not pose_fits(car,sample,pose.yaw,true,false,nil,path.tight) then return false,sample,pose.yaw,true end
+        if pose.length>=limit then break end
+    end
+    return steering_clear(car,point,yaw,command,speed,shape,path.tight)
+end
+
+local function control_speed(car,point,yaw,command,velocity,shape,requested,sign,tight)
+    local last
+    for _,candidate in ipairs({requested,math.min(2,requested),math.min(1,requested),math.min(.5,requested)}) do
+        if candidate~=last then
+            last=candidate
+            command.speed=candidate*sign
+            if steering_clear(car,point,yaw,command,velocity,shape,tight) then return true end
+        end
+    end
+    return false
+end
+
+function checked_command(car,path,point,yaw,command,speed,shape)
+    if command.speed==0 then return command end
+    local clear,blocked,heading,closed=clear_ahead(car,path,point,yaw,command,speed,shape)
+    if clear then return command end
+    if closed then return nil,blocked,heading end
+    local requested,desired=command.speed,command.steer
+    local sign=requested<0 and -1 or 1
+    if control_speed(car,point,yaw,command,speed,shape,math.abs(requested),sign,path.tight) then return command end
+    local best,best_speed,best_score
+    local seen={}
+    for _,candidate in ipairs({command.planned,desired*.5,0,desired-.3,desired+.3,-1,1}) do
+        local steer=math.max(-1,math.min(1,candidate))
+        local key=math.floor(steer*100+.5)
+        if not seen[key] then
+            seen[key]=true
+            command.steer=steer
+            if control_speed(car,point,yaw,command,speed,shape,math.min(1.2,math.abs(requested)),sign,path.tight) then
+                local sample,angle=arc_point(point,yaw,steer/shape.radius,sign*math.min(1.2,command.remaining),shape.rear)
+                local x,z=rear(sample,angle,shape.rear)
+                local score=(x-command.target_x)^2+(z-command.target_z)^2+.5*math.abs(steer-desired)
+                if not best_score or score<best_score then
+                    best,best_speed,best_score=steer,command.speed,score
+                end
+            end
+        end
+    end
+    if best then
+        command.steer,command.speed,command.realigning=best,best_speed,true
+        return command,blocked,heading
+    end
+    command.speed,command.steer=requested,desired
+    return nil,blocked,heading
+end
+
+function departure_command(car,path,index,point,yaw,speed,shape)
+    local command=track(path,index,point,yaw,speed,shape)
+    if not command or command.done or command.speed==0 then return end
+    return checked_command(car,path,point,yaw,command,speed,shape)
+end
+
+function failed_manoeuvre(point,yaw,command,shape)
+    local gear=command.speed<0 and -1 or 1
+    local sample,heading=arc_point(point,yaw,command.steer/shape.radius,gear*1.2,shape.rear)
+    -- A physical stall is more conclusive than a prediction at one pose.
+    -- Re-routing a few degrees over the same contact can jam the hull again.
+    return {point=sample,yaw=heading,gear=gear,radius=2.2,heading_range=.9}
+end
+
+function backtrack(car,point,yaw,history,failed)
+    if not history or #history<2 then return end
+    local path={{point=point,yaw=yaw,length=0},retreat=true,backtrack=true}
+    local previous=path[1]
+    for i=#history,1,-1 do
+        local old=history[i]
+        local gap=math.sqrt(distance2(previous.point,old.point))
+        local turn=angle_delta(old.yaw,previous.yaw)
+        if gap>2.8 or math.abs(turn)>.65 then break end
+        if gap>=.13 then
+            local gear=-(history[math.min(i+1,#history)].gear)
+            local steps=math.max(1,math.ceil(gap/.35))
+            local clear=true
+            -- Recheck the route the real car crossed. New traffic can close it.
+            for step=1,steps do
+                local ratio=step/steps
+                local from,to=previous.point,old.point
+                local p=vector():set(from.x+(to.x-from.x)*ratio,from.y+(to.y-from.y)*ratio,from.z+(to.z-from.z)*ratio)
+                local heading=previous.yaw+turn*ratio
+                if repeats_failed_manoeuvre(failed,p,heading,gear) or not car:autodrive_probe(p,heading,true) then
+                    clear=false
+                    break
+                end
+                path[#path+1]={point=p,yaw=heading,gear=gear,length=previous.length+gap*ratio}
+            end
+            if not clear then break end
+            previous=path[#path]
+            if previous.length>=10 then break end
+        end
+    end
+    local endpoint=path[#path]
+    if endpoint.length>=3.4 and distance2(endpoint.point,point)>2.4^2 then return path end
+end
+
+-- The BTR can leave a parking pose where the tracking reserve overlaps.
+-- Check the real hull continuously at crawl speed and finish outside the reserve.
+function tight_escape(car,point,yaw,shape,failed_gear,failed)
+    if type(car.autodrive_escape_probe)~="function" then return end
+    local origin=vector():set(point.x,point.y,point.z)
+    local start={point=origin,yaw=yaw,length=0}
+    local reverse_first=failed_gear==-1 and 1 or -1
+    for _,direction in ipairs({reverse_first,-reverse_first}) do
+        for _,length in ipairs({2.7,3.6,4.5,1.5}) do
+            for _,steer in ipairs({0,-.5,.5,-1,1}) do
+                local path=check_arc(car,start,steer,direction*length,shape,true,nil,true,true)
+                if path then
+                    local released=true
+                    for _,pose in ipairs(path) do
+                        if repeats_failed_manoeuvre(failed,pose.point,pose.yaw,pose.gear) then
+                            released=false
+                            break
+                        end
+                        if length-pose.length<.85 then
+                            local point=vector():set(pose.point.x,pose.point.y,pose.point.z)
+                            if not car:autodrive_probe(point,pose.yaw,true) then
+                                released=false
+                                break
+                            end
+                        end
+                    end
+                    if released then
+                        table.insert(path,1,start)
+                        path.tight,path.retreat=true,true
+                        return path
+                    end
+                end
+            end
+        end
+    end
+end
+
+function retreat(car,point,yaw,steering,shape,failed_gear,failed)
+    local start = {point=point, yaw=yaw, length=0}
+    local direction=failed_gear==-1 and 1 or -1
+    -- Prefer enough room to clear the jammed footprint before steering back.
+    for _,length in ipairs({4.5,2.5}) do
+        for _,steer in ipairs({0,-steering,steering,-.5,.5,-.75,.75,-1,1}) do
+            local arc=check_arc(car,start,steer,direction*length,shape,true,nil,true)
+            if arc then
+                local blocked=false
+                for _,pose in ipairs(arc) do
+                    if repeats_failed_manoeuvre(failed,pose.point,pose.yaw,pose.gear) then
+                        blocked=true
+                        break
+                    end
+                end
+                if not blocked then
+                    table.insert(arc,1,start)
+                    arc.retreat=true
+                    return arc
+                end
+            end
+        end
+    end
+end

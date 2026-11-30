@@ -12,5 +12,6 @@ float4 main(Input input) : SV_Target
     uv = float2(14.0 / 1024.0, 10.5 / 768.0) + saturate(uv) * (996.0 / 1024.0);
     float3 screen = s_pdascreen.Sample(smp_pda, uv).rgb;
     // COP_ENGINE_PATCH: COP-ENG-219 - power fades the opaque display from black.
-    return float4(detonemap(saturate(screen) * saturate(pf_pda_params.x)), 1.f);
+    float3 displayColor = saturate(screen) * saturate(pf_pda_params.x) * saturate(pf_pda_params.y);
+    return float4(detonemap(displayColor), 1.f);
 }
