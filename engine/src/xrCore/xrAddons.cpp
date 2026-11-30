@@ -1,13 +1,23 @@
 #include "stdafx.h"
 #include "xrAddons.h"
 
+#include <fstream>
+#include <sstream>
+
 XRCORE_API CAddonManager* g_pAddonsManager = nullptr;
 
 void CAddonManager::CanApply(xr_string& TempPath, CLocatorAPI::file& Desc)
 {
+	// COP_ENGINE_PATCH: COP-ENG-294 - keep VFS keys in UTF-8 and use a native path for disk access.
+#ifdef IXR_WINDOWS
+	const std::filesystem::path nativePath(Platform::ANSI_TO_TCHAR_U8(TempPath.c_str()));
+#else
+	const std::filesystem::path nativePath(TempPath.c_str());
+#endif
+
 	if (TempPath.ends_with("\\addon.init"))
 	{
-		ReadMetaInfo(TempPath);
+		ReadMetaInfo(TempPath, nativePath);
 		return;
 	}
 
@@ -16,7 +26,7 @@ void CAddonManager::CanApply(xr_string& TempPath, CLocatorAPI::file& Desc)
 	static bool IsProcessingAddon = false;
 
 
-	bool PathIsDir = std::filesystem::is_directory(TempPath.data());
+	const bool PathIsDir = std::filesystem::is_directory(nativePath);
 	if (TempPath.Contains(addons_path) && !PathIsDir && IsProcessingAddon)
 	{
 		static xr_string data_path = FS.get_path("$game_data$")->m_Path;
@@ -35,20 +45,21 @@ void CAddonManager::CanApply(xr_string& TempPath, CLocatorAPI::file& Desc)
 
 		if (!IsProcessingAddon)
 		{
+			const bool hasAddonInit = std::filesystem::exists(nativePath / "addon.init");
 			if (CurrentAddonName.empty())
 			{
 				CurrentAddonName += TempPath.substr(addons_path.length());
-				IsProcessingAddon = std::filesystem::exists((TempPath + "addon.init"));
+				IsProcessingAddon = hasAddonInit;
 			}
 			else if (TempPath.Contains(CurrentAddonName))
 			{
 				CurrentAddonName += TempPath.substr(CurrentAddonName.length() + addons_path.length());
-				IsProcessingAddon = std::filesystem::exists((TempPath + "addon.init"));
+				IsProcessingAddon = hasAddonInit;
 			}
 			else if (!TempPath.Contains(CurrentAddonName))
 			{
 				CurrentAddonName = "";
-				IsProcessingAddon = std::filesystem::exists((TempPath + "addon.init"));
+				IsProcessingAddon = hasAddonInit;
 
 				if (IsProcessingAddon)
 				{
@@ -59,12 +70,9 @@ void CAddonManager::CanApply(xr_string& TempPath, CLocatorAPI::file& Desc)
 	}
 }
 
-#include <fstream>
-#include <sstream>
-
-void CAddonManager::ReadMetaInfo(const xr_string& InitFile)
+void CAddonManager::ReadMetaInfo(const xr_string& InitFile, const std::filesystem::path& nativePath)
 {
-	std::fstream FileStream(InitFile.c_str());
+	std::ifstream FileStream(nativePath);
 	std::ostringstream filebuffer;
 	filebuffer << FileStream.rdbuf();
 

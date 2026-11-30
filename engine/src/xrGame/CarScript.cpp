@@ -43,8 +43,19 @@ void CCar::script_register(lua_State *L)
 		.def("travel_route_cancel", &CCar::TravelRouteCancel)
 		.def("travel_probe", &CCar::TravelProbe)
 		.def("travel_move", &CCar::TravelMove)
+        // COP_ENGINE_PATCH: COP-ENG-295 - token-scoped input and read-only navigation queries.
+        .def("autodrive_begin", &CCar::AutodriveBegin)
+        .def("autodrive_input", &CCar::AutodriveInput)
+        .def("autodrive_stop", &CCar::AutodriveStop)
+        .def("autodrive_geometry", &CCar::AutodriveGeometry)
+        .def("autodrive_probe", &CCar::AutodriveProbe)
+        .def("autodrive_escape_probe", &CCar::AutodriveEscapeProbe)
+        .property("headlights_on", &CCar::HeadlightsOn)
 		// COP_ENGINE_PATCH: COP-ENG-197 - native door interaction for scripts/QA.
 		.def("switch_door", &CCar::DoorUse)
+		.def("door_state", &CCar::DoorState) // COP_ENGINE_PATCH: COP-ENG-297
+		.def("prepare_autodrive_doors", &CCar::PrepareAutodriveDoors)
+		.def("toggle_parked_panel", &CCar::ToggleParkedPanel)
 		// COP_ENGINE_PATCH: COP-ENG-094 - GPS reads ignition without polling physics or inventory.
 		.def_readonly("engine_running", &CCar::b_engine_on)
 		.def("service_enabled", &CCar::UsesServiceProfile)

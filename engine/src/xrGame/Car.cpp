@@ -436,6 +436,7 @@ void CCar::SpawnInitPhysics(CSE_Abstract* D)
 
 void CCar::net_Destroy()
 {
+	EndAutodrive(); // COP_ENGINE_PATCH: COP-ENG-295
     ClearGrassSpheres();
 	// COP_ENGINE_PATCH: COP-ENG-076 - remove the physics-holder address before
 	// any shell, sound or game-object state can be torn down. A collision task
@@ -562,7 +563,8 @@ void CCar::SaveNetState(NET_Packet& P)
 		P.w_u8(SVehiclePoseSnapshot::runtime_version);
 	else
 		P.w_u8(1);
-	P.w_u8(b_engine_on ? 0x01 : 0x00);
+	// COP_ENGINE_PATCH: COP-ENG-295 - autonomous ignition is transient.
+	P.w_u8(b_engine_on && !HasAutodriver() ? 0x01 : 0x00);
 	if (exact_pose)
 		pose.write(P);
 }
@@ -736,7 +738,7 @@ void CCar::UpdateEx(float fov)
 
 BOOL CCar::AlwaysTheCrow()
 {
-	return (m_car_weapon && m_car_weapon->IsActive());
+	return HasAutodriver() || (m_car_weapon && m_car_weapon->IsActive()); // COP_ENGINE_PATCH: COP-ENG-295
 }
 
 void CCar::UpdateCL()
@@ -768,6 +770,7 @@ void CCar::UpdateCL()
 		if (m_memory)
 			m_memory->set_camera(m_car_weapon->ViewCameraPos(), m_car_weapon->ViewCameraDir(), m_car_weapon->ViewCameraNorm());
 	}
+	UpdateAutodrive(); // COP_ENGINE_PATCH: COP-ENG-295
 	ASCUpdate();
 
 	if (Owner())
@@ -1380,6 +1383,8 @@ void CCar::detach_Actor()
 bool CCar::attach_Actor(CGameObject* actor)
 {
 	if (Owner() || CPHDestroyable::Destroyed()) return false;
+	// COP_ENGINE_PATCH: COP-ENG-298 - release scripted controls before taking the driver seat.
+	EndAutodrive(true);
 	CHolderCustom::attach_Actor(actor);
 
 	IKinematics* K = smart_cast<IKinematics*>(Visual());
@@ -3071,46 +3076,49 @@ void CCar::cb_DcpSuspension(CBoneInstance* bone)
 {
 	SDcpSuspensionVisual* visual = static_cast<SDcpSuspensionVisual*>(bone->callback_param());
 	CCar* car = visual->car;
-	IKinematics* kinematics = PKinematics(car->Visual());
-	float vertical_offset = 0.f;
-	float steer_angle = 0.f;
-	u32 wheel_count = 0;
+	Fmatrix& pose = bone->mTransform;
 
-	auto sample_wheel = [&](u16 wheel_id)
-	{
-		if (wheel_id == BI_NONE || !car->m_wheels_map.contains(wheel_id))
-			return;
-		const Fmatrix& current = kinematics->LL_GetBoneInstance(wheel_id).mTransform;
-		const Fmatrix& bind = kinematics->LL_GetData(wheel_id).bind_transform;
-		vertical_offset += current.c.y - bind.c.y;
-		for (SWheelSteer& steering : car->m_steering_wheels)
-		{
-			if (steering.pwheel->bone_id == wheel_id)
-			{
-				steer_angle += steering.GetSteerAngle();
-				break;
-			}
-		}
-		++wheel_count;
-	};
-
-	sample_wheel(visual->first_wheel);
-	sample_wheel(visual->second_wheel);
-	if (wheel_count == 0)
-		return;
-
-	vertical_offset = vertical_offset / float(wheel_count) + visual->offset;
-	steer_angle /= float(wheel_count);
-	Fmatrix transform;
-	transform.identity();
-	if (visual->steer)
-		transform.rotateY(steer_angle);
 	if (visual->move)
 	{
+		IKinematics* kinematics = PKinematics(car->Visual());
+		const auto wheel_offset = [kinematics](u16 wheel_id)
+		{
+			const Fmatrix& current = kinematics->LL_GetBoneInstance(wheel_id).mTransform;
+			const Fmatrix& bind = kinematics->LL_GetData(wheel_id).bind_transform;
+			return current.c.y - bind.c.y;
+		};
+		float offset = wheel_offset(visual->first_wheel);
+		if (visual->second_wheel != BI_NONE)
+			offset = (offset + wheel_offset(visual->second_wheel)) * 0.5f;
 		const SWheel& wheel = car->m_wheels_map.find(visual->first_wheel)->second;
-		transform.c.y = clampr(vertical_offset, -wheel.suspension_distance, wheel.suspension_distance);
+		pose.c.mad(pose.j, clampr(offset + visual->offset, -wheel.suspension_distance, wheel.suspension_distance));
 	}
-	bone->mTransform.mulB_43(transform);
+
+	if (!visual->steer)
+		return;
+
+	// COP_ENGINE_PATCH: COP-ENG-293 - hinge2 reports the parent relative to the
+	// wheel. Apply the wheel's yaw in vehicle space, independently of the bone axes.
+	float yaw = 0.f;
+	for (SWheelSteer& steering : car->m_steering_wheels)
+	{
+		if (steering.pwheel->bone_id == visual->first_wheel)
+		{
+			yaw = -steering.GetSteerAngle();
+			break;
+		}
+	}
+	visual->steering_yaw = yaw;
+	const float inherited_yaw = visual->steering_parent ? visual->steering_parent->steering_yaw : 0.f;
+	const float local_yaw = yaw - inherited_yaw;
+	if (fis_zero(local_yaw))
+		return;
+
+	Fmatrix rotation;
+	rotation.rotateY(local_yaw);
+	const Fvector pivot = pose.c;
+	pose.mulA_43(rotation);
+	pose.c.set(pivot);
 }
 
 void CCar::InitDcpSuspensionVisuals(CInifile* ini)
@@ -3129,21 +3137,54 @@ void CCar::InitDcpSuspensionVisuals(CInifile* ini)
 		const u16 first_wheel = kinematics->LL_BoneID(ini->r_string(section_name, "first_wheel"));
 		const u16 second_wheel = ini->line_exist(section_name, "second_wheel") ?
 			kinematics->LL_BoneID(ini->r_string(section_name, "second_wheel")) : BI_NONE;
-		if (bone_id == BI_NONE || first_wheel == BI_NONE || !m_wheels_map.contains(first_wheel))
+		if (bone_id == BI_NONE || m_wheels_map.contains(bone_id) ||
+			first_wheel == BI_NONE || !m_wheels_map.contains(first_wheel))
+			continue;
+
+		const bool has_second_wheel = second_wheel != first_wheel && m_wheels_map.contains(second_wheel);
+		const bool move = !!READ_IF_EXISTS(ini, r_bool, section_name, "move", false);
+		// A beam spans two wheels. A self-reference describes the inboard end
+		// of an arm. Neither should turn with the knuckle.
+		const bool steer = !has_second_wheel && second_wheel != bone_id &&
+			!!READ_IF_EXISTS(ini, r_bool, section_name, "steer", false);
+		if (!move && !steer)
 			continue;
 
 		SDcpSuspensionVisual* visual = new SDcpSuspensionVisual();
 		visual->car = this;
 		visual->bone_id = bone_id;
 		visual->first_wheel = first_wheel;
-		visual->second_wheel = m_wheels_map.contains(second_wheel) ? second_wheel : BI_NONE;
-		visual->move = !!READ_IF_EXISTS(ini, r_bool, section_name, "move", false);
-		visual->steer = !!READ_IF_EXISTS(ini, r_bool, section_name, "steer", false);
+		visual->second_wheel = has_second_wheel ? second_wheel : BI_NONE;
+		visual->move = move;
+		visual->steer = steer;
 		visual->offset = READ_IF_EXISTS(ini, r_float, section_name, "suspension_offset", 0.f);
 		m_dcp_suspension_visuals.push_back(visual);
 		// COP_ENGINE_PATCH: COP-ENG-090 - this callback stores visual animation
 		// data, not a CPhysicsElement. Physics hits must not cast it as one.
 		kinematics->LL_GetBoneInstance(bone_id).set_callback(bctCustom, cb_DcpSuspension, visual);
+	}
+
+	// Parent callbacks run before their children. Stop at a physics callback
+	// that replaces the transform instead of inheriting it.
+	for (SDcpSuspensionVisual* visual : m_dcp_suspension_visuals)
+	{
+		if (!visual->steer)
+			continue;
+		for (u16 parent = kinematics->LL_GetData(visual->bone_id).GetParentID();
+			parent != BI_NONE; parent = kinematics->LL_GetData(parent).GetParentID())
+		{
+			CBoneInstance& instance = kinematics->LL_GetBoneInstance(parent);
+			if (instance.callback_overwrite())
+				break;
+			if (instance.callback() != cb_DcpSuspension)
+				continue;
+			const auto* parent_visual = static_cast<const SDcpSuspensionVisual*>(instance.callback_param());
+			if (parent_visual->steer)
+			{
+				visual->steering_parent = parent_visual;
+				break;
+			}
+		}
 	}
 }
 
@@ -3979,7 +4020,14 @@ u16 CCar::Initiator()
 
 float CCar::RefWheelMaxSpeed()
 {
-	return m_max_rpm / m_current_gear_ratio;
+	const float speed = m_max_rpm / m_current_gear_ratio;
+    // COP_ENGINE_PATCH: COP-ENG-295 - limit the wheel motors, never the body velocity.
+    if (HasAutodriver())
+    {
+        const float limit = _abs(m_autodrive_speed) / _max(m_ref_radius, EPS);
+        return clampr(speed, -limit, limit);
+    }
+    return speed;
 }
 
 float CCar::EngineCurTorque()

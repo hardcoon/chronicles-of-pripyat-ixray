@@ -206,6 +206,8 @@ private:
 	void ApplyVehicleCameraMotion();
 	struct SDcpSuspensionVisual
 	{
+		const SDcpSuspensionVisual* steering_parent = nullptr;
+		float steering_yaw = 0.f;
 		CCar* car;
 		u16 bone_id;
 		u16 first_wheel;
@@ -871,7 +873,37 @@ public:
 	bool TravelMove(const Fvector& floor, float yaw);
 	bool TravelPose(const Fvector& floor, float yaw, bool dynamic, Fmatrix& pose);
 	Fbox TravelBounds();
+    // COP_ENGINE_PATCH: COP-ENG-295
+    u32 AutodriveBegin();
+    bool AutodriveInput(u32 token, float speed, float steer);
+    void AutodriveStop(u32 token);
+    bool HasAutodriver() const { return m_autodriver != 0; }
+    bool HeadlightsOn() const { return m_lights.IsOn(); }
+    int DoorState(u16 id) const;
+    int PrepareAutodriveDoors();
+    bool ToggleParkedPanel();
+    luabind::object AutodriveGeometry();
+    bool AutodriveProbe(Fvector& point, float yaw, bool live);
+    bool AutodriveEscapeProbe(Fvector& point, float yaw, bool live);
 private:
+    bool AutodriveAvailable();
+    bool AutodriveDoorsClosed() const;
+    void CloseAutodriveDoors();
+    void EndAutodrive(bool hand_over = false);
+    void UpdateAutodrive();
+    u32 m_autodriver = 0;
+    u32 m_autodrive_at = 0;
+    u32 m_autodrive_overdue_updates = 0;
+    u32 m_autodrive_started_at = 0;
+    float m_autodrive_speed = 0.f;
+    float m_autodrive_steer = 0.f;
+    bool m_autodrive_owns_headlights = false;
+    bool CheckTravelPose(const Fvector& floor, float yaw, const Fbox& box, Fmatrix& pose,
+        float body_margin = .08f, const Fmatrix* escape_from = nullptr);
+    bool TravelOnlineClear(const Fmatrix& pose, const Fbox& box, bool separating_living = false,
+        float body_margin = .08f);
+    bool AutodriveProbeWithMargin(Fvector& point, float yaw, bool live, float reserve, float body_margin,
+        const Fmatrix* escape_from = nullptr);
 	VehicleTravelJob* m_travel_job = nullptr;
 public:
 	virtual CEntity*					cast_entity				()						{return this;}

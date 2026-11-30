@@ -3,6 +3,7 @@
 
 // COP_ENGINE_PATCH: COP-ENG-212 - render-to-texture bridge without changing shared vtables.
 Fvector4 pf_pda_params = {0.f, 1.f, 0.f, 0.f};
+int ps_r4_pda_brightness = 100;
 namespace
 {
     ID3DRenderTargetView* savedRT[4] = {};
@@ -74,6 +75,8 @@ void ApplyPdaHudPose(IKinematics* model, const Fmatrix* bone, const Fmatrix* old
 extern "C" __declspec(dllexport) void __cdecl xrSetPdaBrightness(float brightness)
 {
     pf_pda_params.x = _valid(brightness) ? clampr(brightness, 0.f, 1.f) : 0.f;
+    // COP_ENGINE_PATCH: COP-ENG-292 - apply the client brightness separately from the power fade.
+    pf_pda_params.y = static_cast<float>(ps_r4_pda_brightness) / 100.f;
 }
 
 // COP_ENGINE_PATCH: COP-ENG-279 - keep the original renderer entry point for existing callers.

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <filesystem>
+
 class CAddonManager final
 {
 public:
@@ -17,7 +19,7 @@ public:
 	void CanApply(xr_string& TempPath, CLocatorAPI::file& Desc);
 
 private:
-	void ReadMetaInfo(const xr_string& InitFile);
+	void ReadMetaInfo(const xr_string& InitFile, const std::filesystem::path& nativePath);
 };
 
 extern XRCORE_API CAddonManager* g_pAddonsManager;

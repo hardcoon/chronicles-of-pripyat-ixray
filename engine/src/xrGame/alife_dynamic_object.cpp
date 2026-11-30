@@ -41,6 +41,7 @@ void CSE_ALifeDynamicObject::on_before_register		()
 }
 
 #include "Level.h"
+#include "Car.h"
 #include "map_manager.h"
 
 void CSE_ALifeDynamicObject::on_unregister()
@@ -175,6 +176,13 @@ void CSE_ALifeDynamicObject::try_switch_offline		()
 		alife().switch_offline	(this);
 		return;
 	}
+    // COP_ENGINE_PATCH: COP-ENG-295 - retain only the active car, without changing saved ALife flags.
+    if (IsGameTypeSingle() && smart_cast<CSE_ALifeCar*>(this))
+    {
+        auto* car = smart_cast<CCar*>(Level().Objects.net_Find(ID));
+        if (car && car->HasAutodriver())
+            return;
+    }
 
 	if (alife().graph().actor()->o_Position.distance_to(o_Position) <= alife().offline_distance())
 		return;

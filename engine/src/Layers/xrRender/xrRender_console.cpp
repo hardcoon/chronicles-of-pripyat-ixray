@@ -25,6 +25,8 @@ public:
 
 // COP_ENGINE_PATCH: COP-ENG-126 - SSS owns its state in pf_sss.setting, never user.ltx.
 #ifdef USE_DX11
+extern int ps_r4_pda_brightness;
+
 // COP_ENGINE_PATCH: COP-ENG-168 - only the on/off preference is persisted.
 Flags32 ps_r4_bodycam = {0};
 Fvector4 ps_r4_bodycam_state = {};
@@ -1078,6 +1080,8 @@ void		xrRender_initconsole	()
     // COP_ENGINE_PATCH: COP-ENG-168
     CMD3(CCC_Mask, "r4_bodycam", &ps_r4_bodycam, 1);
     CMD1(CCC_BodycamState, "r4_bodycam_state");
+    // COP_ENGINE_PATCH: COP-ENG-292 - persist physical PDA screen brightness in user.ltx.
+    CMD4(CCC_Integer, "r4_pda_brightness", &ps_r4_pda_brightness, 25, 100);
     CMD1(CCC_SSSRuntimeFloat, "ssfx_runtime"); // COP_ENGINE_PATCH: COP-ENG-235
     CMD4(CCC_SSSEnabled, "ssfx_enabled", &ps_ssfx_enabled, 0, 1);
     CMD4(CCC_SSSPuddleWetness, "pf_sss_puddle_wetness", &ps_pf_sss_puddle_wetness, -1.f, 1.f);
