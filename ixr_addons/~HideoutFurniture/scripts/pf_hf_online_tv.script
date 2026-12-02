@@ -1,8 +1,10 @@
 -- Furniture/engine facade. One shared programme, client-owned playlist.
-local state={tvs={},running=false,due=0,registered=false,finished=false,snapshot={status=0,position=0,duration=0},range=20}
+local state={tvs={},running=false,due=0,registered=false,finished=false,snapshot={status=0,position=0,duration=0},range=20,video_range=80}
 local playlist=pf_hf_tv_playlist
 local function command(text) get_console():execute('pf_tv '..text) end
-function is_tv(section) return section=='pf_hfe_tv' or section=='pf_hfm_tv_box' end
+function is_tv(section)
+    return section=='pf_hfe_tv' or section=='pf_hfm_tv_box' or pf_hf_tv_screen_catalog.by_object[section]~=nil
+end
 local function start(id)
     local track=playlist.current();if not track then return false end
     if state.running then command('stop') end
@@ -11,15 +13,57 @@ local function start(id)
     state.running=true;state.finished=false;state.paused=false;state.due=0;state.playing_id=track.id
     state.snapshot={status=1,position=0,duration=0};return true
 end
+local function present(record,object,enabled)
+    if record.video_visible~=enabled then
+        -- Exactly one screen surface is visible, including on paused frames.
+        -- Idle is opaque so the original damaged TV interior is never exposed.
+        if enabled then object:set_bone_visible("pf_idle",false,true) end
+        object:set_bone_visible("pf_video",enabled,true)
+        if not enabled then object:set_bone_visible("pf_idle",true,true) end
+        record.video_visible=enabled
+    end
+end
+function set_power(id,enabled)
+    local object=level.object_by_id(id)
+    if not object or not is_tv(object:section()) then return false end
+    local own=pf_hf_furniture.state(id)
+    if not own then return false end
+    enabled=enabled==true
+    if own.is_on~=enabled then toggle(own) end
+    local record=state.tvs[id]
+    if record then
+        local distance=db.actor and object:position():distance_to(db.actor:position()) or math.huge
+        present(record,object,enabled and distance<state.video_range)
+    end
+    return true
+end
 function track(binder,own)
     if not binder.entry or not is_tv(binder.entry.object) then return end
     local id=binder.object:id();local record=state.tvs[id]
-    if record and record.binder==binder then record.own=own else state.tvs[id]={binder=binder,own=own} end
+    if record and record.binder==binder then record.own=own
+    else
+        record={binder=binder,own=own};state.tvs[id]=record
+        present(record,binder.object,false);state.due=0
+    end
 end
 function untrack(binder)
     local id=binder.object:id();local record=state.tvs[id]
     if record and record.binder==binder then state.tvs[id]=nil;state.due=0 end
 end
+function has_powered_tv_nearby(position, radius_sq)
+    for id, record in pairs(state.tvs) do
+        if record.own and record.own.is_on then
+            local object = level.object_by_id(id)
+            local entry = record.binder.entry
+            if object and object:section() == entry.object then
+                local source = entry.light and object:bone_position(entry.light.main_bone) or object:position()
+                if source:distance_to_sqr(position) <= radius_sq then return true end
+            end
+        end
+    end
+    return false
+end
+
 function toggle(own)
     if not own then return false end
     own.is_on=not own.is_on;state.finished=false;state.due=0;return true
@@ -27,7 +71,7 @@ end
 local function available(id)
     local object=level.object_by_id(id)
     return object and db.actor and db.actor:alive() and is_tv(object:section()) and
-        not pf_runtime_editor.is_active() and object:position():distance_to(db.actor:position())<=3.25
+        not pf_runtime_editor.is_active() and pf_hf_furniture.in_interaction_range(object)
 end
 function reset()
     command('stop');command('ready');ui_pf_hf_tv.force_close()
@@ -89,20 +133,24 @@ function update()
         if ini and ini:section_exist('pf_hf_online_tv') and ini:line_exist('pf_hf_online_tv','audible_distance') then
             local range=tonumber(ini:r_string('pf_hf_online_tv','audible_distance'));if range and range==range and range>1 and range<=100 then state.range=range end
         end
+        if ini and ini:section_exist('pf_hf_online_tv') and ini:line_exist('pf_hf_online_tv','video_distance') then
+            local range=tonumber(ini:r_string('pf_hf_online_tv','video_distance'));if range and range==range and range>1 and range<=1000 then state.video_range=range end
+        end
         command('ready');state.configured=true
     end
     if state.save_due and now>=state.save_due then playlist.save();state.save_due=nil end
     local nearest=nil
-    if db.actor and db.actor:alive() then
-        local position=db.actor:position()
-        for id,record in pairs(state.tvs) do
-            local object=level.object_by_id(id)
-            if object and record.binder.object:id()==id and is_tv(object:section()) then
-                if record.own and record.own.is_on then local distance=object:position():distance_to(position);if not nearest or distance<nearest then nearest=distance end end
-            else state.tvs[id]=nil end
-        end
+    local position=db.actor and db.actor:alive() and db.actor:position() or nil
+    for id,record in pairs(state.tvs) do
+        local object=level.object_by_id(id)
+        if object and record.binder.object:id()==id and is_tv(object:section()) then
+            local distance=position and object:position():distance_to(position) or math.huge
+            local powered=record.own~=nil and record.own.is_on==true
+            present(record,object,powered and distance<state.video_range)
+            if powered and (not nearest or distance<nearest) then nearest=distance end
+        else state.tvs[id]=nil end
     end
-    local enabled=nearest and nearest<state.range
+    local enabled=nearest and nearest<state.video_range
     if not enabled and state.running then command('stop');state.running=false;state.snapshot={status=0,position=0,duration=0}
     elseif enabled and not state.running and not state.finished then start() end
     if not state.running then return end

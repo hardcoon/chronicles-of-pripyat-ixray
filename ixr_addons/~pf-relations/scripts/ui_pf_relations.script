@@ -1,0 +1,318 @@
+local state = {}
+local grid = {x = 178, y = 214, label = 110, cell = 62, player = 174, height = 29}
+local presets = {"enemy", "neutral", "friend"}
+
+local function developer_access_enabled()
+    return pf_stash_qa ~= nil and pf_stash_qa.is_developer_access_enabled ~= nil and
+        pf_stash_qa.is_developer_access_enabled() == true
+end
+
+local function tr(key)
+    return game.translate_string("pf_relations_" .. key)
+end
+
+local function rgba(r, g, b)
+    return GetARGB(255, r, g, b)
+end
+
+local function cell_color(value)
+    if value < 0 then return rgba(218, 160, 150) end
+    if value >= 1000 then return rgba(178, 195, 156) end
+    return rgba(180, 174, 158)
+end
+
+local function attach(xml, method, name, parent, x, y, width)
+    local control = xml[method](xml, name, parent)
+    control:SetWndPos(vector2():set(x, y))
+    control:SetWndSize(vector2():set(width, grid.height - 1))
+    return control
+end
+
+class "relations_dialog" (CUIScriptWnd)
+
+function relations_dialog:__init(draft) super()
+    self:SetWindowName("pf_relations")
+    self.draft = draft
+    self.from = "dolg"
+    self.to = "freedom"
+    self.player = false
+    self.map = level.name()
+    self.color = {normal = rgba(205, 197, 178), selected = rgba(230, 184, 93)}
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_pf_relations.xml")
+    xml:InitWindow("main", 0, self)
+    for _, key in ipairs({"background", "table", "input_frame"}) do
+        xml:InitFrame("main:" .. key, self):Enable(false)
+    end
+    for _, key in ipairs({"header_rule", "footer_rule"}) do
+        xml:InitStatic("main:" .. key, self):Enable(false)
+    end
+    xml:InitTextWnd("main:title", self)
+    xml:InitTextWnd("main:note", self)
+    local hint = xml:InitTextWnd("main:hint", self)
+    hint:SetText(tr("hint"))
+    self.selection = xml:InitTextWnd("main:selection", self)
+    self.status = xml:InitTextWnd("main:status", self)
+    self.value = xml:InitEditBox("main:value", self)
+    self:Register(self.value, "relation_value")
+
+    self.buttons = {}
+    local actions = {
+        matrix = function() self:SetMode(false) end,
+        player = function() self:SetMode(true) end,
+        enemy = function() self:Preset("enemy") end,
+        neutral = function() self:Preset("neutral") end,
+        friend = function() self:Preset("friend") end,
+        reset = function() self:Reset() end,
+        save = function() self:Save() end,
+        cancel = function() self:Close() end,
+        close = function() self:Close() end
+    }
+    for name, action in pairs(actions) do
+        self.buttons[name] = self:Button(xml:Init3tButton("main:" .. name, self), name, action)
+    end
+    xml:InitStatic("main:close_icon", self.buttons.close):Enable(false)
+    self:BuildTable(xml)
+    self:Render()
+end
+
+function relations_dialog:__finalize() end
+
+function relations_dialog:Button(button, name, action)
+    self:Register(button, name)
+    self:AddCallback(name, ui_events.BUTTON_CLICKED, action, self)
+    return button
+end
+
+function relations_dialog:Pixel(xml, owner, color)
+    local pixel = xml:InitStatic("pixel", owner)
+    pixel:Enable(false)
+    pixel:SetTextureColor(color)
+    return pixel
+end
+
+function relations_dialog:BuildCell(xml, node, x, y, width, id, action)
+    local button = xml:Init3tButton(node, self)
+    button:SetWndPos(vector2():set(x, y))
+    self:Button(button, id, action)
+    local tint = self:Pixel(xml, button, GetARGB(64, 190, 62, 54))
+    tint:SetWndPos(vector2():set(1, 1))
+    tint:SetWndSize(vector2():set(width - 2, grid.height - 3))
+    local text = attach(xml, "InitTextWnd", "column_label", button, 0, 0, width)
+    text:Enable(false)
+    return {button = button, tint = tint, text = text}
+end
+
+function relations_dialog:BuildTable(xml)
+    self.cells, self.rows, self.columns, self.player_cells = {}, {}, {}, {}
+    self.player_from = attach(xml, "InitTextWnd", "row_label", self, grid.x, grid.y, grid.label)
+    self.player_from:SetText(tr("group"))
+    self.player_header = attach(xml, "InitTextWnd", "column_label", self,
+        grid.x + grid.label, grid.y, grid.player)
+    self.player_header:SetText(tr("goodwill"))
+    for row, from in ipairs(state.api.groups) do
+        local y = grid.y + row * grid.height
+        local label = attach(xml, "InitTextWnd", "row_label", self, grid.x, y, grid.label)
+        label:SetText(tr(from))
+        self.rows[from] = label
+        self.player_cells[from] = self:BuildCell(xml, "player_cell", grid.x + grid.label, y,
+            grid.player, "player_" .. from, function() self:Select(from) end)
+        local header = attach(xml, "InitTextWnd", "column_label", self,
+            grid.x + grid.label + (row - 1) * grid.cell, grid.y, grid.cell)
+        header:SetText(tr(from == "zombied" and "zombied_short" or from))
+        self.columns[from] = header
+        self.cells[from] = {}
+        for column, to in ipairs(state.api.groups) do
+            local x = grid.x + grid.label + (column - 1) * grid.cell
+            self.cells[from][to] = self:BuildCell(xml, "cell", x, y, grid.cell - 1, "cell_" .. from .. "_" .. to,
+                function() self:Select(from, to) end)
+        end
+    end
+    self.outline = {}
+    for i = 1, 4 do self.outline[i] = self:Pixel(xml, self, rgba(255, 207, 123)) end
+    self.mode_line = self:Pixel(xml, self, rgba(255, 207, 123))
+end
+
+function relations_dialog:ShowSelection(button)
+    local p, width, height = button:GetWndPos(), button:GetWidth(), button:GetHeight()
+    local rects = {
+        {p.x, p.y, width, 2}, {p.x, p.y + height - 2, width, 2},
+        {p.x, p.y + 2, 2, height - 4}, {p.x + width - 2, p.y + 2, 2, height - 4}
+    }
+    for i, rect in ipairs(rects) do
+        self.outline[i]:SetWndPos(vector2():set(rect[1], rect[2]))
+        self.outline[i]:SetWndSize(vector2():set(rect[3], rect[4]))
+    end
+    local mode = self.player and self.buttons.player or self.buttons.matrix
+    p = mode:GetWndPos()
+    self.mode_line:SetWndPos(vector2():set(p.x, p.y + mode:GetHeight() - 2))
+    self.mode_line:SetWndSize(vector2():set(mode:GetWidth(), 2))
+end
+
+function relations_dialog:Render()
+    local api = state.api
+    local function paint(cell, value, visible, selected)
+        cell.button:Show(visible)
+        cell.tint:Show(value < 0)
+        cell.text:SetText(value == 0 and "0" or string.format("%+d", value))
+        cell.text:SetTextColor(selected and self.color.selected or cell_color(value))
+    end
+    self.player_from:Show(self.player)
+    self.player_header:Show(self.player)
+    for _, from in ipairs(api.groups) do
+        self.rows[from]:SetTextColor(self.from == from and self.color.selected or self.color.normal)
+        self.columns[from]:Show(not self.player)
+        self.columns[from]:SetTextColor(self.to == from and self.color.selected or self.color.normal)
+        paint(self.player_cells[from], api.player_value(self.draft, from), self.player, self.from == from)
+        for _, to in ipairs(api.groups) do
+            paint(self.cells[from][to], self.draft.matrix[from][to], not self.player,
+                self.from == from and self.to == to)
+        end
+    end
+    local selected = self.player and self.player_cells[self.from] or self.cells[self.from][self.to]
+    self:ShowSelection(selected.button)
+    for _, kind in ipairs(presets) do
+        self.buttons[kind]:Enable(api.preset(self.draft, self.from, self:Target(), kind) ~= nil)
+    end
+    local to = self.player and "actor" or self.to
+    self.selection:SetText(string.format(tr("pair"), tr(self.from), tr(to)))
+    local value = self.player and api.player_value(self.draft, self.from) or self.draft.matrix[self.from][self.to]
+    self.displayed = tostring(value)
+    self.value:SetText(self.displayed)
+    self.status:SetText(self.draft.reset and tr("reset_pending") or "")
+end
+
+function relations_dialog:Target()
+    if not self.player then return self.to end
+end
+
+function relations_dialog:ReadValue()
+    local text = self.value:GetText()
+    if text == self.displayed then return true end
+    if state.api.edit(self.draft, self.from, self:Target(), tonumber(text)) then return true end
+    local low, high = state.api.limits(self.draft, self.from, self:Target())
+    self.status:SetText(string.format(tr("invalid"), low, high))
+    return false
+end
+
+function relations_dialog:Select(from, to)
+    if not self:ReadValue() then return end
+    self.from = from
+    if to then self.to = to end
+    self:Render()
+end
+
+function relations_dialog:SetMode(player)
+    if not self:ReadValue() then return end
+    self.player = player
+    self:Render()
+end
+
+function relations_dialog:Preset(kind)
+    local value = state.api.preset(self.draft, self.from, self:Target(), kind)
+    if value == nil then return end
+    state.api.edit(self.draft, self.from, self:Target(), value)
+    self:Render()
+end
+
+function relations_dialog:Reset()
+    state.api.reset(self.draft)
+    self:Render()
+end
+
+function relations_dialog:Save()
+    if not developer_access_enabled() then
+        self:Close()
+        return
+    end
+    if not self:ReadValue() then return end
+    if state.api.apply(self.draft) then self:Close()
+    else self.status:SetText(tr("unavailable")) end
+end
+
+function relations_dialog:Close()
+    self:HideDialog()
+    if state.active == self then state.active = nil end
+end
+
+function relations_dialog:OnKeyboard(dik, action)
+    if action == ui_events.WINDOW_KEY_PRESSED then
+        if dik == DIK_keys.DIK_ESCAPE then self:Close(); return true end
+        if dik == DIK_keys.DIK_F5 or dik == DIK_keys.DIK_F9 then self:Close(); return false end
+        if dik == DIK_keys.DIK_RETURN then
+            if self:ReadValue() then self:Render() end
+            return true
+        end
+    end
+    return CUIScriptWnd.OnKeyboard(self, dik, action)
+end
+
+function cancel()
+    state.request = nil
+    if state.active then state.active:Close() end
+end
+
+function update()
+    local request, active = state.request, state.active
+    if not request and not active then return end
+    local actor = state.api.actor()
+    local context = request or active
+    local actor_id = request and request.actor_id or active.draft.actor_id
+    if not actor or actor:id() ~= actor_id or level.name() ~= context.map then
+        cancel()
+        return
+    end
+    if request and not level.main_input_receiver() then
+        state.request = nil
+        if not developer_access_enabled() then return end
+        state.active = relations_dialog(state.api.snapshot())
+        state.active:ShowDialog(true)
+    end
+end
+
+function install(api)
+    state.api = api
+    local options = ui_mm_opt_main.options_dialog
+    local init = options.InitControls
+    function options:InitControls(...)
+        init(self, ...)
+        local layout = CScriptXmlInit()
+        layout:ParseFile("ui_pf_relations.xml")
+        -- Keep the row Lua-owned so it can be removed and reinserted.
+        local row = CUIWindow()
+        layout:InitWindow("open_row", 0, row)
+        local button = layout:Init3tButton("open_row:open", row)
+        self.pf_relations_row = row
+        self.pf_relations_row_attached = false
+        self.pf_relations_button = button
+        self:Register(button, "pf_relations_open")
+        self:AddCallback("pf_relations_open", ui_events.BUTTON_CLICKED, function()
+            if not developer_access_enabled() then return end
+            local actor = api.actor()
+            if not actor or not self.owner then return end
+            state.request = {actor_id = actor:id(), map = level.name()}
+            local menu = self.owner
+            self:OnBtnCancel()
+            menu:OnButton_return_game()
+        end, self)
+    end
+    local set_values = options.SetCurrentValues
+    function options:SetCurrentValues(...)
+        set_values(self, ...)
+        local button = self.pf_relations_button
+        if not button then return end
+
+        local visible = developer_access_enabled()
+        if visible ~= self.pf_relations_row_attached then
+            local scroll = self.dlg_mod_options.scroll_v
+            if visible then
+                scroll:AddWindow(self.pf_relations_row, false)
+            else
+                scroll:RemoveWindow(self.pf_relations_row)
+                scroll:SetScrollPos(scroll:GetCurrentScrollPos())
+            end
+            self.pf_relations_row_attached = visible
+        end
+        button:Enable(visible and api.actor() ~= nil)
+    end
+end

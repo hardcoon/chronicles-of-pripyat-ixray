@@ -11,7 +11,7 @@ A standalone S.T.A.L.K.E.R. project about exploring Greater Pripyat, finding wha
 | Engine | Modified IX-Ray |
 | Installation | Standalone |
 | Original release | August 27, 2026 |
-| Current game build | `2026.11.30-dev.133` |
+| Current game build | `2026.12.02-dev.134` |
 | Launcher | `1.6.3` |
 | Optional Winter addon | `1.72` — installed separately through the launcher |
 

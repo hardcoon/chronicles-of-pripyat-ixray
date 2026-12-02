@@ -1,6 +1,8 @@
 -- Управление стандартным r2_tonemap_amount. Геометрия проверяется по таймеру LTX.
 local ADDON_DIR = "~indoor-tonemap-Y"
 local CONFIG_PATH = ADDON_DIR .. "\\configs\\mod_script_pf_indoor_light.ltx"
+local FURNITURE_LIGHT_RADIUS_SQ = 6 * 6
+local SETTING_FILE = "pf_indoor_light.setting"
 local ROOF_RING = {
     {1, 0}, {0.7071068, 0.7071068}, {0, 1}, {-0.7071068, 0.7071068},
     {-1, 0}, {-0.7071068, -0.7071068}, {0, -1}, {0.7071068, -0.7071068}
@@ -27,6 +29,19 @@ end
 local function decimal(value)
     local text = string.format("%.4f", value):gsub(",", ".")
     return text
+end
+
+function is_enabled()
+    if state.enabled == nil then
+        local file = io.open(getFS():update_path("$app_data_root$", SETTING_FILE), "r")
+        local value = ""
+        if file then
+            value = (file:read("*l") or ""):lower():match("^%s*(.-)%s*$")
+            file:close()
+        end
+        state.enabled = value ~= "0" and value ~= "off" and value ~= "false"
+    end
+    return state.enabled
 end
 
 local function read_ini()
@@ -212,6 +227,21 @@ local function is_indoor(position, cfg)
     return state.wide_wall_hits >= cfg.wide_wall_hits
 end
 
+local function has_furniture_light_nearby(position)
+    if not state.furniture_sources_checked then
+        local fs = getFS()
+        if fs:exist("$game_scripts$", "pf_hf_light_controls.script") then
+            state.near_lamp = pf_hf_light_controls.has_powered_lamp_nearby
+        end
+        if fs:exist("$game_scripts$", "pf_hf_online_tv.script") then
+            state.near_tv = pf_hf_online_tv.has_powered_tv_nearby
+        end
+        state.furniture_sources_checked = true
+    end
+    return (state.near_lamp and state.near_lamp(position, FURNITURE_LIGHT_RADIUS_SQ)) or
+        (state.near_tv and state.near_tv(position, FURNITURE_LIGHT_RADIUS_SQ))
+end
+
 local function apply_amount(value)
     get_console():execute("r2_tonemap_amount_runtime " .. decimal(clamp(value, 0, 1)))
 end
@@ -284,10 +314,12 @@ local function install_actor_destroy_hook()
     end
     local previous = binder.net_destroy
     local wrapper = function(self, ...)
-        local ok, message = pcall(reset)
-        if not ok then
-            printf("! pf_indoor_light: не удалось восстановить tonemap при выходе: [%s]",
-                tostring(message))
+        if state.registered then
+            local ok, message = pcall(reset)
+            if not ok then
+                printf("! pf_indoor_light: не удалось восстановить tonemap при выходе: [%s]",
+                    tostring(message))
+            end
         end
         return previous(self, ...)
     end
@@ -298,6 +330,7 @@ local function install_actor_destroy_hook()
 end
 
 function update()
+    if not state.registered then return end
     if state.runtime_available == nil then
         state.runtime_available = get_console():get_string("r2_tonemap_amount_runtime") ~= nil
         if not state.runtime_available then
@@ -320,7 +353,7 @@ function update()
         return
     end
     local position = actor:position()
-    if position.y < cfg.exclude_below_y then
+    if position.y < cfg.exclude_below_y or has_furniture_light_nearby(position) then
         state.missed_checks = 0
         set_effects(false, now, cfg)
         update_fade(now, cfg)
@@ -348,11 +381,37 @@ function debug_dump()
 end
 
 function on_game_start()
-    if state.registered then return end
+    if state.registered or not is_enabled() then return end
     RegisterScriptCallback("update", update)
     RegisterScriptCallback("load", reset)
     install_actor_destroy_hook()
     state.registered = true
+end
+
+function set_enabled(enabled)
+    enabled = enabled == true
+    if enabled == is_enabled() then return true end
+    local file = io.open(getFS():update_path("$app_data_root$", SETTING_FILE), "w")
+    if not file then
+        printf("! pf_indoor_light: unable to save client setting")
+        return false
+    end
+    local written = file:write(enabled and "1\n" or "0\n")
+    local closed = file:close()
+    if not written or not closed then
+        printf("! pf_indoor_light: unable to write client setting")
+        return false
+    end
+    state.enabled = enabled
+    if enabled then
+        on_game_start()
+    else
+        state.registered = false
+        UnregisterScriptCallback("update", update)
+        UnregisterScriptCallback("load", reset)
+        reset()
+    end
+    return true
 end
 
 on_game_start()

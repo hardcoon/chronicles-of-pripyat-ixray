@@ -4,6 +4,103 @@ local players={}
 local token=nil
 local registered=false
 local restored=false
+local RADIO_HINT_HOLD_MS = 5000
+local RADIO_HINT_FADE_MS = 2000 -- Standard dynamic HUD fade duration.
+local radio_hint = { alpha = 0 }
+
+local function reload_key_label(bindings)
+    -- Letter key names use the physical assignment, even under a non-Latin layout.
+    local letters = {}
+    for code = string.byte("A"), string.byte("Z") do
+        local letter = string.char(code)
+        local key = DIK_keys["DIK_" .. letter]
+        if dik_to_bind(key) == key_bindings.kWPN_RELOAD then
+            local name = dik_to_keyname(key)
+            if name then letters[name] = letter end
+        end
+    end
+
+    local first, second = bindings:match("^(.-) , (.-)$")
+    if first then
+        return (letters[first] or first) .. " / " .. (letters[second] or second)
+    end
+    return letters[bindings] or bindings
+end
+
+class "pf_vehicle_radio_hint" (CUIScriptWnd)
+
+function pf_vehicle_radio_hint:__init() super()
+    local xml = CScriptXmlInit()
+    xml:ParseFile("car_panel.xml")
+    local panel = CUIWindow()
+    xml:InitWindow("car_panel:car_static", 0, panel)
+    local pos = panel:GetWndPos()
+    -- Keep the right inset proportional to the active car panel.
+    local width = panel:GetWidth() * 0.94
+    local y, height = pos.y - 10, 16
+
+    self:SetWndRect(Frect():set(pos.x, y, pos.x + width, y + height))
+    self:SetAutoDelete(true)
+    self:Show(true)
+    self:Enable(false)
+
+    local label = CUITextWnd()
+    label:SetWndRect(Frect():set(0, 0, width, height))
+    label:SetFont(GetFontArial14())
+    label:Show(false)
+    label:SetTextAlignment(1) -- right
+    label:SetVTextAlignment(1) -- center
+    label:SetAutoDelete(true)
+    self:AttachChild(label)
+    self.label = label
+end
+
+function pf_vehicle_radio_hint:Update()
+    CUIScriptWnd.Update(self)
+    radio_hint.last_frame = device().frame
+    local alpha = radio_hint.alpha
+    if alpha ~= self.alpha then
+        self.alpha = alpha
+        self.label:SetTextColor(GetARGB(alpha, 142, 141, 135))
+        self.label:Show(alpha ~= 0)
+    end
+    if alpha == 0 then return end
+
+    local keys = game.translate_string("pf_hf_key_reload")
+    local template = game.translate_string("pf_vehicle_radio_hint")
+    if keys ~= self.keys or template ~= self.template then
+        self.keys, self.template = keys, template
+        self.label:SetText(template:format(reload_key_label(keys)))
+    end
+end
+
+local function update_radio_hint(car_id)
+    if radio_hint.car_id ~= car_id then
+        radio_hint.car_id = car_id
+        radio_hint.fade_at = car_id and time_global() + RADIO_HINT_HOLD_MS
+    end
+
+    local alpha = 0
+    if radio_hint.fade_at then
+        local elapsed = time_global() - radio_hint.fade_at
+        if elapsed < RADIO_HINT_FADE_MS then
+            alpha = math.floor(255 * (1 - math.max(0, elapsed) / RADIO_HINT_FADE_MS) + 0.5)
+        else
+            radio_hint.fade_at = nil
+        end
+    end
+    radio_hint.alpha = alpha
+    if alpha == 0 then return end
+
+    -- The HUD owns the window. It stops calling Update when that HUD is rebuilt.
+    local frame = device().frame
+    if radio_hint.last_frame == frame or radio_hint.last_frame == frame - 1 then return end
+    local main = ActorMenu.get_maingame()
+    if not main then return end
+    local hint = pf_vehicle_radio_hint()
+    main:AttachChild(hint)
+    hint:Update()
+end
 
 local function is_car(object)
     if not object then return false end
@@ -87,10 +184,16 @@ end
 function update()
     local actor=db.actor
     local sim=actor and actor:alive() and alife() or nil
-    if not sim then stop_all();return end
+    if not sim then
+        update_radio_hint(nil)
+        stop_all()
+        return
+    end
     if token and level.editor_input_owner()~=token then token=nil end
     local mounted,car=mounted_car()
-    local listener_radio_id=mounted and not car:is_first_person_camera() and mounted:id()
+    local mounted_id = mounted and mounted:id()
+    update_radio_hint(mounted_id)
+    local listener_radio_id=mounted_id and not car:is_first_person_camera() and mounted_id
     if mounted and not level.main_input_receiver() and not pf_runtime_editor.is_active() then
         if not token and level.editor_input_owner()==0 then
             local owner=level.capture_editor_input(handle_input)
@@ -122,6 +225,7 @@ function update()
     end
 end
 local function on_load()
+    update_radio_hint(nil)
     stop_all()
     if not restored then data={} end
     restored=false

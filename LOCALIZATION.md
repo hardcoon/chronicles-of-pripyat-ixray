@@ -9,6 +9,28 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
+<summary>2026.12.02-dev.134</summary>
+
+This update adds strings for the flat TV screen, the developer-only faction relations editor, the vehicle radio key hint, the indoor pseudo HDR toggle, and the 3D scopes toggle.
+
+- Added (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_tv_screen.xml` — flat TV screen and its sizes.
+- Added (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_tv_screen.xml` — flat TV screen and its sizes.
+- Added (English): `ixr_addons/~pf-relations/configs/text/eng/st_pf_relations.xml` — faction relations editor.
+- Added (Russian): `ixr_addons/~pf-relations/configs/text/rus/st_pf_relations.xml` — faction relations editor.
+- Changed (English): `gamedata/configs/text/eng/st_pf_mod_options.xml` — indoor pseudo HDR toggle.
+- Changed (Russian): `gamedata/configs/text/rus/st_pf_mod_options.xml` — indoor pseudo HDR toggle.
+- Changed (French): `ixr_addons/~pf-french/configs/text/fra/st_pf_mod_options.xml` — indoor pseudo HDR toggle.
+- Changed (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/st_pf_mod_options.xml` — indoor pseudo HDR toggle.
+- Changed (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_interaction.xml` — vehicle radio key hint.
+- Changed (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_interaction.xml` — vehicle radio key hint.
+- Changed (English): `ixr_addons/zz_main/configs/text/eng/zz_pf_field_archive.xml` — 3D scopes toggle.
+- Changed (Russian): `ixr_addons/zz_main/configs/text/rus/zz_pf_field_archive.xml` — 3D scopes toggle.
+- Changed (French): `ixr_addons/~pf-french/configs/text/fra/ui_st_mm.xml` — 3D scopes toggle.
+- Changed (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/ui_st_mm.xml` — 3D scopes toggle.
+
+</details>
+
+<details>
 <summary>2026.11.30-dev.133</summary>
 
 The Historical Reference adds 51 articles, an article discovery notification, and the Historian achievement with its PDA notification. The options and furniture tables add labels for 3D PDA brightness and the small rug.

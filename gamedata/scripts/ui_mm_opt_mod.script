@@ -1,6 +1,10 @@
 -- Menu placement is separate from the existing client preference storage.
 class "opt_mod" (CUIWindow)
 
+local function can_change_game_chat()
+    return alife() ~= nil and level.present()
+end
+
 function opt_mod:__init() super()
 end
 
@@ -14,6 +18,7 @@ function opt_mod:InitControls(x, y, xml, handler)
     self.scroll_v = xml:InitScrollView("main_dialog:scroll_v", self)
     self.preferences = {}
     self.interface_mode = nil
+    self.game_chat_check = nil
 
     local layout = CScriptXmlInit()
     layout:ParseFile("pf_mod_options.xml")
@@ -27,6 +32,7 @@ function opt_mod:InitControls(x, y, xml, handler)
         if getter then
             self.preferences[#self.preferences + 1] = {control=control, get=getter, set=setter}
         end
+        return control
     end
 
     if getFS():exist("$game_scripts$", "pf_sleep_timelapse.script") then
@@ -36,6 +42,11 @@ function opt_mod:InitControls(x, y, xml, handler)
     if getFS():exist("$game_scripts$", "pf_city_horrors_settings.script") then
         addRow("pf_mod_opt_city_horrors", "check", pf_city_horrors_settings.is_enabled,
             pf_city_horrors_settings.set_enabled)
+    end
+    if getFS():exist("$game_scripts$", "pf_indoor_light.script") and
+        type(pf_indoor_light.is_enabled) == "function" and
+        type(pf_indoor_light.set_enabled) == "function" then
+        addRow("pf_mod_opt_indoor_pseudo_hdr", "check", pf_indoor_light.is_enabled, pf_indoor_light.set_enabled)
     end
     -- Keep the same console entry and COptionsManager group used in the old page.
     addRow("pf_mod_opt_shift_transfer", "check_shift_transfer")
@@ -51,7 +62,8 @@ function opt_mod:InitControls(x, y, xml, handler)
         row:SetAutoDelete(false)
     end
     if getFS():exist("$game_scripts$", "pf_irc_chat.script") then
-        addRow("pf_mod_opt_game_chat", "check", pf_irc_chat.is_enabled, pf_irc_chat.set_enabled)
+        self.game_chat_check = addRow("pf_mod_opt_game_chat", "check",
+            pf_irc_chat.is_enabled, pf_irc_chat.set_enabled)
     end
     addRow("pf_mod_opt_disable_green_stashes", "check", pf_stash_settings.is_green_stash_spawning_disabled,
         pf_stash_settings.set_green_stash_spawning_disabled)
@@ -89,6 +101,9 @@ function opt_mod:SetValues()
         preference.backup = preference.get() == true
         preference.control:SetCheck(preference.backup)
     end
+    if self.game_chat_check then
+        self.game_chat_check:Enable(can_change_game_chat())
+    end
     if self.interface_mode then
         self.applied_interface_mode = pf_inventory_ui.get_mode()
         self.interface_mode:SetCurrentIdx(self.applied_interface_mode)
@@ -99,7 +114,8 @@ end
 function opt_mod:SaveValues()
     for _, preference in ipairs(self.preferences) do
         local value = preference.control:GetCheck() == true
-        if value ~= preference.backup then
+        if value ~= preference.backup and
+            (preference.control ~= self.game_chat_check or can_change_game_chat()) then
             if not preference.set(value) then return false end
             preference.backup = value
         end

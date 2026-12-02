@@ -1,0 +1,229 @@
+local groups = {"stalker", "dolg", "freedom", "ecolog", "killer", "army", "bandit", "monolith", "zombied"}
+local state = {matrix = {}, pending = {}, next_check = 0}
+local player = {}
+local scope = "pf_relations"
+local matrix_min, matrix_max = -5000, 5000
+
+local function csv(value)
+    local result = {}
+    for token in value:gmatch("[^,]+") do
+        result[#result + 1] = token:match("^%s*(.-)%s*$")
+    end
+    return result
+end
+
+local function rules()
+    if state.rules then return state.rules end
+    local ini = system_ini()
+    local names = csv(ini:r_string("game_relations", "communities"))
+    local columns = {}
+    for i = 1, #names, 2 do columns[names[i]] = (i + 1) / 2 end
+    local zero = {}
+    for _, from in ipairs(groups) do
+        local values = csv(ini:r_string("communities_relations", from))
+        zero[from] = {}
+        for _, to in ipairs(groups) do
+            zero[from][to] = assert(tonumber(values[columns[to]]), "Invalid community relation: " .. from .. "/" .. to)
+        end
+    end
+    local limits = csv(ini:r_string("action_points", "community_goodwill_limits"))
+    state.rules = {
+        matrix = zero,
+        communities = columns,
+        player_min = assert(tonumber(limits[1])),
+        player_max = assert(tonumber(limits[2])),
+        neutral = ini:r_s32("game_relations", "attitude_neutal_threshold"),
+        friendly = ini:r_s32("game_relations", "attitude_friend_threshold")
+    }
+    return state.rules
+end
+
+local function actor()
+    local obj = db.actor
+    if isMarshal and alife() and obj and obj:alive() then return obj end
+end
+
+local function snapshot()
+    local obj = actor()
+    if not obj then return nil end
+    local community = obj:character_community()
+    if not rules().communities[community] then community = "actor" end
+    local draft = {matrix = {}, player = {}, player_base = {}, edited = {}, player_edited = {},
+        actor_id = obj:id(), actor_community = community,
+        monolith_peace = obj:has_info("pf_story_path_continues_achievement_gained")}
+    for _, from in ipairs(groups) do
+        draft.matrix[from] = {}
+        draft.edited[from] = {}
+        for _, to in ipairs(groups) do
+            draft.matrix[from][to] = relation_registry.community_relation(from, to)
+        end
+        draft.player[from] = obj:community_goodwill(from)
+        draft.player_base[from] = relation_registry.community_relation(from, community)
+    end
+    return draft
+end
+
+function player.base(draft, from)
+    local value = draft.matrix[from][draft.actor_community] or draft.player_base[from]
+    -- Match the Monolith exception in the installed engine's relation registry.
+    if from == "monolith" and draft.monolith_peace and value < 0 then return 0 end
+    return value
+end
+
+function player.value(draft, from)
+    return player.base(draft, from) + draft.player[from]
+end
+
+local function limits(draft, from, to)
+    if to then return matrix_min, matrix_max end
+    local config = rules()
+    local base = player.base(draft, from)
+    return base + config.player_min, base + config.player_max
+end
+
+function player.preset(draft, from, to, kind)
+    local low, high = limits(draft, from, to)
+    if to then
+        if kind == "enemy" then return low end
+        if kind == "friend" then return high end
+        return 0
+    end
+    local config = rules()
+    if kind == "enemy" then
+        if low < config.neutral then return low end
+    elseif kind == "friend" then
+        if high >= config.friendly then return high end
+    else
+        local value = math.max(low, math.min(0, high))
+        if value >= config.neutral and value < config.friendly then return value end
+    end
+end
+
+local function edit(draft, from, to, value)
+    local low, high = limits(draft, from, to)
+    if type(value) ~= "number" or value ~= value or value < low or value > high or value ~= math.floor(value) then
+        return false
+    end
+    if to then
+        draft.matrix[from][to], draft.matrix[to][from] = value, value
+        draft.edited[from][to], draft.edited[to][from] = true, true
+    else
+        draft.player[from], draft.player_edited[from] = value - player.base(draft, from), true
+    end
+    return true
+end
+
+local function reset_draft(draft)
+    local defaults = rules().matrix
+    for _, from in ipairs(groups) do
+        for _, to in ipairs(groups) do draft.matrix[from][to] = defaults[from][to] end
+        draft.player[from] = 0
+    end
+    draft.reset = true
+end
+
+local function apply(draft)
+    local obj = actor()
+    if not obj or obj:id() ~= draft.actor_id then return false end
+    local config = rules()
+    local id = obj:id()
+    for _, from in ipairs(groups) do
+        local saved = state.matrix[from] or {}
+        for _, to in ipairs(groups) do
+            if draft.reset or draft.edited[from][to] then
+                local value = draft.matrix[from][to]
+                if relation_registry.community_relation(from, to) ~= value then
+                    relation_registry.set_community_relation(from, to, value)
+                end
+                saved[to] = value ~= config.matrix[from][to] and value or nil
+            end
+        end
+        state.matrix[from] = next(saved) and saved or nil
+        if draft.reset or draft.player_edited[from] then
+            local value = draft.player[from]
+            if obj:community_goodwill(from) ~= value then
+                relation_registry.set_community_goodwill(from, id, value)
+            end
+        end
+    end
+    if draft.reset then pf_relations_npcs.reset(state.pending, obj, config.neutral) end
+    return true
+end
+
+local function clear_session()
+    ui_pf_relations.cancel()
+    if next(state.matrix) then
+        local defaults = rules().matrix
+        for from, values in pairs(state.matrix) do
+            for to in pairs(values) do relation_registry.set_community_relation(from, to, defaults[from][to]) end
+        end
+    end
+    state.matrix, state.pending, state.next_check = {}, {}, 0
+end
+
+local function load_state(root)
+    clear_session()
+    local saved = type(root) == "table" and root[scope]
+    if type(saved) ~= "table" or saved.version ~= 1 then return end
+    local saved_matrix = saved.matrix
+    if type(saved_matrix) == "table" then
+        local defaults = rules().matrix
+        for _, from in ipairs(groups) do
+            local row = saved_matrix[from]
+            if type(row) == "table" then
+                for _, to in ipairs(groups) do
+                    local value = row[to]
+                    if type(value) == "number" and value >= matrix_min and value <= matrix_max and
+                        math.floor(value) == value and value ~= defaults[from][to] then
+                        relation_registry.set_community_relation(from, to, value)
+                        state.matrix[from] = state.matrix[from] or {}
+                        state.matrix[from][to] = value
+                    end
+                end
+            end
+        end
+    end
+    state.pending = pf_relations_npcs.read_pending(saved.pending)
+end
+
+local function save_state(root)
+    root[scope] = nil
+    if next(state.matrix) or next(state.pending) then
+        root[scope] = {version = 1, matrix = state.matrix, pending = state.pending}
+    end
+end
+
+local function update()
+    ui_pf_relations.update()
+    if not next(state.pending) then return end
+    local now = time_global()
+    if now < state.next_check then return end
+    state.next_check = now + 750
+    local obj = actor()
+    if obj then pf_relations_npcs.process(state.pending, obj, rules().neutral) end
+end
+
+function on_game_start()
+    if state.started then return end
+    local fs = getFS()
+    if not fs:exist("$game_config$", "ui\\textures_descr\\ui_pf_interiors.xml") then return end
+    state.started = true
+    ui_pf_relations.install({actor = actor, groups = groups, snapshot = snapshot,
+        limits = limits, player_value = player.value, preset = player.preset,
+        edit = edit, reset = reset_draft, apply = apply})
+
+    -- Older saves can have no marshal sidecar and never emit load_state.
+    -- Restore our process-wide matrix edits before the native load in both cases.
+    local manager = alife_storage_manager
+    local load = manager.CALifeStorageManager_load
+    manager.CALifeStorageManager_load = function(...)
+        clear_session()
+        return load(...)
+    end
+    RegisterScriptCallback("load_state", load_state)
+    RegisterScriptCallback("save_state", save_state)
+    RegisterScriptCallback("new_game_created", clear_session)
+    RegisterScriptCallback("update", update)
+end
+
+on_game_start()

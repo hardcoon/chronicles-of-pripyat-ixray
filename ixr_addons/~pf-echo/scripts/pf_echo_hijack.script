@@ -3,7 +3,7 @@ local C = {section="pf_echo_hijack", exit_metres=60, catch_metres=5, protection_
     max_drive_ms=240000, min_distance=200, max_distance=500, section_metres=60, update_ms=100, wait_ms=1600,
     recovery_ms=30000, clear_ms=450, retry_metres=2.5, max_detours=6,
     recovery_progress=12, new_obstruction_progress=4.5, door_close_ms=4500,
-    stuck_ms=3000, retreat_ms=4700, restart_metres=5}
+    stuck_ms=3000, retreat_ms=4700}
 local s = {attempts=0, starts=0}
 local recovery, context = {}, {}
 local cfg, update, schedule
@@ -155,29 +155,35 @@ function context.prepare(run, car, object, position, point, now)
     run.phase, run.shape = "route", shape
     point.y = point.y + shape.bottom
     local nav = pf_echo_hijack_route
-    local hint=nav.travel_hint(point,yaw,position,C.section_metres,run.preferred_turn)
+    run.road_goal,run.road_grid=nav.travel_hint(point,yaw,position,run.target_length,run.preferred_turn)
     run.job = nav.plan(point,yaw,position,C.section_metres,shape,now,run.preferred_turn,
-        {hint=hint,min_length=36,min_displacement=27,live_start=60,check_start=true,escape=true})
+        {hint=run.road_goal,grid=run.road_grid,min_length=36,min_displacement=27,live_start=60,
+            check_start=true,escape=true})
 end
 
 local function route(run, car, object, position, point, now)
     if car.engine_running or point:distance_to_sqr(run.park) > 1
         or position:distance_to_sqr(run.park) < C.exit_metres^2 then return finish("departure_interrupted") end
     local nav=pf_echo_hijack_route
-    local ready, path = nav.advance(run.job, car, now)
+    local job=run.departure_escape or run.job
+    local ready, path = nav.advance(job, car, now)
     if not ready then return end
-    if run.job.rejected_starts then
-        context.trace("car=%d rejected blocked departures=%d",run.id,run.job.rejected_starts)
+    run.road_guide=run.road_guide or job.guide
+    if job.rejected_starts then
+        context.trace("car=%d rejected blocked departures=%d",run.id,job.rejected_starts)
     end
     local dir=object:direction()
     local yaw=math.atan2(dir.x,dir.z)
     local floor=vector():set(point.x,point.y+run.shape.bottom,point.z)
     local command,blocked=nav.departure_command(car,path,2,floor,yaw,0,run.shape)
-    if not command then
-        path=nav.tight_escape(car,floor,yaw,run.shape,1)
-        command=nav.departure_command(car,path,2,floor,yaw,0,run.shape)
+    if not command and not run.departure_escape and type(car.autodrive_escape_probe)=="function" then
+        run.departure_block=blocked
+        run.departure_escape=nav.plan_tight_escape(floor,yaw,run.shape,1,run.failed_manoeuvres,now)
+        return
     end
     if not command then
+        blocked=blocked or run.departure_block
+        run.departure_escape,run.departure_block=nil,nil
         run.launch_searches=(run.launch_searches or 0)+1
         if run.launch_searches>2 then return finish("no_route") end
         if blocked then
@@ -193,7 +199,8 @@ local function route(run, car, object, position, point, now)
     local token = car:autodrive_begin()
     if token == 0 then return finish("start_failed") end
     run.token, run.phase, run.started, run.path = token, "drive", now, path
-    run.job, run.index, run.progress, run.progress_at = nil, 2, 0, now
+    run.job, run.departure_escape, run.departure_block = nil, nil, nil
+    run.index, run.progress, run.progress_at = 2, 0, now
     run.last_point, run.travelled, run.searches = vector():set(point.x,point.y,point.z), 0, 0
     s.used_night, s.starts, s.distance = run.night, s.starts+1, 0
     s.route_length, s.waits, s.detours, s.retreats = path[#path].length, 0, 0, 0
@@ -207,7 +214,7 @@ end
 
 -- The BTR brakes, lets transient traffic clear, and resorts to a checked
 -- retreat or a fresh route only when the original one is still unusable.
-function recovery.begin(run, car, now, reason, blocked, yaw, command, restart)
+function recovery.begin(run, car, now, reason, blocked, yaw, command, restart, block_kind)
     local gear = command and command.speed < 0 and -1 or 1
     run.motion_at,run.extension,run.extension_attempts=nil,nil,nil
     local repeated = reason=="obstructed" and run.resume_progress
@@ -218,45 +225,63 @@ function recovery.begin(run, car, now, reason, blocked, yaw, command, restart)
     s.waits = s.waits+1
     context.trace("car=%d brake=%s driven=%.2f repeated=%s xz=%.3f,%.3f",
         run.id,reason,run.travelled,tostring(repeated),run.last_point.x,run.last_point.z)
+    if blocked then
+        context.trace("car=%d block=%s xz=%.3f,%.3f yaw=%.3f gear=%d",
+            run.id,block_kind or "probe",blocked.x,blocked.z,yaw,gear)
+    end
     if restart then
         car:autodrive_stop(run.token)
         run.token=nil
     elseif not car:autodrive_input(run.token,0,0) then finish("driver_lost") end
 end
 
-function recovery.try_retreat(run, car, point, yaw)
-    local state = run.recovery
-    if not run.token or state.tried_retreat or (state.retreat_count or 0)>=4
-        or run.travelled>C.max_distance-15 then return false end
-    state.tried_retreat=true
-    local nav=pf_echo_hijack_route
-    if state.reason=="stuck" or run.searches>=2 then
-        state.retreat=nav.backtrack(car,point,yaw,run.history,run.failed_manoeuvres)
+function recovery.start_retreat(run,car,point,yaw,path)
+    local command=pf_echo_hijack_route.departure_command(car,path,2,point,yaw,0,run.shape)
+    if not command then return false end
+    local state=run.recovery
+    if not run.token then
+        if not recovery.start_engine(run,car,command) then return true end
+        state.restart=nil
     end
-    local current=vector():set(point.x,point.y,point.z)
-    if not state.retreat and car:autodrive_probe(current,yaw,true) then
-        state.retreat=nav.retreat(car,point,yaw,state.steering,run.shape,state.gear,run.failed_manoeuvres)
-    end
-    state.retreat=state.retreat or nav.tight_escape(car,point,yaw,run.shape,state.gear,run.failed_manoeuvres)
-    if not state.retreat then return false end
+    state.retreat=path
     state.retreat_count=(state.retreat_count or 0)+1
     state.retreat_origin=vector():set(point.x,point.y,point.z)
     state.retreat_heading=yaw
     state.index=2
     s.retreats=s.retreats+1
-    context.trace("car=%d retreat=%.2f history=%s tight=%s",run.id,state.retreat[#state.retreat].length,
-        tostring(state.retreat.backtrack==true),tostring(state.retreat.tight==true))
+    context.trace("car=%d retreat=%.2f history=%s tight=%s shunt=%s",run.id,path[#path].length,
+        tostring(path.backtrack==true),tostring(path.tight==true),tostring(path.shunt==true))
     return true
 end
 
-function recovery.drive_retreat(run, car, point, yaw, speed, now)
+function recovery.try_retreat(run,car,point,yaw,now)
+    local state,nav=run.recovery,pf_echo_hijack_route
+    if state.tried_retreat or (state.retreat_count or 0)>=4 or run.travelled>C.max_distance-15 then return false end
+    state.tried_retreat=true
+    local path
+    if state.reason=="stuck" or run.searches>=2 then
+        path=nav.backtrack(car,point,yaw,run.history,run.failed_manoeuvres)
+    end
+    local current=vector():set(point.x,point.y,point.z)
+    if not path and car:autodrive_probe(current,yaw,true) then
+        path=nav.retreat(car,point,yaw,state.steering,run.shape,state.gear,run.failed_manoeuvres)
+    end
+    if path and recovery.start_retreat(run,car,point,yaw,path) then return true end
+    if type(car.autodrive_escape_probe)~="function" then return false end
+    state.shunt_job=nav.plan_tight_escape(point,yaw,run.shape,state.gear,run.failed_manoeuvres,now)
+    return true
+end
+
+function recovery.drive_retreat(run, car, point, yaw, speed, now, velocity)
     local state, nav = run.recovery, pf_echo_hijack_route
     local command = nav.track(state.retreat,state.index,point,yaw,speed,run.shape)
     if command and not command.done and not state.reverse_until then
-        state.reverse_until=now+(state.retreat.backtrack and 9500 or C.retreat_ms)
+        local allowance=state.retreat.shunt and (3500+1400*state.retreat[#state.retreat].length)
+            or (state.retreat.backtrack and 9500 or C.retreat_ms)
+        state.reverse_until=now+allowance
     end
     local checked=command and not command.done and now<state.reverse_until
-        and nav.checked_command(car,state.retreat,point,yaw,command,speed,run.shape)
+        and nav.checked_command(car,state.retreat,point,yaw,command,speed,run.shape,velocity)
     if checked then
         state.index=checked.index
         state.retreat_command=checked
@@ -287,7 +312,12 @@ end
 function context.escape_job(run,point,yaw,actor_position,now,travelled,turn,narrow,bearing,check_start)
     local remaining=math.min(C.max_distance,run.target_length)-travelled
     local length=math.min(C.max_distance-travelled,narrow and 30 or C.section_metres,math.max(10,remaining))
+    local hint=run.road_goal
+    if hint and ((point.x-hint.x)^2+(point.z-hint.z)^2<12^2 or (run.searches or 0)>=C.max_detours-2) then
+        hint=nil
+    end
     return pf_echo_hijack_route.plan(point,yaw,actor_position,length,run.shape,now,turn,{
+        hint=hint,grid=hint and run.road_grid,guide=hint and run.road_guide,
         min_length=math.min(narrow and 10 or 28,length),
         min_displacement=math.min(narrow and 6.5 or 20,length*.65),
         live_start=65,escape=true,narrow=narrow,bearing=bearing,check_start=check_start,
@@ -321,6 +351,7 @@ function context.extend(run,car,actor_position,now)
     context.advance_job(job,car,now)
     if not job.ready then return end
     run.extension=nil
+    run.road_guide=run.road_guide or job.guide
     local path=job.path
     if not path then return end
     run.extension_attempts=nil
@@ -348,18 +379,18 @@ function recovery.start_engine(run,car,command)
     return true
 end
 
-function recovery.update(run,car,point,yaw,speed,now,actor_position)
+function recovery.update(run,car,point,yaw,speed,now,actor_position,velocity)
     local state, nav = run.recovery, pf_echo_hijack_route
     if now >= state.expires then return finish("no_detour") end
-    if state.retreat then return recovery.drive_retreat(run,car,point,yaw,speed,now) end
+    if state.retreat then return recovery.drive_retreat(run,car,point,yaw,speed,now,velocity) end
     if run.token and not car:autodrive_input(run.token,0,0) then return finish("driver_lost") end
     if speed > .32 then return end
     if state.recheck and state.blocked and not state.job and not state.tried_retreat then
         local sample = vector():set(state.blocked.x,state.blocked.y,state.blocked.z)
         local command = nav.track(run.path,run.index,point,yaw,speed,run.shape)
         if command and (command.done or command.speed==0
-            or nav.checked_command(car,run.path,point,yaw,command,speed,run.shape))
-            and car:autodrive_probe(sample,state.yaw,true) then
+            or nav.checked_command(car,run.path,point,yaw,command,speed,run.shape,velocity))
+            and nav.drive_probe(car,sample,state.yaw,run.path.tight) then
             -- Ignore a momentary clear probe before releasing the brake.
             state.clear_since = state.clear_since or now
             if now-state.clear_since >= C.clear_ms then
@@ -373,6 +404,13 @@ function recovery.update(run,car,point,yaw,speed,now,actor_position)
         state.clear_since = nil
     end
     if now < state.ready_at then return end
+    if state.shunt_job then
+        local job=state.shunt_job
+        context.advance_job(job,car,now)
+        if not job.ready then return end
+        state.shunt_job=nil
+        if job.path and recovery.start_retreat(run,car,point,yaw,job.path) then return end
+    end
     if state.restart=="rolling" and not state.checked_resume then
         state.checked_resume=true
         -- A motor can cut out on a clear lane. Resume from the actual
@@ -404,7 +442,7 @@ function recovery.update(run,car,point,yaw,speed,now,actor_position)
         if run.searches >= C.max_detours then return finish("no_detour") end
         local start=vector():set(point.x,point.y,point.z)
         if (state.reason=="stuck" or not car:autodrive_probe(start,yaw,true))
-            and recovery.try_retreat(run,car,point,yaw) then return end
+            and recovery.try_retreat(run,car,point,yaw,now) then return end
         if not state.remembered and state.blocked then
             local areas=run.blocked_areas or {}
             areas[#areas+1]=state.blocked
@@ -427,11 +465,12 @@ function recovery.update(run,car,point,yaw,speed,now,actor_position)
     context.advance_job(job,car,now)
     if not job.ready then return end
     state.job=nil
+    run.road_guide=run.road_guide or job.guide
     local path=job.path
     local command=nav.departure_command(car,path,2,point,yaw,speed,run.shape)
     if not command then
         if run.searches>=C.max_detours then return finish("no_detour") end
-        recovery.try_retreat(run,car,point,yaw)
+        recovery.try_retreat(run,car,point,yaw,now)
         state.ready_at=now+150
         return
     end
@@ -481,8 +520,12 @@ local function drive(run, car, object, position, point, now)
     run.travelled = run.travelled+math.sqrt((point.x-last.x)^2+(point.z-last.z)^2)
     run.last_point, s.distance = vector():set(point.x,point.y,point.z), run.travelled
     point.y = point.y+run.shape.bottom
+    local road_goal=run.road_goal
+    if road_goal and (point.x-road_goal.x)^2+(point.z-road_goal.z)^2<10^2 then
+        run.road_goal,run.road_grid,run.road_guide=nil,nil,nil
+    end
     if not car.engine_running and not (run.recovery and run.recovery.restart) then
-        if run.restarted or run.travelled>=C.restart_metres or car.fuel<=0 then return finish("engine_stalled") end
+        if run.restarted or car.fuel<=0 then return finish("engine_stalled") end
         run.restarted=true
         local rolling=speed>.75
         if not rolling then context.remember_stall(run,point,yaw,run.last_command) end
@@ -493,20 +536,26 @@ local function drive(run, car, object, position, point, now)
         return finish("arrived")
     end
     local navigation = pf_echo_hijack_route
-    if run.recovery then return recovery.update(run,car,point,yaw,speed,now,position) end
+    if run.recovery then return recovery.update(run,car,point,yaw,speed,now,position,velocity) end
     context.record_motion(run,point,yaw,velocity)
     context.extend(run,car,position,now)
     local command = navigation.track(run.path, run.index, point, yaw, speed, run.shape)
     if not command then return recovery.begin(run,car,now,"off_route") end
     if command.done then
         if run.travelled<math.max(C.min_distance,run.target_length-1.5) then
+            if run.extension then
+                -- As in the BTR, finish the continuation already searching from this endpoint.
+                run.motion_at=nil
+                if not car:autodrive_input(run.token,0,0) then return finish("driver_lost") end
+                return
+            end
             return recovery.begin(run,car,now,"continuation")
         end
         return finish("arrived")
     end
     run.index = command.index
-    local checked, blocked, angle = navigation.checked_command(car,run.path,point,yaw,command,speed,run.shape)
-    if not checked then return recovery.begin(run,car,now,"obstructed",blocked,angle,command) end
+    local checked,blocked,angle,block_kind=navigation.checked_command(car,run.path,point,yaw,command,speed,run.shape,velocity)
+    if not checked then return recovery.begin(run,car,now,"obstructed",blocked,angle,command,nil,block_kind) end
     run.progress=math.max(run.progress,command.progress or run.path[run.index-1].length)
     -- Use the donor's physical displacement test. A wheel can spin at the
     -- requested speed while the chassis stays parked against a kerb.
@@ -542,7 +591,8 @@ local function tick()
     end
     if s.due and now<s.due and not (run and run.phase=="route") then
         if run and run.phase=="drive" and context.game_ready() then
-            local job=run.recovery and run.recovery.job or run.extension
+            local pending=run.recovery
+            local job=pending and (pending.shunt_job or pending.job) or run.extension
             if job and not job.ready then
                 local _,car=context.vehicle(run)
                 if car then context.advance_job(job,car,now) end

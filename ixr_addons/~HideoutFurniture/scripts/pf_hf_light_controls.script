@@ -1,11 +1,32 @@
--- Event-only bulk actions for the online furniture-lamp binders on this level.
--- Their existing state owns persistence. No ALife scan or per-frame registry scan.
+-- Bulk actions and proximity queries for the online furniture lamps on this level.
+-- The furniture state owns persistence.
 local lamps={}
-function register(binder) lamps[binder.object:id()]=binder end
+local screens={}
+function register(binder)
+    local registry=binder.entry.video_screen and screens or lamps
+    registry[binder.object:id()]=binder
+end
 function unregister(binder)
     local id=binder.object:id()
     if lamps[id]==binder then lamps[id]=nil end
+    if screens[id]==binder then screens[id]=nil end
 end
+function has_powered_lamp_nearby(position, radius_sq)
+    for id, binder in pairs(lamps) do
+        local object = level.object_by_id(id)
+        if object and object:section() == binder.entry.object then
+            local lamp = object:get_hanging_lamp()
+            -- A dark pulse during an emission does not power the lamp off.
+            if lamp and (lamp:is_on() or binder.last_flicker_dark) and
+                object:bone_position(binder.entry.light.main_bone):distance_to_sqr(position) <= radius_sq then
+                local own = pf_hf_furniture.state(id)
+                if own and own.is_on then return true end
+            end
+        end
+    end
+    return false
+end
+
 local function for_each_light(action)
     if not db.actor or not db.actor:alive() or not alife() then return 0 end
     local weather=pf_hf_visuals.weather_range()
@@ -25,13 +46,33 @@ local function for_each_light(action)
     end
     return count
 end
+local function for_each_screen(action)
+    if not db.actor or not db.actor:alive() or not alife() then return 0 end
+    local weather=pf_hf_visuals.weather_range()
+    local scale=get_console():get_float("r4_full_detail_distance_scale")
+    if type(scale)~="number" or scale~=scale then scale=1 end
+    local count=0
+    for id,binder in pairs(screens) do
+        local object=level.object_by_id(id)
+        if object and binder.entry and binder.entry.video_screen and object:section()==binder.entry.object and
+            type(object.in_furniture_render_range)=="function" and object:in_furniture_render_range(weather,scale) and
+            (weather or pf_hf_visuals.in_standard_range(object)) then
+            local own=pf_hf_furniture.state(id)
+            if own and action(object,own,binder) then count=count+1 end
+        end
+    end
+    return count
+end
 function set_lights(enabled)
-    return for_each_light(function(object,lamp,own,binder)
+    local count=for_each_light(function(object,lamp,own,binder)
         own.is_on=enabled;own.condition=1;own.last_time=nil
         if enabled then lamp:turn_on() else lamp:turn_off() end
         object:set_bone_visible(binder.entry.light.main_bone,enabled,true)
         if binder.entry.hide_bone then object:set_bone_visible(binder.entry.hide_bone,enabled,true) end
         return true
+    end)
+    return count+for_each_screen(function(object,own,binder)
+        return binder:set_video_power(enabled)
     end)
 end
 function toggle_lights()
@@ -39,6 +80,10 @@ function toggle_lights()
     -- scheduled changes. Scan this bounded online registry only on a key press.
     local any_on=false
     for_each_light(function(object,lamp,own,binder)
+        if own.is_on then any_on=true end
+        return false
+    end)
+    for_each_screen(function(object,own,binder)
         if own.is_on then any_on=true end
         return false
     end)

@@ -3,7 +3,7 @@
 -- IX-Ray supplies ground support and collision checks for the actual car.
 local SEARCH = {forward={0,-.38,.38,-.78,.78}, reverse={0,-.65,.65},
     manoeuvre={0,-.25,.25,-.5,.5,-.75,.75,-1,1},
-    max_arcs=1500, escape_arcs=3200, milliseconds=5000, slice_seconds=.003, live_start=36,
+    max_arcs=1500, escape_arcs=3200, milliseconds=5000, shunt_ms=2800, slice_seconds=.003, live_start=36,
     reverse_cost=2.4, reverse_limit=10.5,
     side_margin=.34, exit_clearance=2.75}
 
@@ -41,8 +41,19 @@ local function repeats_failed_manoeuvre(failed, point, yaw, gear)
     return false
 end
 
-local function pose_fits(car,point,yaw,live,wide,checkpoint,tight)
-    if tight then return car:autodrive_escape_probe(point,yaw,live) end
+-- The BTR retains a planning margin and uses the smaller live envelope on its checked path.
+function drive_probe(car,point,yaw,tight)
+    if tight and type(car.autodrive_escape_probe)=="function" then
+        return car:autodrive_escape_probe(point,yaw,true)
+    end
+    if type(car.autodrive_drive_probe)=="function" then
+        return car:autodrive_drive_probe(point,yaw)
+    end
+    return car:autodrive_probe(point,yaw,true)
+end
+
+local function pose_fits(car,point,yaw,live,wide,checkpoint,profile)
+    if profile then return drive_probe(car,point,yaw,profile=="escape") end
     if not car:autodrive_probe(point,yaw,live) then return false end
     if wide then
         local x,z=math.cos(yaw)*SEARCH.side_margin,-math.sin(yaw)*SEARCH.side_margin
@@ -55,7 +66,8 @@ local function pose_fits(car,point,yaw,live,wide,checkpoint,tight)
     return true
 end
 
-local function check_arc(car,start,steer,distance,shape,live,search,dense,tight)
+local function check_arc(car,start,steer,distance,shape,live,search,dense,profile,checkpoint)
+    checkpoint=search and search.checkpoint or checkpoint
     local curvature = steer/shape.radius
     local stride=steer==0 and 1.5 or 1
     if dense or (search and search.escape and start.length<16) then
@@ -66,7 +78,7 @@ local function check_arc(car,start,steer,distance,shape,live,search,dense,tight)
     local ground,path=start.point,{}
     local gear = distance > 0 and 1 or -1
     for index = 1, steps do
-        if search then search.checkpoint() end
+        if checkpoint then checkpoint() end
         local length = distance*index/steps
         local point, yaw = arc_point(start.point, start.yaw, curvature, length, shape.rear)
         point.y = ground.y
@@ -75,7 +87,7 @@ local function check_arc(car,start,steer,distance,shape,live,search,dense,tight)
             and (not search.tight_origin or distance2(point,search.tight_origin)>SEARCH.exit_clearance^2)
         local failed=search and start.length<(search.escape and 28 or 16) and search.failed or nil
         if repeats_failed_manoeuvre(failed,point,yaw,gear)
-            or not pose_fits(car,point,yaw,live,wide,search and search.checkpoint,tight) then
+            or not pose_fits(car,point,yaw,live,wide,checkpoint,profile) then
             -- Like the BTR search, retain a verified short approach useful
             -- for starting the next turn in a confined space.
             local last = path[#path]
@@ -212,7 +224,11 @@ function travel_hint(origin,yaw,actor_position,length,preferred_turn)
     if type(data)~="string" then return end
     local grid = read_travel_grid(data)
     if grid then
-        return read_travel_hint(grid,origin,yaw,actor_position,length,preferred_turn), grid
+        local hint=read_travel_hint(grid,origin,yaw,actor_position,length,preferred_turn)
+        if not hint and length>60 then
+            hint=read_travel_hint(grid,origin,yaw,actor_position,60,preferred_turn)
+        end
+        return hint,grid
     end
 end
 
@@ -301,17 +317,23 @@ local function travel_corridor(grid,origin,goal,checkpoint)
     end
 end
 
+local function search_job(now,milliseconds,search)
+    local job={deadline=now+milliseconds}
+    job.worker=coroutine.create(function()
+        return search(job,function()
+            if os.clock() >= job.slice_deadline then coroutine.yield() end
+        end)
+    end)
+    return job
+end
+
 function plan(origin, yaw, actor_position, goal_length, shape, now, preferred_turn, options)
     options = options or {}
     local destination = options.destination
     local hint = options.hint
     local arrival_radius = 2
     local start = {point=origin, yaw=yaw, length=0}
-    local job = {deadline=now+SEARCH.milliseconds, start=start}
-    job.worker = coroutine.create(function()
-        local function checkpoint()
-            if os.clock() >= job.slice_deadline then coroutine.yield() end
-        end
+    local job = search_job(now,SEARCH.milliseconds,function(job,checkpoint)
         local ground = vector():set(origin.x,origin.y,origin.z)
         local fits=job.car:autodrive_probe(ground,yaw,false)
         if not fits and not options.escape then return end
@@ -333,7 +355,8 @@ function plan(origin, yaw, actor_position, goal_length, shape, now, preferred_tu
         local bearing=options.bearing
         local east,north=bearing and math.sin(bearing),bearing and math.cos(bearing)
         local live_start = options.live_start or SEARCH.live_start
-        local guide = travel_corridor(options.grid,ground,destination or hint,checkpoint)
+        local guide = options.guide or travel_corridor(options.grid,ground,destination or hint,checkpoint)
+        job.guide=guide
         local function enqueue(node, steer, distance)
             local parent = node.pose
             local reverse = distance < 0
@@ -448,6 +471,7 @@ function plan(origin, yaw, actor_position, goal_length, shape, now, preferred_tu
         end
         return best and finish(best, start)
     end)
+    job.start=start
     return job
 end
 
@@ -489,8 +513,8 @@ function track(path, index, origin, yaw, current_speed, shape)
     local end_x,end_z=rear(final.point,final.yaw,shape.rear)
     local end_gap=math.sqrt((rx-end_x)^2+(rz-end_z)^2)
     local cusp=last<#path
-    local overrun=cusp and fraction>=.99 and end_gap<=1.5
-    local tolerance=path.tight and .18 or (path.retreat and .42 or .65)
+    local overrun=cusp and fraction>=.99 and end_gap<=(path.tight and .5 or 1.5)
+    local tolerance=path.tight and .24 or (path.retreat and .42 or .65)
     if found==last and fraction>.4 and (end_gap<tolerance or overrun) then
         if not cusp then return {done=true} end
         if current_speed>.20 then return {index=last,speed=0,steer=0,progress=progress} end
@@ -499,6 +523,7 @@ function track(path, index, origin, yaw, current_speed, shape)
     end
 
     local look=math.min(5,1.6+current_speed*.5+math.sqrt(error2))
+    if path.tight then look=math.min(look,.8+current_speed*.5) end
     local tx,tz=sx,sz
     for i=found,last do
         local pose=path[i]
@@ -538,7 +563,8 @@ local function steering_clear(car,point,yaw,command,velocity,shape,tight)
     local wanted=speed^2/5+speed*.4+.6
     local metres=math.max(stopping,math.min(wanted,math.max(.15,command.remaining)))
     local distance=command.speed>0 and metres or -metres
-    local trace,blocked,heading=check_arc(car,{point=point,yaw=yaw,length=0},command.steer,distance,shape,true,nil,true,tight)
+    local trace,blocked,heading=check_arc(car,{point=point,yaw=yaw,length=0},command.steer,distance,
+        shape,true,nil,true,tight and "escape" or "rolling")
     return trace~=nil,blocked,heading
 end
 
@@ -549,9 +575,8 @@ function clear_ahead(car,path,point,yaw,command,speed,shape)
     for index=command.index,command.last do
         local pose=path[index]
         local sample=vector():set(pose.point.x,pose.point.y,pose.point.z)
-        -- The route reserves side clearance during the search. The rolling
-        -- car still has that room to correct through the same physical lane.
-        if not pose_fits(car,sample,pose.yaw,true,false,nil,path.tight) then return false,sample,pose.yaw,true end
+        -- Keep checking the lane for new obstacles with the rolling envelope.
+        if not drive_probe(car,sample,pose.yaw,path.tight) then return false,sample,pose.yaw,true end
         if pose.length>=limit then break end
     end
     return steering_clear(car,point,yaw,command,speed,shape,path.tight)
@@ -569,11 +594,20 @@ local function control_speed(car,point,yaw,command,velocity,shape,requested,sign
     return false
 end
 
-function checked_command(car,path,point,yaw,command,speed,shape)
+function checked_command(car,path,point,yaw,command,speed,shape,velocity)
     if command.speed==0 then return command end
+    if velocity then
+        local forward=velocity.x*math.sin(yaw)+velocity.z*math.cos(yaw)
+        local sideways=velocity.x*math.cos(yaw)-velocity.z*math.sin(yaw)
+        if math.abs(sideways)>.30 or forward*command.speed<-.15 then
+            -- A heavy car continues in its measured direction until its tyres catch.
+            local coasting=vector():set(point.x+velocity.x*.15,point.y,point.z+velocity.z*.15)
+            if not drive_probe(car,coasting,yaw,path.tight) then return nil,coasting,yaw,"momentum" end
+        end
+    end
     local clear,blocked,heading,closed=clear_ahead(car,path,point,yaw,command,speed,shape)
     if clear then return command end
-    if closed then return nil,blocked,heading end
+    if closed then return nil,blocked,heading,"lane" end
     local requested,desired=command.speed,command.steer
     local sign=requested<0 and -1 or 1
     if control_speed(car,point,yaw,command,speed,shape,math.abs(requested),sign,path.tight) then return command end
@@ -600,7 +634,7 @@ function checked_command(car,path,point,yaw,command,speed,shape)
         return command,blocked,heading
     end
     command.speed,command.steer=requested,desired
-    return nil,blocked,heading
+    return nil,blocked,heading,"turn"
 end
 
 function departure_command(car,path,index,point,yaw,speed,shape)
@@ -651,41 +685,68 @@ function backtrack(car,point,yaw,history,failed)
     if endpoint.length>=3.4 and distance2(endpoint.point,point)>2.4^2 then return path end
 end
 
--- The BTR can leave a parking pose where the tracking reserve overlaps.
--- Check the real hull continuously at crawl speed and finish outside the reserve.
-function tight_escape(car,point,yaw,shape,failed_gear,failed)
+local function escape_result(car,path,failed,checkpoint)
+    local final=path[#path].length
+    local released=true
+    for _,pose in ipairs(path) do
+        if repeats_failed_manoeuvre(failed,pose.point,pose.yaw,pose.gear) then return false,false end
+        if released and final-pose.length<.85 then
+            if checkpoint then checkpoint() end
+            local sample=vector():set(pose.point.x,pose.point.y,pose.point.z)
+            released=car:autodrive_probe(sample,pose.yaw,true)
+        end
+    end
+    return true,released
+end
+
+-- Keep every leg inside the live hull envelope. Reserve full planning clearance
+-- for the end of the escape, after the car has freed enough room to turn.
+function tight_escape(car,point,yaw,shape,failed_gear,failed,checkpoint)
     if type(car.autodrive_escape_probe)~="function" then return end
     local origin=vector():set(point.x,point.y,point.z)
     local start={point=origin,yaw=yaw,length=0}
-    local reverse_first=failed_gear==-1 and 1 or -1
-    for _,direction in ipairs({reverse_first,-reverse_first}) do
+    local preferred=failed_gear==-1 and 1 or -1
+    local partial={}
+    local steers={0,-.5,.5,-1,1}
+    for _,direction in ipairs({preferred,-preferred}) do
         for _,length in ipairs({2.7,3.6,4.5,1.5}) do
-            for _,steer in ipairs({0,-.5,.5,-1,1}) do
-                local path=check_arc(car,start,steer,direction*length,shape,true,nil,true,true)
+            for _,steer in ipairs(steers) do
+                local path=check_arc(car,start,steer,direction*length,shape,true,nil,true,"escape",checkpoint)
                 if path then
-                    local released=true
-                    for _,pose in ipairs(path) do
-                        if repeats_failed_manoeuvre(failed,pose.point,pose.yaw,pose.gear) then
-                            released=false
-                            break
-                        end
-                        if length-pose.length<.85 then
-                            local point=vector():set(pose.point.x,pose.point.y,pose.point.z)
-                            if not car:autodrive_probe(point,pose.yaw,true) then
-                                released=false
-                                break
-                            end
-                        end
-                    end
+                    local valid,released=escape_result(car,path,failed,checkpoint)
                     if released then
                         table.insert(path,1,start)
                         path.tight,path.retreat=true,true
                         return path
                     end
+                    if valid and length<=2.7 then partial[#partial+1]=path end
                 end
             end
         end
     end
+    for _,first in ipairs(partial) do
+        local cusp=first[#first]
+        for _,length in ipairs({2.7,3.6,1.5}) do
+            for _,steer in ipairs(steers) do
+                local second=check_arc(car,cusp,steer,-cusp.gear*length,shape,true,nil,true,"escape",checkpoint)
+                if second then
+                    local _,released=escape_result(car,second,failed,checkpoint)
+                    if released then
+                        table.insert(first,1,start)
+                        for _,pose in ipairs(second) do first[#first+1]=pose end
+                        first.tight,first.retreat,first.shunt=true,true,true
+                        return first
+                    end
+                end
+            end
+        end
+    end
+end
+
+function plan_tight_escape(point,yaw,shape,failed_gear,failed,now)
+    return search_job(now,SEARCH.shunt_ms,function(job,checkpoint)
+        return tight_escape(job.car,point,yaw,shape,failed_gear,failed,checkpoint)
+    end)
 end
 
 function retreat(car,point,yaw,steering,shape,failed_gear,failed)
