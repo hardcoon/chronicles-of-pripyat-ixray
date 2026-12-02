@@ -50,6 +50,7 @@ void CCar::script_register(lua_State *L)
         .def("autodrive_geometry", &CCar::AutodriveGeometry)
         .def("autodrive_probe", &CCar::AutodriveProbe)
         .def("autodrive_escape_probe", &CCar::AutodriveEscapeProbe)
+        .def("autodrive_drive_probe", &CCar::AutodriveDriveProbe)
         .property("headlights_on", &CCar::HeadlightsOn)
 		// COP_ENGINE_PATCH: COP-ENG-197 - native door interaction for scripts/QA.
 		.def("switch_door", &CCar::DoorUse)

@@ -207,7 +207,11 @@ private:
 	struct SDcpSuspensionVisual
 	{
 		const SDcpSuspensionVisual* steering_parent = nullptr;
+		const SDcpSuspensionVisual* move_parent = nullptr;
 		float steering_yaw = 0.f;
+		float travel = 0.f;
+		float first_bind_height = 0.f;
+		float second_bind_height = 0.f;
 		CCar* car;
 		u16 bone_id;
 		u16 first_wheel;
@@ -885,6 +889,7 @@ public:
     luabind::object AutodriveGeometry();
     bool AutodriveProbe(Fvector& point, float yaw, bool live);
     bool AutodriveEscapeProbe(Fvector& point, float yaw, bool live);
+    bool AutodriveDriveProbe(Fvector& point, float yaw);
 private:
     bool AutodriveAvailable();
     bool AutodriveDoorsClosed() const;
@@ -900,8 +905,8 @@ private:
     bool m_autodrive_owns_headlights = false;
     bool CheckTravelPose(const Fvector& floor, float yaw, const Fbox& box, Fmatrix& pose,
         float body_margin = .08f, const Fmatrix* escape_from = nullptr);
-    bool TravelOnlineClear(const Fmatrix& pose, const Fbox& box, bool separating_living = false,
-        float body_margin = .08f);
+    bool TravelOnlineClear(const Fmatrix& pose, const Fbox& box, bool autodrive = false,
+        float body_margin = .08f, const Fmatrix* escape_from = nullptr);
     bool AutodriveProbeWithMargin(Fvector& point, float yaw, bool live, float reserve, float body_margin,
         const Fmatrix* escape_from = nullptr);
 	VehicleTravelJob* m_travel_job = nullptr;

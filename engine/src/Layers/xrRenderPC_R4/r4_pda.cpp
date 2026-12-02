@@ -18,7 +18,8 @@ namespace
 // The ordinary world transform is still used for lights and all other world-space effects.
 namespace
 {
-    struct PdaHudPose
+    // COP_ENGINE_PATCH: COP-ENG-307 - the first-person rig can supply a precise weapon pose too.
+    struct HudViewPose
     {
         u32 frame = u32(-1);
         IKinematics* hands = nullptr;
@@ -33,7 +34,7 @@ namespace
             return model == hands || model == watch ? &handView : nullptr;
         }
     };
-    PdaHudPose readPoses[2];
+    HudViewPose hudViewPoses[2];
 
     void setViewPose(const Fmatrix& pose, const Fmatrix* bone, bool previous)
     {
@@ -48,10 +49,10 @@ namespace
     }
 }
 
-extern "C" __declspec(dllexport) void __cdecl xrSetPdaHudPose(IKinematics* hands, IKinematics* item, IKinematics* watch,
+extern "C" __declspec(dllexport) void __cdecl xrSetHudViewPose(IKinematics* hands, IKinematics* item, IKinematics* watch,
     const Fmatrix* handView, const Fmatrix* itemView)
 {
-    auto& pose = readPoses[Device.dwFrame & 1];
+    auto& pose = hudViewPoses[Device.dwFrame & 1];
     pose.frame = Device.dwFrame;
     pose.hands = hands;
     pose.item = item;
@@ -60,14 +61,20 @@ extern "C" __declspec(dllexport) void __cdecl xrSetPdaHudPose(IKinematics* hands
     pose.itemView = *itemView;
 }
 
-void ApplyPdaHudPose(IKinematics* model, const Fmatrix* bone, const Fmatrix* oldBone)
+extern "C" __declspec(dllexport) void __cdecl xrSetPdaHudPose(IKinematics* hands, IKinematics* item, IKinematics* watch,
+    const Fmatrix* handView, const Fmatrix* itemView)
+{
+    xrSetHudViewPose(hands, item, watch, handView, itemView);
+}
+
+void ApplyHudViewPose(IKinematics* model, const Fmatrix* bone, const Fmatrix* oldBone)
 {
     if (!Device.hudViewportData.isRenderProcess) return;
     const u32 frame = Device.dwFrame;
-    const auto* pose = readPoses[frame & 1].find(frame, model);
+    const auto* pose = hudViewPoses[frame & 1].find(frame, model);
     if (!pose) return;
     setViewPose(*pose, bone, false);
-    if (const auto* old = readPoses[(frame - 1) & 1].find(frame - 1, model))
+    if (const auto* old = hudViewPoses[(frame - 1) & 1].find(frame - 1, model))
         setViewPose(*old, oldBone, true);
 }
 

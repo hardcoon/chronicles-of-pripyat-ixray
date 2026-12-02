@@ -35,6 +35,21 @@ struct SHudAnimatorEffectLight
 };
 xr_map<const animator_item*, SHudAnimatorEffectLight> hud_animator_effect_lights;
 
+using SetHudViewPose = void (__cdecl*)(IKinematics*, IKinematics*, IKinematics*, const Fmatrix*, const Fmatrix*);
+
+SetHudViewPose HudViewPoseSetter()
+{
+	static HMODULE renderer = nullptr;
+	static SetHudViewPose setter = nullptr;
+	const HMODULE module = GetModuleHandleA("xrRender_R4.dll");
+	if (module != renderer)
+	{
+		renderer = module;
+		setter = module ? reinterpret_cast<SetHudViewPose>(GetProcAddress(module, "xrSetHudViewPose")) : nullptr;
+	}
+	return setter;
+}
+
 void ConfigureHudAnimatorEffectLight(animator_item& item)
 {
 	if (!item.m_item || !pSettings->line_exist(item.m_section, "fx_light_bone") ||
@@ -1626,6 +1641,20 @@ void player_hud::render_hud()
         }
     }
 
+	// COP_ENGINE_PATCH: COP-ENG-307 - all weapon HUD passes share the same camera-space pose.
+	if (b_r0 && m_attached_items[0] == m_weapon_view_item && m_weapon_view_frame == Device.dwFrame)
+	{
+		if (const auto submit = HudViewPoseSetter())
+		{
+			auto* hands = m_model->dcast_PKinematics();
+			Fmatrix itemView;
+			itemView.mul_43(m_weapon_hand_view, hands->LL_GetTransform(m_ancors[0]));
+			itemView.mulB_43(m_attached_items[0]->m_attach_offset);
+			auto* watch = m_watch_visible && m_watch_anchor_valid && m_watch_visual ? m_watch_visual->dcast_PKinematics() : nullptr;
+			submit(hands, m_attached_items[0]->m_model, watch, &m_weapon_hand_view, &itemView);
+		}
+	}
+
 	if(b_r0 || b_r1 || m_animator_item && m_animator_item->IsPlaying || m_bhands_visible)
 	{
 		::Render->set_Transform(&m_transform);
@@ -1823,6 +1852,7 @@ void angle_inertion(Fvector& c_hpb, const Fvector& t_hpb, float speed)
 
 void player_hud::update(const Fmatrix& cam_trans)
 {
+	m_weapon_view_item = nullptr;
 	if(!m_attached_items[0] && !m_attached_items[1] && !m_animator_item)
 	{
 		m_transform.set(cam_trans);
@@ -1832,6 +1862,12 @@ void player_hud::update(const Fmatrix& cam_trans)
 	}
 
 	Fmatrix	trans					= cam_trans;
+	// COP_ENGINE_PATCH: COP-ENG-307 - apply small HUD offsets before adding the world origin.
+	auto* item = m_attached_items[0] ? m_attached_items[0]->m_parent_hud_item : nullptr;
+	const bool weaponView = item && item->cast_weapon() && HudViewPoseSetter();
+	const Fvector cameraOrigin = Device.vCameraPosition;
+	if (weaponView)
+		trans.c.sub(cameraOrigin);
 	update_inertion					(trans);
 	update_additional				(trans);
 
@@ -1850,6 +1886,16 @@ void player_hud::update(const Fmatrix& cam_trans)
 	{
 		m_attach_offsetr.setHPB(VPUSH(Fvector(attachRotation).mul(PI / 180.f)));//generate and set Euler angles
 		m_attach_offsetr.c.set(attachPosition);
+		if (weaponView)
+		{
+			Fmatrix viewRotation = Device.mView;
+			viewRotation.c.set(0.f, 0.f, 0.f);
+			m_weapon_hand_view.mul_43(viewRotation, trans);
+			m_weapon_hand_view.mulB_43(m_attach_offsetr);
+			m_weapon_view_item = m_attached_items[0];
+			m_weapon_view_frame = Device.dwFrame;
+			trans.c.add(cameraOrigin);
+		}
 		m_transform.mul(trans, m_attach_offsetr);
 	}
 

@@ -340,6 +340,10 @@ private:
 	Fmatrix								m_transform;
 	Fmatrix								m_transformL;
 
+	Fmatrix m_weapon_hand_view;
+	const attachable_hud_item* m_weapon_view_item = nullptr;
+	u32 m_weapon_view_frame = u32(-1);
+
 	IKinematicsAnimated*				m_model;
 	xr_vector<u16>						m_ancors;
 	attachable_hud_item*				m_attached_items[2];

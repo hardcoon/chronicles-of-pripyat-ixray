@@ -146,6 +146,82 @@ bool solid_body(const Fvector& center,const Fmatrix& pose,const Fvector& size,bo
     }
     return false;
 }
+// COP_ENGINE_PATCH: COP-ENG-305 - use the real blocker footprint for a moving car.
+struct PhysicsBox
+{
+    Fvector center;
+    Fvector axis[3];
+    Fvector half_size;
+};
+
+struct BoxOverlap
+{
+    Fvector axis;
+    float depth = flt_max;
+};
+
+PhysicsBox physics_box(const Fmatrix& form, const Fvector& center, const Fvector& size)
+{
+    return {center, {form.i, form.j, form.k}, Fvector().mul(size, .5f)};
+}
+
+PhysicsBox physics_box(const Fmatrix& form, const Fbox& bounds)
+{
+    Fvector center, size;
+    bounds.getcenter(center);
+    bounds.getsize(size);
+    form.transform_tiny(center);
+    return physics_box(form, center, size);
+}
+
+float box_radius(const PhysicsBox& box, const Fvector& direction)
+{
+    return box.half_size.x * _abs(box.axis[0].dotproduct(direction)) +
+        box.half_size.y * _abs(box.axis[1].dotproduct(direction)) +
+        box.half_size.z * _abs(box.axis[2].dotproduct(direction));
+}
+
+bool boxes_intersect(const PhysicsBox& car, const PhysicsBox& blocker, BoxOverlap* contact = nullptr)
+{
+    const Fvector separation = Fvector().sub(car.center, blocker.center);
+    const auto separated = [&](Fvector axis)
+    {
+        const float length_squared = axis.square_magnitude();
+        if (length_squared < 1e-6f)
+            return false;
+        axis.mul(1.f / _sqrt(length_squared));
+        const float depth = box_radius(car, axis) + box_radius(blocker, axis) -
+            _abs(separation.dotproduct(axis));
+        if (depth <= 0.f)
+            return true;
+        // A wheel can already rest on an edge. Escape must move away
+        // horizontally rather than rely on changes in predicted ride height.
+        if (contact && _abs(axis.y) < .5f && depth < contact->depth)
+            *contact = {axis, depth};
+        return false;
+    };
+
+    for (int i = 0; i < 3; ++i)
+        if (separated(car.axis[i]) || separated(blocker.axis[i]))
+            return false;
+    for (const Fvector& a : car.axis)
+        for (const Fvector& b : blocker.axis)
+            if (separated(Fvector().crossproduct(a, b)))
+                return false;
+    return true;
+}
+
+bool reduces_box_contact(const PhysicsBox& before, const PhysicsBox& after, const PhysicsBox& blocker)
+{
+    BoxOverlap contact;
+    if (!boxes_intersect(before, blocker, &contact) || contact.depth == flt_max)
+        return false;
+    const float from = Fvector().sub(before.center, blocker.center).dotproduct(contact.axis);
+    const float to = Fvector().sub(after.center, blocker.center).dotproduct(contact.axis);
+    const float depth = box_radius(after, contact.axis) + box_radius(blocker, contact.axis) - _abs(to);
+    return from * to >= 0.f && _abs(to) > _abs(from) + .001f && depth + .001f < contact.depth;
+}
+
 // COP_ENGINE_PATCH: COP-ENG-241 - placement checks are only for actual stops.
 u32 placement_vertex(const Fvector& floor)
 {
@@ -233,7 +309,8 @@ bool CCar::CheckTravelPose(const Fvector& floor,float yaw,const Fbox& box,Fmatri
     pose.transform_tiny(world,center);
     return !solid_body(world,pose,body,false,escape_from);
 }
-bool CCar::TravelOnlineClear(const Fmatrix& pose,const Fbox& box,bool separating_living,float body_margin)
+bool CCar::TravelOnlineClear(const Fmatrix& pose,const Fbox& box,bool autodrive,float body_margin,
+    const Fmatrix* escape_from)
 {
     Fvector size,local_center,world;
     box.getsize(size);box.getcenter(local_center);
@@ -251,7 +328,7 @@ bool CCar::TravelOnlineClear(const Fmatrix& pose,const Fbox& box,bool separating
     // Rotation can increase overlap on one local axis while the hull moves away.
     Fmatrix current_inverse;
     Fvector travel;
-    if(separating_living)
+    if(autodrive)
     {
         current_inverse.invert(XFORM());
         travel.sub(pose.c,Position());
@@ -270,19 +347,41 @@ bool CCar::TravelOnlineClear(const Fmatrix& pose,const Fbox& box,bool separating
         return center_world.dotproduct(away) - .5f*(size.x*_abs(form.i.dotproduct(away)) +
             size.y*_abs(form.j.dotproduct(away)) + size.z*_abs(form.k.dotproduct(away)));
     };
+    const auto car_box = physics_box(pose, box);
     for(CObject* other:nearby)
     {
         if(!other||other==Owner()||other->H_Parent()||other->getDestroy())continue;
         CGameObject* obj=smart_cast<CGameObject*>(other);
         if(!obj)continue;
         auto* living=obj->cast_entity_alive();
-        if(!living&&!obj->cast_physics_shell_holder())continue;
+        auto* holder = obj->cast_physics_shell_holder();
+        if(!living&&!holder)continue;
         Fvector center;other->Center(center);
         Fvector candidate=center;inv.transform_tiny(candidate);
         const float radius=other->Radius();
         const float depth=overlap_depth(candidate,radius);
         if(depth<=0.f)continue;
-        if(separating_living && living && living->g_Alive())
+        // Keep travel placement and living clearance on their established checks.
+        if (autodrive && !living && holder)
+        {
+            auto* shell = holder->PPhysicsShell();
+            if (shell && shell->isActive())
+            {
+                Fmatrix form;
+                shell->GetGlobalTransformDynamic(&form);
+                Fvector size, center;
+                get_box(shell, form, size, center);
+                if (_valid(size) && _valid(center) && size.x > 0.f && size.y > 0.f && size.z > 0.f)
+                {
+                    const auto obstacle = physics_box(form, center, size);
+                    if (!boxes_intersect(car_box, obstacle) ||
+                        (escape_from && reduces_box_contact(physics_box(*escape_from, box), car_box, obstacle)))
+                        continue;
+                    return false;
+                }
+            }
+        }
+        if(autodrive && living && living->g_Alive())
         {
             Fvector current=center;current_inverse.transform_tiny(current);
             const float previous=overlap_depth(current,radius);
@@ -330,6 +429,12 @@ bool CCar::AutodriveProbe(Fvector& point,float yaw,bool live)
     return AutodriveProbeWithMargin(point,yaw,live,.18f,.08f);
 }
 
+// COP_ENGINE_PATCH: COP-ENG-306 - the checked route already carries planning clearance.
+bool CCar::AutodriveDriveProbe(Fvector& point,float yaw)
+{
+    return AutodriveProbeWithMargin(point,yaw,true,.15f,0.f);
+}
+
 bool CCar::AutodriveEscapeProbe(Fvector& point,float yaw,bool live)
 {
     // COP_ENGINE_PATCH: COP-ENG-302 - check the real hull with a small margin
@@ -353,7 +458,7 @@ bool CCar::AutodriveProbeWithMargin(Fvector& point,float yaw,bool live,float res
     box.max.z += reserve;
     Fmatrix pose;
     if (!CheckTravelPose(point,-yaw,box,pose,body_margin,escape_from) ||
-        (live && !TravelOnlineClear(pose,box,true,body_margin)))
+        (live && !TravelOnlineClear(pose,box,true,body_margin,escape_from)))
         return false;
     const float ground=pose.c.y+box.min.y-.08f;
     // COP_ENGINE_PATCH: COP-ENG-299 - keep low solid faces in the rolling footprint.

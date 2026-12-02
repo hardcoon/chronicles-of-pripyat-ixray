@@ -3080,18 +3080,29 @@ void CCar::cb_DcpSuspension(CBoneInstance* bone)
 
 	if (visual->move)
 	{
-		IKinematics* kinematics = PKinematics(car->Visual());
-		const auto wheel_offset = [kinematics](u16 wheel_id)
+		// COP_ENGINE_PATCH: COP-ENG-304 - use the same physics pose as the wheel
+		// callback, even when the visual bone is visited before the wheel.
+		CPhysicsShell* shell = car->m_pPhysicsShell;
+		const Fmatrix& model_to_world = shell->XFORM();
+		const auto wheel_travel = [shell, &model_to_world](u16 wheel_id, float bind_height)
 		{
-			const Fmatrix& current = kinematics->LL_GetBoneInstance(wheel_id).mTransform;
-			const Fmatrix& bind = kinematics->LL_GetData(wheel_id).bind_transform;
-			return current.c.y - bind.c.y;
+			const CPhysicsElement* wheel_element = shell->get_Element(wheel_id);
+			if (!wheel_element)
+				return 0.f;
+
+			Fvector from_origin;
+			from_origin.sub(wheel_element->XFORM().c, model_to_world.c);
+			return from_origin.dotproduct(model_to_world.j) - bind_height;
 		};
-		float offset = wheel_offset(visual->first_wheel);
+		float travel = wheel_travel(visual->first_wheel, visual->first_bind_height);
 		if (visual->second_wheel != BI_NONE)
-			offset = (offset + wheel_offset(visual->second_wheel)) * 0.5f;
+			travel = (travel + wheel_travel(visual->second_wheel, visual->second_bind_height)) * 0.5f;
 		const SWheel& wheel = car->m_wheels_map.find(visual->first_wheel)->second;
-		pose.c.mad(pose.j, clampr(offset + visual->offset, -wheel.suspension_distance, wheel.suspension_distance));
+		visual->travel = clampr(travel + visual->offset, -wheel.suspension_distance, wheel.suspension_distance);
+
+		// The pose already includes any travel applied by a moving ancestor.
+		const float inherited_travel = visual->move_parent ? visual->move_parent->travel : 0.f;
+		pose.c.y += visual->travel - inherited_travel;
 	}
 
 	if (!visual->steer)
@@ -3127,6 +3138,8 @@ void CCar::InitDcpSuspensionVisuals(CInifile* ini)
 		return;
 
 	IKinematics* kinematics = PKinematics(Visual());
+	xr_vector<Fmatrix> bind_transforms;
+	kinematics->LL_GetBindTransform(bind_transforms);
 	for (const CInifile::Sect* section : ini->sections())
 	{
 		LPCSTR section_name = section->Name.c_str();
@@ -3155,6 +3168,9 @@ void CCar::InitDcpSuspensionVisuals(CInifile* ini)
 		visual->bone_id = bone_id;
 		visual->first_wheel = first_wheel;
 		visual->second_wheel = has_second_wheel ? second_wheel : BI_NONE;
+		visual->first_bind_height = bind_transforms[first_wheel].c.y;
+		if (has_second_wheel)
+			visual->second_bind_height = bind_transforms[second_wheel].c.y;
 		visual->move = move;
 		visual->steer = steer;
 		visual->offset = READ_IF_EXISTS(ini, r_float, section_name, "suspension_offset", 0.f);
@@ -3168,10 +3184,11 @@ void CCar::InitDcpSuspensionVisuals(CInifile* ini)
 	// that replaces the transform instead of inheriting it.
 	for (SDcpSuspensionVisual* visual : m_dcp_suspension_visuals)
 	{
-		if (!visual->steer)
-			continue;
+		bool find_move_parent = visual->move;
+		bool find_steering_parent = visual->steer;
 		for (u16 parent = kinematics->LL_GetData(visual->bone_id).GetParentID();
-			parent != BI_NONE; parent = kinematics->LL_GetData(parent).GetParentID())
+			parent != BI_NONE && (find_move_parent || find_steering_parent);
+			parent = kinematics->LL_GetData(parent).GetParentID())
 		{
 			CBoneInstance& instance = kinematics->LL_GetBoneInstance(parent);
 			if (instance.callback_overwrite())
@@ -3179,10 +3196,15 @@ void CCar::InitDcpSuspensionVisuals(CInifile* ini)
 			if (instance.callback() != cb_DcpSuspension)
 				continue;
 			const auto* parent_visual = static_cast<const SDcpSuspensionVisual*>(instance.callback_param());
-			if (parent_visual->steer)
+			if (find_move_parent && parent_visual->move)
+			{
+				visual->move_parent = parent_visual;
+				find_move_parent = false;
+			}
+			if (find_steering_parent && parent_visual->steer)
 			{
 				visual->steering_parent = parent_visual;
-				break;
+				find_steering_parent = false;
 			}
 		}
 	}
