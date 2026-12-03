@@ -163,10 +163,8 @@ function attach()
 
     local pipe_name, full_pipe, pipe_error = pipe_paths()
     if not pipe_name then return false, pipe_error end
-    -- A replacement Lua context can arrive while the helper is still switching
-    -- named-pipe clients after F5/F9. Give the existing server time to expose
-    -- its next pipe instead of treating that short busy window as no helper.
-    if kernel32.WaitNamedPipeA(full_pipe, 350) == 0 then
+    -- Probe quickly. A busy listener is retried on later game updates.
+    if kernel32.WaitNamedPipeA(full_pipe, 1) == 0 then
         return false, "helper_not_running_" .. tostring(kernel32.GetLastError())
     end
 
@@ -178,7 +176,7 @@ function attach()
     end
 
     state.pipe = own_handle(pipe)
-    state.process = nil
+    state.detached = false
     state.pipe_name = pipe_name
     state.read_buffer = ""
     state.started = true
@@ -195,6 +193,10 @@ function start()
     -- Only FILE_NOT_FOUND/PATH_NOT_FOUND prove that there is no helper. Busy,
     -- timeout and access errors must fail closed; spawning in those cases used
     -- to create parallel IRC sessions and a fresh fallback nick on every retry.
+    if not handle_is_invalid(state.process) then
+        if kernel32.WaitForSingleObject(state.process, 0) == 0x102 then return false, "helper_pending" end
+        close_handle("process")
+    end
     if attach_state ~= "helper_not_running_2" and attach_state ~= "helper_not_running_3" then
         return false, attach_state
     end
@@ -270,13 +272,22 @@ function start()
     return true
 end
 
+local function detach_pipe()
+    close_handle("pipe")
+    state.read_buffer = ""
+    state.started = false
+    state.detached = true
+end
+
 function send(fields)
     if not state.started or handle_is_invalid(state.pipe) then return false, "helper_not_started" end
     local data = encode(fields)
     local written = ffi.new("PF_IRC_DWORD[1]")
     if kernel32.WriteFile(state.pipe, data, #data, written, nil) == 0 or
         tonumber(written[0]) ~= #data then
-        return false, "helper_write_failed_" .. tostring(kernel32.GetLastError())
+        local error_code = tostring(kernel32.GetLastError())
+        detach_pipe()
+        return false, "helper_write_failed_" .. error_code
     end
     return true
 end
@@ -300,7 +311,7 @@ function poll(max_events)
         if #events >= max_events or read_budget <= 0 then break end
         local available_bytes = ffi.new("PF_IRC_DWORD[1]")
         if kernel32.PeekNamedPipe(state.pipe, nil, 0, nil, available_bytes, nil) == 0 then
-            stop(false)
+            detach_pipe()
             break
         end
         local count = tonumber(available_bytes[0])
@@ -309,7 +320,7 @@ function poll(max_events)
         local buffer = ffi.new("char[?]", count)
         local bytes_read = ffi.new("PF_IRC_DWORD[1]")
         if kernel32.ReadFile(state.pipe, buffer, count, bytes_read, nil) == 0 then
-            stop(false)
+            detach_pipe()
             break
         end
         local received = tonumber(bytes_read[0])
@@ -325,6 +336,7 @@ function poll(max_events)
 end
 
 function stop(send_quit)
+    if send_quit ~= false and state.detached and not state.started then attach() end
     if state.started and send_quit ~= false then pcall(send, { "QUIT" }) end
     close_handle("pipe")
     if state.process ~= nil and not handle_is_invalid(state.process) then
@@ -341,6 +353,7 @@ function stop(send_quit)
     state.pipe_name = nil
     state.read_buffer = ""
     state.started = false
+    state.detached = false
 end
 
 function is_started()

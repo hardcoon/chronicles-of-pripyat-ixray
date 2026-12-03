@@ -121,7 +121,7 @@ local function write_atomic(path, content)
     return false, "replace_failed"
 end
 
-local PROFILE_FIELDS = { "address", "port", "tls", "encoding", "nick", "history_namespace" }
+local PROFILE_FIELDS = { "address", "port", "tls", "encoding", "nick", "history_namespace", "transport", "websocket_path" }
 
 local function copy_channel(source)
     source = source or {}
@@ -157,7 +157,11 @@ local function copy_profile(source, default_name)
         result[key] = value ~= nil and tostring(value) or ""
     end
     result.port = tonumber(result.port) or 0
-    result.tls = bool_value(result.tls, true)
+    result.transport = trim(result.transport):lower()
+    if result.transport == "" then result.transport = "tcp" end
+    result.websocket_path = trim(result.websocket_path)
+    if result.websocket_path == "" then result.websocket_path = "/" end
+    result.tls = result.transport == "wss" or bool_value(result.tls, true)
     result.history_namespace = trim(result.history_namespace):lower()
     if result.history_namespace == "" then result.history_namespace = trim(default_name):lower() end
     result.deletable = bool_value(source.deletable, true)
@@ -172,9 +176,21 @@ local function copy_profile(source, default_name)
     return result
 end
 
+local function display_values(values, fallback)
+    local result = {}
+    values = values or {}
+    fallback = fallback or pf_irc_chat_display.defaults
+    for _, key in ipairs(pf_irc_chat_display.fields) do
+        result[key] = bool_value(values[key], fallback[key])
+    end
+    return result
+end
+
 local function copy_settings(source)
     local result = {
         enabled = source.enabled ~= false,
+        use_ipv6 = source.use_ipv6 == true,
+        display = display_values(source.display),
         auto_login = source.auto_login == true,
         active_profile = tostring(source.active_profile or ""),
         login_schema = tonumber(source.login_schema) or CURRENT_LOGIN_SCHEMA,
@@ -202,6 +218,7 @@ local function serialize_settings(settings)
         "; User-owned IRC chat settings. Written atomically by the PDA UI.",
         "[general]",
         "enabled = " .. tostring(settings.enabled ~= false),
+        "use_ipv6 = " .. tostring(settings.use_ipv6 == true),
         "auto_login = " .. tostring(settings.auto_login == true),
         "active_profile = " .. tostring(settings.active_profile),
         "login_schema = " .. tostring(settings.login_schema or CURRENT_LOGIN_SCHEMA),
@@ -211,9 +228,13 @@ local function serialize_settings(settings)
         "sound_private_messages = " .. tostring(settings.sound_private_messages == true),
         "history_window_messages = " .. tostring(math.max(50, math.min(1000,
             tonumber(settings.history_window_messages) or 150))),
-        "store_private_history = " .. tostring(settings.store_private_history ~= false),
-        ""
+        "store_private_history = " .. tostring(settings.store_private_history ~= false)
     }
+    local display = display_values(settings.display)
+    for _, key in ipairs(pf_irc_chat_display.fields) do
+        table.insert(lines, key .. " = " .. tostring(display[key]))
+    end
+    table.insert(lines, "")
     local deleted_names = {}
     for name, deleted in pairs(settings.deleted_profiles or {}) do
         if deleted == true then table.insert(deleted_names, name) end
@@ -287,6 +308,8 @@ local function create_settings_from_defaults(defaults)
     end
     return {
         enabled = bool_value(general.enabled, true),
+        use_ipv6 = bool_value(general.use_ipv6, false),
+        display = display_values(general),
         auto_login = bool_value(general.auto_login, false),
         active_profile = trim(general.active_profile) ~= "" and trim(general.active_profile) or "001",
         login_schema = CURRENT_LOGIN_SCHEMA,
@@ -326,6 +349,8 @@ local function merge_user_settings(default_settings, user)
     local stored_schema = tonumber(general.login_schema) or 0
     local missing_auto_login = general.auto_login == nil
     default_settings.enabled = bool_value(general.enabled, default_settings.enabled)
+    default_settings.use_ipv6 = bool_value(general.use_ipv6, default_settings.use_ipv6)
+    default_settings.display = display_values(general, default_settings.display)
     default_settings.auto_login = bool_value(general.auto_login, default_settings.auto_login)
     default_settings.notify_public_messages = bool_value(
         general.notify_public_messages, default_settings.notify_public_messages)
@@ -635,6 +660,24 @@ function get_command_settings(force)
     return command_cache
 end
 
+function get_use_ipv6()
+    local settings = load_settings()
+    return settings and settings.use_ipv6 == true or false
+end
+
+function get_display_settings()
+    local settings = load_settings()
+    return settings and settings.display or pf_irc_chat_display.defaults
+end
+
+function save_display_settings(values)
+    local settings, error_code = load_settings()
+    if not settings then return false, error_code end
+    settings = copy_settings(settings)
+    settings.display = display_values(values, settings.display)
+    return save_settings(settings)
+end
+
 function get_notification_settings()
     local settings, error_code = load_settings()
     if not settings then return nil, error_code end
@@ -801,6 +844,9 @@ function save_profile(name, values, make_active, notification_values)
     settings.deleted_profiles[name] = nil
     if make_active ~= false then settings.active_profile = name end
     if type(notification_values) == "table" then
+        if type(notification_values.use_ipv6) == "boolean" then
+            settings.use_ipv6 = notification_values.use_ipv6
+        end
         settings.notify_public_messages = notification_values.notify_public_messages == true
         settings.sound_public_messages = notification_values.sound_public_messages == true
         settings.notify_private_messages = notification_values.notify_private_messages == true
@@ -904,8 +950,12 @@ function mute(identity, nick)
     if #identity > 200 or identity:find("[\r\n;=]") then
         return false, "identity_invalid"
     end
-    load_muted()[identity] = trim(nick)
-    return save_muted()
+    local muted = load_muted()
+    local previous = muted[identity]
+    muted[identity] = trim(nick)
+    local ok, error_code = save_muted()
+    if not ok then muted[identity] = previous end
+    return ok, error_code
 end
 
 function unmute(identity)
@@ -913,8 +963,12 @@ function unmute(identity)
     if identity == "" or #identity > 200 or identity:find("[\r\n;=]") then
         return false, "identity_invalid"
     end
-    load_muted()[identity] = nil
-    return save_muted()
+    local muted = load_muted()
+    local previous = muted[identity]
+    muted[identity] = nil
+    local ok, error_code = save_muted()
+    if not ok then muted[identity] = previous end
+    return ok, error_code
 end
 
 function list_muted()
@@ -922,7 +976,11 @@ function list_muted()
     for identity, nick in pairs(load_muted()) do
         table.insert(result, { identity = identity, nick = nick })
     end
-    table.sort(result, function(a, b) return a.nick:lower() < b.nick:lower() end)
+    table.sort(result, function(a, b)
+        local a_nick, b_nick = a.nick:lower(), b.nick:lower()
+        if a_nick == b_nick then return a.identity < b.identity end
+        return a_nick < b_nick
+    end)
     return result
 end
 

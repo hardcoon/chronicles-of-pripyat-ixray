@@ -15,6 +15,7 @@ local STATUS_TEXT = {
     starting = "pf_irc_status_starting",
     connecting = "pf_irc_status_connecting",
     tls = "pf_irc_status_tls",
+    websocket = "pf_irc_status_websocket",
     registered = "pf_irc_status_registered",
     verifying_channel = "pf_irc_status_verifying",
     joined = "pf_irc_status_joined",
@@ -37,6 +38,11 @@ local ERROR_TEXT = {
     profile_last = "pf_irc_error_profile_last",
     address_invalid = "pf_irc_error_address",
     port_invalid = "pf_irc_error_port",
+    transport_invalid = "pf_irc_error_transport",
+    websocket_path_invalid = "pf_irc_error_websocket_path",
+    websocket_failed = "pf_irc_error_websocket",
+    server_banned = "pf_irc_error_server_banned",
+    connection_refused = "pf_irc_error_connection_refused",
     channel_invalid = "pf_irc_error_channel",
     channel_duplicate = "pf_irc_error_channel_duplicate",
     channel_missing = "pf_irc_error_channel_missing",
@@ -181,6 +187,8 @@ function pf_irc_message_row:__init(owner, message, grouped, group_gap, text, act
     self.message = message
     self.grouped, self.group_gap = grouped, group_gap
     self.display_text, self.translation_action = text, action
+    self.compact_layout = owner.display_settings.compact_messages
+    self.operator_label = message.operator == true and owner.display_settings.highlight_administrators
     local xml = owner.row_xml
     xml:InitWindow("message_row", 0, self)
     self.time = xml:InitTextWnd("message_row:time", self)
@@ -205,6 +213,9 @@ function pf_irc_message_row:__init(owner, message, grouped, group_gap, text, act
     end
     self.time:SetText(has_sender and (show_header and (message.time or "") or "") or (message.time or ""))
     local nick_text = show_header and (message.nick .. ":") or ""
+    if show_header and self.operator_label then
+        nick_text = "[" .. translated_utf8("pf_irc_operator") .. "] " .. nick_text
+    end
     self.nick:SetText(pf_irc_text_codec.to_ui_literal(nick_text))
     local body_x = self.body:GetWndPos().x
     local nick_x = self.nick:GetWndPos().x
@@ -220,6 +231,12 @@ function pf_irc_message_row:__init(owner, message, grouped, group_gap, text, act
     local nick_width = show_header and math.ceil(self.nick:GetWidth() + 2) or 1
     nick_width = math.max(1, math.min(nick_width, row_width - nick_x - 4))
     self.nick:SetWndSize(vector2():set(nick_width, 18))
+    if show_header and self.compact_layout and row_width - nick_x - nick_width >= 110 then
+        body_x = nick_x + nick_width + 5
+        body_y = header_y
+        self.compact_translate_x = row_width - 24
+        body_width = self.compact_translate_x - body_x - 4
+    end
     self.body:SetWndPos(vector2():set(body_x, body_y))
     self.body:SetWndSize(vector2():set(body_width, 20))
     local raw_text = tostring(text or "")
@@ -235,7 +252,11 @@ function pf_irc_message_row:__init(owner, message, grouped, group_gap, text, act
     local row_height = body_y + body_height
     self.body:SetWndSize(vector2():set(body_width, body_height))
     self:SetWndSize(vector2():set(row_width, row_height))
-    if message.nick and message.nick ~= "" then self.nick:SetTextColor(nick_color(message.nick)) end
+    if self.operator_label then
+        self.nick:SetTextColor(GetARGB(255, 215, 164, 73))
+    elseif message.nick and message.nick ~= "" then
+        self.nick:SetTextColor(nick_color(message.nick))
+    end
     if message.kind == "error" then self.body:SetTextColor(GetARGB(255, 235, 90, 70)) end
     if message.kind == "warning" then self.body:SetTextColor(GetARGB(255, 235, 180, 70)) end
     if is_system then self.body:SetTextColor(GetARGB(255, 190, 195, 192)) end
@@ -274,7 +295,8 @@ end
 function pf_irc_message_row:InitTranslationButton()
     local button = self.owner.row_xml:Init3tButton("message_row:translate", self)
     local width = translate_button_width(button:GetHeight())
-    local left = self.mention_button:GetWndPos().x + (self.mention_button:GetWidth() - width) / 2
+    local left = self.compact_translate_x or
+        self.mention_button:GetWndPos().x + (self.mention_button:GetWidth() - width) / 2
     button:SetWidth(width)
     button:SetWndPos(vector2():set(left, self.body:GetWndPos().y))
     self:Register(button, "translate_message")
@@ -612,10 +634,10 @@ function pf_irc_chat_tab:__init() super()
     self.users = xml:InitScrollView("chat:users", self.chat)
     self.input = xml:InitStatic("chat:input", self.chat)
     self.chat_input_hitbox = xml:Init3tButton("chat:input_hitbox", self.chat)
-    self.layout = xml:InitTextWnd("chat:layout", self.chat)
-    self.layout_hitbox = xml:Init3tButton("chat:layout_hitbox", self.chat)
+    self.layout_hitbox = xml:Init3tButton("chat:layout", self.chat)
+    self.layout = self.layout_hitbox:TextControl()
     self.send_button = xml:Init3tButton("chat:send", self.chat)
-    self.commands_button = text_button("chat:commands", self.chat)
+    self.commands_button = xml:Init3tButton("chat:commands", self.chat)
     self:Register(self.quick_channel_button, "quick_channel")
     self:Register(self.conversation_notifications_on_button, "conversation_notifications_on")
     self:Register(self.conversation_notifications_off_button, "conversation_notifications_off")
@@ -722,6 +744,7 @@ function pf_irc_chat_tab:__init() super()
     self.settings_tab_channels = text_button("settings:tab_channels", self.settings)
     self.settings_tab_notifications = text_button("settings:tab_notifications", self.settings)
     self:InitTranslationSettings(xml)
+    self:InitExtraSettings(xml)
     self.address = xml:InitStatic("settings:address", self.settings)
     self.channel = xml:InitStatic("settings:channel", self.settings)
     self.channel_mask = xml:InitStatic("settings:channel_mask", self.settings)
@@ -762,6 +785,8 @@ function pf_irc_chat_tab:__init() super()
         { "settings_address", self.address, self.address_hitbox, 253, 46, self.FocusSettingsAddress },
         { "settings_channel", self.channel, self.channel_hitbox, 64, 46, self.FocusSettingsChannel },
         { "settings_port", self.port, self.port_hitbox, 5, 12, self.FocusSettingsPort },
+        { "settings_websocket_path", self.websocket_path, self.websocket_path_hitbox,
+            1024, 56, self.FocusWebSocketPath },
         { "settings_key", self.key, self.key_hitbox, 64, 46, self.FocusSettingsKey },
         { "settings_encoding", self.encoding, self.encoding_hitbox, 20, 46, self.FocusSettingsEncoding },
         { "settings_nick", self.nick, self.nick_hitbox, 30, 46, self.FocusSettingsNick },
@@ -944,6 +969,8 @@ function pf_irc_chat_tab:__init() super()
             text_id = "pf_irc_disconnect_session_hint", follow_button_y = true, hint_x = 98 },
         { key = "send", button = self.send_button, text_id = "pf_irc_enter", compact = true,
             follow_button_y = true, above_button = true },
+        { key = "commands", button = self.commands_button, text_id = "pf_irc_commands", compact = true,
+            follow_button_y = true, above_button = true },
         { key = "settings", button = self.settings_button,
             text_id = "pf_irc_settings_hint", hint_x = 653 }
     }
@@ -955,6 +982,10 @@ function pf_irc_chat_tab:__init() super()
             follow_button_y = true, above_button = true }
     }
     self.settings_button_hints = {
+        { key = "transport", button = self.transport_button, text_id = "pf_irc_transport_hint",
+            follow_button_y = true, above_button = true },
+        { key = "ip_mode", button = self.ip_mode_button, text_id = "pf_irc_ip_mode_hint",
+            follow_button_y = true, above_button = true },
         { key = "channel_show", button = self.channel_show, text_id = "pf_irc_show_channel_hint",
             follow_button_y = true, above_button = true },
         { key = "channel_show_label", button = self.settings_labels.channel_show_label,
@@ -1017,6 +1048,7 @@ function pf_irc_chat_tab:RefreshLocalization()
     self.translation_target_indices = nil
     self.translation_excluded_items = nil
     if self.translation_draft then self:RefreshTranslationLanguageLists() end
+    if self.settings_tab == "blacklist" then self:RefreshBlacklist() end
     return true
 end
 
@@ -1235,6 +1267,21 @@ function pf_irc_chat_tab:PollHistoryPaging(state)
     end
     if reachable_maximum <= minimum then
         self.history_edge_direction = nil
+        local display = self.display_settings
+        local filtering = display and (not display.show_join_messages or not display.show_leave_messages or
+            not display.show_nick_changes)
+        local direction = self.history_edge_conversation == state.active_conversation and
+            self.filtered_history_direction or "older"
+        local has_page = direction == "older" and state.history_has_older or
+            direction == "newer" and state.history_has_newer
+        local now = time_global and time_global() or 0
+        -- A filtered page can be too short to scroll. Advance at most one page per pulse.
+        if filtering and has_page and now >= (self.next_filtered_page_ms or 0) then
+            self.next_filtered_page_ms = now + 250
+            self.history_paging_direction = direction
+            if pf_irc_chat.load_message_page(direction) then self:Refresh(false) end
+            self.history_paging_direction = nil
+        end
         return
     end
     if self.history_paged_position and self.history_edge_conversation == state.active_conversation then
@@ -1253,6 +1300,7 @@ function pf_irc_chat_tab:PollHistoryPaging(state)
     if self.history_edge_direction == direction and
         self.history_edge_conversation == state.active_conversation then return end
     self.history_edge_direction = direction
+    self.filtered_history_direction = direction
     self.history_edge_conversation = state.active_conversation
     self.history_paging_direction = direction
     local loaded = pf_irc_chat.load_message_page(direction)
@@ -1417,6 +1465,11 @@ function pf_irc_chat_tab:FocusSettingsPort()
     self:HideProfileList()
     self.input_fields:focus("settings_port")
 end
+function pf_irc_chat_tab:FocusWebSocketPath()
+    self:HideProfileList()
+    self.input_fields:focus("settings_websocket_path")
+end
+
 function pf_irc_chat_tab:FocusSettingsKey()
     self:HideProfileList()
     self.key_show:SetCheck(true)
@@ -1709,10 +1762,13 @@ function pf_irc_chat_tab:ShowMessageView(conversation_key, messages, settings)
     for index, message in ipairs(messages) do
         local id = message_row_key(message)
         local row = previous_view and previous_view.rows_by_key[id]
-        local grouped = same_message_group(previous_message, message)
-        local group_gap = previous_message and not grouped and 2 or 0
+        local same_sender = same_message_group(previous_message, message)
+        local grouped = same_sender and not self.display_settings.compact_messages
+        local group_gap = previous_message and not same_sender and 2 or 0
+        local show_operator = message.operator == true and self.display_settings.highlight_administrators
         local text, action = pf_irc_chat_translate.presentation(message, settings)
         if not row or used_rows[row] or row.grouped ~= grouped or row.group_gap ~= group_gap or row.display_text ~= text or
+            row.compact_layout ~= self.display_settings.compact_messages or row.operator_label ~= show_operator or
             row.message.kind ~= message.kind or row.message.nick ~= message.nick or
             row.message.time ~= message.time or (row.message.own == true) ~= (message.own == true) or
             (row.message.mentioned == true) ~= (message.mentioned == true) then
@@ -1789,7 +1845,9 @@ function pf_irc_chat_tab:ShowMessageView(conversation_key, messages, settings)
 end
 
 function pf_irc_chat_tab:RefreshMessages(state)
-    self:ShowMessageView(state.active_conversation, pf_irc_chat.get_messages(), pf_irc_chat_translate.sync_settings())
+    self.display_settings = pf_irc_chat_config.get_display_settings()
+    local messages = pf_irc_chat_display.apply(pf_irc_chat.get_messages(), self.display_settings)
+    self:ShowMessageView(state.active_conversation, messages, pf_irc_chat_translate.sync_settings())
     self.translation_view_dirty = false
 end
 
@@ -2334,6 +2392,146 @@ function pf_irc_chat_tab:SaveTranslationSettings()
     if ok then self.translation_view_dirty = true end
 end
 
+function pf_irc_chat_tab:InitExtraSettings(xml)
+    local settings = self.settings
+    self.transport_button = xml:Init3tButton("settings:transport", settings)
+    self.ip_mode_button = xml:Init3tButton("settings:ip_mode", settings)
+    self.websocket_path = xml:InitStatic("settings:websocket_path", settings)
+    self.websocket_path_hitbox = xml:Init3tButton("settings:websocket_path_hitbox", settings)
+    for _, name in ipairs({ "transport_label", "websocket_path_label" }) do
+        local path = "settings:" .. name
+        self.settings_labels[name] = self:BindLocalizedText(path, xml:InitTextWnd(path, settings))
+    end
+    self:Register(self.transport_button, "settings_transport")
+    self:Register(self.ip_mode_button, "settings_ip_mode")
+    self:AddCallback("settings_transport", ui_events.BUTTON_CLICKED, self.ToggleSettingsTransport, self)
+    self:AddCallback("settings_ip_mode", ui_events.BUTTON_CLICKED, self.ToggleSettingsIpMode, self)
+
+    self.settings_tab_display = xml:Init3tButton("settings:tab_display", settings)
+    self.settings_tab_blacklist = xml:Init3tButton("settings:tab_blacklist", settings)
+    self:BindLocalizedText("settings:tab_display", self.settings_tab_display:TextControl())
+    self:BindLocalizedText("settings:tab_blacklist", self.settings_tab_blacklist:TextControl())
+    self:Register(self.settings_tab_display, "settings_tab_display")
+    self:Register(self.settings_tab_blacklist, "settings_tab_blacklist")
+    self:AddCallback("settings_tab_display", ui_events.BUTTON_CLICKED, self.ShowDisplaySettingsTab, self)
+    self:AddCallback("settings_tab_blacklist", ui_events.BUTTON_CLICKED, self.ShowBlacklistSettingsTab, self)
+    self.active_settings_marker = xml:InitStatic("settings:tab_active", settings)
+    self.active_settings_marker:Enable(false)
+
+    self.display_panel = xml:InitStatic("settings:display", settings)
+    self.display_checks = {}
+    for _, key in ipairs(pf_irc_chat_display.fields) do
+        local path = "settings:display:" .. key
+        local check = xml:InitCheck(path, self.display_panel)
+        self.display_checks[key] = check
+        self:BindLocalizedText(path .. "_label", xml:InitTextWnd(path .. "_label", self.display_panel))
+        local hitbox = xml:Init3tButton(path .. "_hitbox", self.display_panel)
+        local name = "settings_display_" .. key
+        self:Register(hitbox, name)
+        self:AddCallback(name, ui_events.BUTTON_CLICKED, function() check:SetCheck(not check:GetCheck()) end, self)
+    end
+
+    self.blacklist_panel = xml:InitStatic("settings:blacklist", settings)
+    self.blacklist_count = xml:InitTextWnd("settings:blacklist:count", self.blacklist_panel)
+    self.blacklist_empty = xml:InitTextWnd("settings:blacklist:empty", self.blacklist_panel)
+    self:BindLocalizedText("settings:blacklist:empty", self.blacklist_empty)
+    self.blacklist_list = xml:InitListBox("settings:blacklist:list", self.blacklist_panel)
+    self.blacklist_list:ShowSelectedItem(true)
+    self.blacklist_restore = xml:Init3tButton("settings:blacklist:restore", self.blacklist_panel)
+    self:BindLocalizedText("settings:blacklist:restore", self.blacklist_restore:TextControl())
+    self:Register(self.blacklist_list, "settings_blacklist_list")
+    self:Register(self.blacklist_restore, "settings_blacklist_restore")
+    self:AddCallback("settings_blacklist_list", ui_events.LIST_ITEM_CLICKED, self.SelectBlacklistEntry, self)
+    self:AddCallback("settings_blacklist_restore", ui_events.BUTTON_CLICKED, self.UnblockBlacklistEntry, self)
+end
+
+function pf_irc_chat_tab:RefreshNetworkSettings()
+    local wss = self.settings_transport == "wss"
+    self.transport_button:TextControl():SetText(wss and "WSS" or "TCP")
+    self.ip_mode_button:TextControl():SetText(self.settings_use_ipv6 and "IPv4+IPv6" or "IPv4")
+    local on_profile = self.settings_tab == "connection"
+    self:SetSettingsWindows({ self.websocket_path, self.websocket_path_hitbox,
+        self.settings_labels.websocket_path_label }, on_profile and wss)
+    if wss then self.tls:SetCheck(true) end
+    self.tls:Enable(on_profile and not wss)
+end
+
+function pf_irc_chat_tab:ToggleSettingsTransport()
+    self:ReleaseInlineInput()
+    self:HideProfileList()
+    if self.settings_transport == "wss" then
+        self.settings_transport = "tcp"
+        self.tls:SetCheck(self.settings_tcp_tls)
+    else
+        self.settings_tcp_tls = self.tls:GetCheck() == true
+        self.settings_transport = "wss"
+    end
+    self:RefreshNetworkSettings()
+end
+
+function pf_irc_chat_tab:ToggleSettingsIpMode()
+    self:ReleaseInlineInput()
+    self:HideProfileList()
+    self.settings_use_ipv6 = not self.settings_use_ipv6
+    self:RefreshNetworkSettings()
+end
+
+function pf_irc_chat_tab:ShowDisplaySettingsTab()
+    self:ShowSettingsPage("display")
+end
+
+function pf_irc_chat_tab:SaveDisplaySettings()
+    local values = {}
+    for _, key in ipairs(pf_irc_chat_display.fields) do
+        values[key] = self.display_checks[key]:GetCheck() == true
+    end
+    local ok, error_code = pf_irc_chat_config.save_display_settings(values)
+    if ok then
+        self.settings_result:SetText(translated("pf_irc_display_saved"))
+        self.translation_view_dirty = true
+    else
+        self.settings_result:SetText(translated("pf_irc_save_failed") .. ": " .. error_text(error_code, ""))
+    end
+end
+
+function pf_irc_chat_tab:ShowBlacklistSettingsTab()
+    self:ShowSettingsPage("blacklist")
+end
+
+function pf_irc_chat_tab:RefreshBlacklist()
+    local entries = pf_irc_chat_config.list_muted()
+    self.blacklist_list:RemoveAll()
+    local width = self.blacklist_list:GetWidth()
+    for _, entry in ipairs(entries) do
+        local nick = entry.nick ~= "" and entry.nick or translated_utf8("pf_irc_blacklist_unknown")
+        local item = pf_irc_profile_item(nick, width, 29)
+        item.identity = entry.identity
+        self.blacklist_list:AddExistingItem(item)
+    end
+    self.blacklist_count:SetText(string.format(translated("pf_irc_blacklist_count"), #entries))
+    self.blacklist_empty:Show(#entries == 0)
+    self:SelectBlacklistEntry()
+end
+
+function pf_irc_chat_tab:SelectBlacklistEntry()
+    local item = self.blacklist_list:GetSelectedItem()
+    self.blacklist_restore:Enable(item ~= nil and item.identity ~= nil)
+end
+
+function pf_irc_chat_tab:UnblockBlacklistEntry()
+    local item = self.blacklist_list:GetSelectedItem()
+    if not item or not item.identity then return end
+    local nick = item.profile_name
+    local ok, error_code = pf_irc_chat.unmute(item.identity)
+    if not ok then
+        self.settings_result:SetText(translated("pf_irc_save_failed") .. ": " .. error_text(error_code, ""))
+        return
+    end
+    self:RefreshBlacklist()
+    self.settings_result:SetText(pf_irc_text_codec.to_ui_literal(
+        string.format(translated_utf8("pf_irc_blacklist_restored"), nick)))
+end
+
 function pf_irc_chat_tab:ShowSettingsPage(page)
     if self.settings_tab == "channels" and page ~= "channels" then
         self:CommitSettingsChannel()
@@ -2348,7 +2546,8 @@ function pf_irc_chat_tab:ShowSettingsPage(page)
         self.profile_list_toggle, self.profile_delete, labels.address_label, self.address,
         self.address_hitbox, labels.port_label, self.port, self.port_hitbox, labels.tls_label,
         self.tls, labels.encoding_label, self.encoding, self.encoding_hitbox, labels.nick_label,
-        self.nick, self.nick_hitbox, labels.note
+        self.nick, self.nick_hitbox, labels.note, labels.transport_label, self.transport_button,
+        self.ip_mode_button
     }
     local channels = {
         self.channel_panel, labels.channels_caption, self.settings_channel_list,
@@ -2369,9 +2568,18 @@ function pf_irc_chat_tab:ShowSettingsPage(page)
     self:SetSettingsWindows(channels, page == "channels")
     self:SetSettingsWindows(notifications, page == "notifications")
     self:SetSettingsWindows({ self.translation_panel }, page == "translation")
-    self:SetSettingsWindows({ self.settings_reset }, page ~= "translation")
+    self:SetSettingsWindows({ self.display_panel }, page == "display")
+    self:SetSettingsWindows({ self.blacklist_panel }, page == "blacklist")
+    self:SetSettingsWindows({ self.settings_reset },
+        page == "connection" or page == "channels" or page == "notifications")
+    self:SetSettingsWindows({ self.settings_save }, page ~= "blacklist")
+    local tab = self["settings_tab_" .. page]
+    local position = tab:GetWndPos()
+    self.active_settings_marker:SetWndPos(vector2():set(position.x + 6, position.y + tab:GetHeight() - 3))
+    self:RefreshNetworkSettings()
     if page == "translation" and not self.translation_draft then self:FillTranslationSettings() end
     if page == "channels" then self:RefreshSensitiveSettings() end
+    if page == "blacklist" then self:RefreshBlacklist() end
     self:RefreshSettingsDeletionState()
 end
 
@@ -2470,7 +2678,11 @@ function pf_irc_chat_tab:FillProfile(profile_name, profile)
     self.input_fields:set_text("settings_profile", profile_name or "")
     self.input_fields:set_text("settings_address", tostring(profile.address or ""))
     self.input_fields:set_text("settings_port", tostring(profile.port or ""))
-    self.tls:SetCheck(profile.tls == true)
+    self.settings_tcp_tls = profile.tls == true
+    self.settings_transport = profile.transport or "tcp"
+    self.input_fields:set_text("settings_websocket_path", tostring(profile.websocket_path or "/"))
+    self.tls:SetCheck(self.settings_tcp_tls)
+    self:RefreshNetworkSettings()
     self.input_fields:set_text("settings_encoding", tostring(profile.encoding or "utf-8"))
     self.input_fields:set_text("settings_nick", tostring(profile.nick or ""))
     self.settings_loaded_profile_name = tostring(profile_name or ""):lower()
@@ -2527,6 +2739,9 @@ function pf_irc_chat_tab:ShowSettings()
     local profile, profile_name = pf_irc_chat.get_active_profile()
     self:FillProfile(profile_name, profile)
     self:FillNotificationSettings()
+    self.settings_use_ipv6 = pf_irc_chat_config.get_use_ipv6()
+    local display = pf_irc_chat_config.get_display_settings()
+    for _, key in ipairs(pf_irc_chat_display.fields) do self.display_checks[key]:SetCheck(display[key]) end
     self.translation_draft = nil
     self:ShowSettingsPage("connection")
     local state = pf_irc_chat.get_state()
@@ -2575,12 +2790,15 @@ function pf_irc_chat_tab:ReadProfileForm()
         port = tonumber(self.input_fields:get_text("settings_port")), tls = self.tls:GetCheck() == true,
         encoding = self.input_fields:get_text("settings_encoding"),
         nick = self.input_fields:get_text("settings_nick"),
+        transport = self.settings_transport,
+        websocket_path = self.input_fields:get_text("settings_websocket_path"),
         history_namespace = namespace
     }
 end
 
 function pf_irc_chat_tab:ReadNotificationForm()
     return {
+        use_ipv6 = self.settings_use_ipv6 == true,
         notify_public_messages = self.public_notify:GetCheck() == true,
         sound_public_messages = self.public_sound:GetCheck() == true,
         notify_private_messages = self.private_notify:GetCheck() == true,
@@ -2590,6 +2808,8 @@ end
 
 function pf_irc_chat_tab:SaveSettings()
     if self.settings_tab == "translation" then return self:SaveTranslationSettings() end
+    if self.settings_tab == "display" then return self:SaveDisplaySettings() end
+    if self.settings_tab == "blacklist" then return end
     local profile_name, profile = self:ReadProfileForm()
     local notifications = self:ReadNotificationForm()
     local state = pf_irc_chat.get_state()

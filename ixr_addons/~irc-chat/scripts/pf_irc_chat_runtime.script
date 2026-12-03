@@ -310,7 +310,7 @@ local function notify_chat_message(source, nick, text, private_priority, convers
     end
 end
 
-local function add_message(kind, nick, identity, text, own, channel_name)
+local function add_message(kind, nick, identity, text, own, channel_name, display_event)
     text = trim(text)
     if text == "" then return end
     identity = trim(identity):lower()
@@ -335,8 +335,11 @@ local function add_message(kind, nick, identity, text, own, channel_name)
         -- Extend the short quiet period while that burst is still arriving.
         channel.replay_silent_until_ms = now + REPLAY_BURST_SILENCE_MS
     end
+    local sender = channel.users and channel.users[irc_casefold(nick)]
     local message = {
         kind = kind,
+        display_event = display_event,
+        operator = kind == "chat" and sender ~= nil and tostring(sender.prefix):find("[@&~]") ~= nil,
         nick = nick,
         identity = identity,
         text = text,
@@ -923,7 +926,7 @@ local function clear_session_state()
 end
 
 local function stop_transport(send_quit)
-    if pf_irc_chat_transport.is_started() then pf_irc_chat_transport.stop(send_quit ~= false) end
+    pf_irc_chat_transport.stop(send_quit ~= false)
     clear_session_state()
 end
 
@@ -979,7 +982,7 @@ local function handle_event(fields)
         command == "CHANNEL_ERROR" then runtime.stats_users_dirty = true end
     if command == "STATE" then
         local state = trim(fields[2])
-        if state == "disconnected" or state == "reconnecting" or state == "stopped" or state == "error" then
+        if state == "disconnected" or state == "reconnecting" or state == "stopped" or state == "error" or state == "blocked" then
             runtime.ready = false
             for _, channel in pairs(runtime.channels) do channel.ready = false end
         end
@@ -1130,9 +1133,10 @@ local function handle_event(fields)
         local action, nick, identity = fields[2 + offset], trim(fields[3 + offset]),
             trim(fields[4 + offset])
         if not pf_irc_chat_config.is_muted(identity) then
-            local format_id = action == "join" and "pf_irc_user_joined" or "pf_irc_user_left"
+            local event = action == "join" and "join" or "leave"
+            local format_id = event == "join" and "pf_irc_user_joined" or "pf_irc_user_left"
             add_message("system", "", "", string.format(game.translate_string(format_id), nick),
-                false, channel_name)
+                false, channel_name, event)
         end
     elseif command == "NICK" then
         local old_nick, new_nick, identity = trim(fields[2]), trim(fields[3]), trim(fields[4])
@@ -1157,7 +1161,7 @@ local function handle_event(fields)
             local channel = runtime.channels[key]
             if channel then add_message("system", "", "", string.format(
                 game.translate_string("pf_irc_user_renamed"), old_nick, new_nick), false,
-                channel.name) end
+                channel.name, "nick") end
         end
     elseif command == "TOPIC" then
         local channel = ensure_channel(fields[3] ~= nil and fields[2] or
@@ -1194,6 +1198,13 @@ local function profile_validation(profile, require_nick)
     local nick = trim(profile.nick)
     local port = tonumber(profile.port)
     local encoding = trim(profile.encoding):lower()
+    local transport = trim(profile.transport):lower()
+    if transport ~= "" and transport ~= "tcp" and transport ~= "wss" then return false, "transport_invalid" end
+    local path = trim(profile.websocket_path)
+    if transport == "wss" and path ~= "" and
+        (#path > 1024 or path:sub(1, 1) ~= "/" or path:find("[%s%c?#\\;=]")) then
+        return false, "websocket_path_invalid"
+    end
     if address == "" or #address > 253 or address:find("%s") or address:find("[;=\r\n]") then
         return false, "address_invalid"
     end
@@ -1232,6 +1243,8 @@ local function same_server_profile(left, right)
     if type(left) ~= "table" or type(right) ~= "table" then return false end
     return trim(left.address):lower() == trim(right.address):lower() and
         tonumber(left.port) == tonumber(right.port) and
+        (left.transport == "wss") == (right.transport == "wss") and
+        (left.transport ~= "wss" or left.websocket_path == right.websocket_path) and
         (left.tls == true) == (right.tls == true) and
         trim(left.encoding):lower() == trim(right.encoding):lower() and
         trim(left.nick) == trim(right.nick)
@@ -1260,10 +1273,16 @@ local function connect_current_profile()
     profile.nick = runtime.requested_nick
     local valid, validation_error = profile_validation(profile, true)
     if not valid then connection_failed(validation_error, validation_error) return false end
-    sync_channels_from_profile(profile)
-    initialize_history(true)
     local started, start_error = pf_irc_chat_transport.start()
-    if not started then connection_failed(start_error, start_error) return false end
+    if not started then
+        if runtime.chat_open and (start_error == "helper_pending" or start_error == "helper_not_running_121" or
+            start_error == "helper_not_running_231" or start_error == "helper_attach_failed_231") then
+            runtime.next_start_attempt_ms = (time_global and time_global() or 0) + 250
+            return true
+        end
+        connection_failed(start_error, start_error)
+        return false
+    end
 
     -- The helper owns the stable device identity. It synchronizes identity.ltx
     -- before exposing the pipe, so always discard a value cached before start.
@@ -1276,10 +1295,12 @@ local function connect_current_profile()
         runtime.restoring_session = true
         runtime.resume_probe_until_ms = 0
         set_status("reconnecting", "restoring_session")
-        pf_irc_chat_transport.send({ "RESUME" })
+        -- The bridge sends the snapshot on attach before its retained messages.
         return true
     end
 
+    sync_channels_from_profile(profile)
+    initialize_history(true)
     clear_session_state()
     runtime.effective_nick = runtime.requested_nick
     set_status("starting", profile_name)
@@ -1293,6 +1314,9 @@ local function connect_current_profile()
         connect_fields[#connect_fields + 1] = tostring(channel.require_registered_channel == true)
         connect_fields[#connect_fields + 1] = channel.required_modes
     end
+    connect_fields[#connect_fields + 1] = profile.transport == "wss" and "wss" or "tcp"
+    connect_fields[#connect_fields + 1] = profile.transport == "wss" and (profile.websocket_path or "/") or "/"
+    connect_fields[#connect_fields + 1] = tostring(pf_irc_chat_config.get_use_ipv6())
     local sent, send_error = pf_irc_chat_transport.send(connect_fields)
     if not sent then
         connection_failed(send_error, send_error)
@@ -1529,7 +1553,10 @@ end
 
 function reconnect()
     if not runtime.authorized then return true end
-    stop_transport(true)
+    -- Keep the local helper across an intentional profile or address-family change.
+    -- DISCONNECT and CONNECT are processed in order by the same pipe.
+    local sent = pf_irc_chat_transport.is_started() and pf_irc_chat_transport.send({ "DISCONNECT" })
+    if not sent then stop_transport(true) end
     runtime.next_start_attempt_ms = 0
     set_status(runtime.chat_open and "reconnecting" or "authorizing", "")
     return connect_current_profile()
@@ -1943,7 +1970,9 @@ function save_profile(name, profile, notification_settings)
         if not valid_nick then return false, nick_error end
     end
     local previous_profile, previous_name = pf_irc_chat_config.get_active_profile()
-    local connection_changed = trim(name):lower() ~= trim(previous_name):lower() or
+    local changed_ip = notification_settings and type(notification_settings.use_ipv6) == "boolean" and
+        notification_settings.use_ipv6 ~= pf_irc_chat_config.get_use_ipv6()
+    local connection_changed = changed_ip or trim(name):lower() ~= trim(previous_name):lower() or
         not same_server_profile(previous_profile, profile)
     local ok, save_error = pf_irc_chat_config.save_profile(
         name, profile, true, notification_settings)

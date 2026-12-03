@@ -1,0 +1,63 @@
+fields = {
+    "show_join_messages", "show_leave_messages", "show_nick_changes",
+    "compact_messages", "highlight_administrators"
+}
+
+defaults = {
+    show_join_messages = true,
+    show_leave_messages = true,
+    show_nick_changes = true,
+    compact_messages = false,
+    highlight_administrators = true
+}
+
+local event_ids = {
+    join = "pf_irc_user_joined",
+    leave = "pf_irc_user_left",
+    nick = "pf_irc_user_renamed"
+}
+local option_by_event = {
+    join = "show_join_messages",
+    leave = "show_leave_messages",
+    nick = "show_nick_changes"
+}
+local legacy_patterns
+
+local function load_legacy_patterns()
+    local patterns = {}
+    for kind, id in pairs(event_ids) do
+        -- Match a whole, senderless system row written by pre-upgrade builds.
+        -- Only the %s placeholders can match a nickname.
+        local template = game.translate_string(id)
+        if template and template:find("%s", 1, true) then
+            local pattern = template:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
+                :gsub("%%%%s", function() return "%S+" end)
+            patterns[kind] = "^" .. pattern .. "$"
+        end
+    end
+    return patterns
+end
+
+function visible(message, settings)
+    if message.kind ~= "system" or tostring(message.nick or "") ~= "" then return true end
+    local kind = message.display_event
+    if not kind then
+        legacy_patterns = legacy_patterns or load_legacy_patterns()
+        for event, pattern in pairs(legacy_patterns) do
+            if tostring(message.text or ""):match(pattern) then kind = event break end
+        end
+    end
+    local option = option_by_event[kind]
+    return not option or settings[option] ~= false
+end
+
+function apply(messages, settings)
+    if settings.show_join_messages and settings.show_leave_messages and settings.show_nick_changes then
+        return messages
+    end
+    local result = {}
+    for _, message in ipairs(messages) do
+        if visible(message, settings) then result[#result + 1] = message end
+    end
+    return result
+end
