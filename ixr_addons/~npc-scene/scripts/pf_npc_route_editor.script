@@ -249,23 +249,29 @@ function impl.push_history(record)
 	if #list > 30 then table.remove(list, 1) end
 end
 
+function impl.stop_walking(object)
+	object:set_movement_type(move.stand)
+	object:set_path_type(game_object.no_path)
+	object:set_desired_position()
+	object:set_desired_direction()
+end
+
 function impl.pause_runtime(record, quiet)
 	local route = impl.route(record, false)
 	if not route then return false end
 	if C.ACTIVE[route.status] then
 		local object = level.object_by_id(record.id)
 		if object then
-			pcall(function() object:set_desired_position() end)
-			pcall(function() object:set_desired_direction() end)
 			local ready, storage = state.adapter.ready_owned(object)
 			if ready then
+				pcall(impl.stop_walking, object)
 				local position = object:position()
 				local direction = object:direction()
 				local yaw = impl.yaw(direction)
 				local fallback = impl.default_state(object, C.FALLBACK_STATE)
 				if fallback then
 					state.adapter.apply_state(
-						object, storage, fallback, position, yaw, false)
+						object, storage, fallback, position, yaw, true)
 				end
 			end
 		end
@@ -360,6 +366,8 @@ function impl.advance(record, route)
 end
 
 function impl.fail(record, route, reason)
+	local object = level.object_by_id(record.id)
+	if object then pcall(impl.stop_walking, object) end
 	route.status = "error"
 	route.error = tostring(reason or "unknown")
 	state.runtime[impl.runtime_key(record)] = nil
@@ -402,20 +410,25 @@ function impl.command_walk(record, route, runtime, object, storage, point, now)
 	else
 		walk_state = "walk_noweap"
 	end
-	if not state.adapter.get_state(walk_state) then
+	local walk = state.adapter.get_state(walk_state)
+	if not walk then
 		impl.fail(record, route, impl.tr("pf_ne_route_error_walk_state"))
 		return false
 	end
 	local position = vector():set(point.x, point.y, point.z)
 	local success, failure = pcall(function()
+		local manager = storage.state_mgr
+		-- Script animations can keep playing while the native path moves the NPC.
+		state.adapter.reset_pose_executors(manager, walk.definition)
+		manager:set_state(walk_state)
+		object:set_desired_direction()
 		object:set_desired_position(position)
 		object:set_dest_level_vertex_id(point.level_vertex_id)
 		object:set_path_type(game_object.level_path)
-		object:set_movement_type(move.walk)
 		object:set_body_state(move.standing)
 		object:set_mental_state(anim.free)
 		object:set_sight(look.path_dir, nil, 0)
-		storage.state_mgr:set_state(walk_state)
+		object:set_movement_type(move.walk)
 	end)
 	if not success then
 		impl.fail(record, route, tostring(failure))
@@ -444,7 +457,7 @@ function impl.apply_point_state(record, route, runtime, object, storage, point, 
 	end
 	if not state.adapter.apply_state(
 		object, storage, point.state,
-		vector():set(point.x, point.y, point.z), point.yaw, false) then
+		vector():set(point.x, point.y, point.z), point.yaw, true) then
 		impl.fail(record, route, impl.trf(
 			"pf_ne_route_error_state", tostring(point.state)))
 		return false
@@ -467,7 +480,7 @@ function impl.prepare_one_shot(record, route, runtime, object, storage, point, n
 	end
 	local fallback = impl.default_state(object, C.FALLBACK_STATE)
 	if not fallback or not state.adapter.apply_state(
-		object, storage, fallback, object:position(), point.yaw, false) then
+		object, storage, fallback, object:position(), point.yaw, true) then
 		impl.fail(record, route, impl.tr("pf_ne_route_error_prepare_animation"))
 		return false
 	end
@@ -478,8 +491,11 @@ function impl.prepare_one_shot(record, route, runtime, object, storage, point, n
 end
 
 function impl.arrive(record, route, runtime, object, storage, point, now)
-	pcall(function() object:set_desired_position() end)
-	pcall(function() object:set_desired_direction() end)
+	local stopped, reason = pcall(impl.stop_walking, object)
+	if not stopped then
+		impl.fail(record, route, reason)
+		return
+	end
 	route.status = "waiting"
 	impl.save(record)
 	local item = state.adapter.get_state(point.state)
@@ -533,13 +549,14 @@ function impl.fallback_ready(storage, fallback)
 	if not definition then return false end
 	if type(definition.animation) == "string" then
 		local values = manager.animation and manager.animation.states
+		-- An idle clip can stay queued while the previous pose is already gone.
 		return values and values.current_state == definition.animation and
-			values.anim_marker == nil
+			values.target_state == definition.animation
 	end
 	if type(definition.animstate) == "string" then
 		local values = manager.animstate and manager.animstate.states
 		return values and values.current_state == definition.animstate and
-			values.anim_marker == nil
+			values.target_state == definition.animstate
 	end
 	return true
 end

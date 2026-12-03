@@ -676,6 +676,24 @@ function impl.disable_editor_perception(object)
 	if enemy then pcall(function() object:enable_memory_object(enemy, false) end) end
 end
 
+function impl.reset_pose_executors(manager, definition)
+	local function reset_mismatched_executor(executor, desired_state)
+		local values = executor and executor.states
+		if not values or not executor.set_state then return end
+		local busy = values.current_state ~= nil or
+			values.target_state ~= nil or values.anim_marker ~= nil
+		local matches = desired_state ~= nil and
+			values.current_state == desired_state and values.target_state == desired_state
+		if busy and not matches then
+			-- The planner's stop action can be blocked by the old animation.
+			executor:set_state(nil, true)
+		end
+	end
+	-- Ordinary poses and animpoints have separate controllers.
+	reset_mismatched_executor(manager.animation, definition.animation)
+	reset_mismatched_executor(manager.animstate, definition.animstate)
+end
+
 function impl.apply_state_target(object, storage, state_name, position, yaw, fast_transition)
 	local requested = states_by_name and states_by_name[state_name] or nil
 	if not requested or not requested.compatible then
@@ -691,27 +709,7 @@ function impl.apply_state_target(object, storage, state_name, position, yaw, fas
 	local direction, look = impl.state_look(position, yaw)
 	object:set_desired_direction(direction)
 	if fast_transition then
-		local manager = storage.state_mgr
-		local definition = requested.definition or {}
-		local function reset_mismatched_executor(executor, desired_state)
-			local executor_states = executor and executor.states or nil
-			if not executor_states or not executor.set_state then return false end
-			local busy = executor_states.current_state ~= nil or
-				executor_states.target_state ~= nil or executor_states.anim_marker ~= nil
-			local matches = executor_states.current_state == desired_state and
-				executor_states.target_state == desired_state
-			if not busy or matches then return false end
-			-- Stock fast_set is consumed by the stop action, but a scenario or
-			-- animpoint can still be locked before that action becomes selectable.
-			-- Clear only the mismatched executor once for an explicit user change.
-			executor:set_state(nil, true)
-			return true
-		end
-		-- state_mgr owns two independent executors. Ordinary poses use animation;
-		-- blue animpoint poses use animstate. Resetting only the former left the
-		-- latter visually stuck while get_state() already returned the new name.
-		reset_mismatched_executor(manager.animation, definition.animation)
-		reset_mismatched_executor(manager.animstate, definition.animstate)
+		impl.reset_pose_executors(storage.state_mgr, requested.definition or {})
 	end
 	storage.state_mgr:set_state(
 		state_name, nil, nil, { look_position = look },
@@ -2340,6 +2338,7 @@ function impl.get_route_adapter()
 		weapon_transition_stable = impl.weapon_transition_stable,
 		ready_owned = function(object) return impl.ready_remark_object(object, true) end,
 		apply_state = impl.apply_state_target,
+		reset_pose_executors = impl.reset_pose_executors,
 		capture_transform = impl.capture_owned_transform,
 		apply_base_point = impl.apply_route_base_point,
 		validate_point = impl.validate_route_point,
