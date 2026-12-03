@@ -586,7 +586,7 @@ function pf_irc_chat_tab:__init() super()
     -- border geometry instead of stretching one add-on-owned bitmap.
     xml:InitFrame("frame1", self)
     xml:InitFrame("frame2", self)
-    xml:InitFrame("border", self)
+    self.chat_border = xml:InitFrame("border", self)
 
     self.login = xml:InitStatic("login", self)
     label("login:hint", self.login)
@@ -666,17 +666,26 @@ function pf_irc_chat_tab:__init() super()
     self:AddCallback("chat_commands", ui_events.BUTTON_CLICKED, self.ShowCommandsFromButton, self)
 
     self.emoji_toggle = xml:Init3tButton("chat:emoji_toggle", self.chat)
-    local screen = device and device()
-    if not pf_pda3d_layout.is_device() and screen and screen.width > 0 and screen.height > 0 then
+    if not pf_pda3d_layout.is_device() then
+        -- Use the full button surface and correct only the glyph for the screen aspect ratio.
+        self.emoji_toggle:InitTexture("ui_pf_irc_composer_layout")
         local width, height = self.emoji_toggle:GetWidth(), self.emoji_toggle:GetHeight()
-        local texture_width = height * (40 / 32) * (1024 / 768) * screen.height / screen.width
-        local scale = math.min(1, width / texture_width)
-        local visual_width, visual_height = texture_width * scale, height * scale
-        self.emoji_toggle:SetWidth(visual_width)
-        self.emoji_toggle:SetHeight(visual_height)
-        self.emoji_toggle:SetTextureOffset((width - visual_width) / 2, (height - visual_height) / 2)
-        -- SetWndSize restores the full click target without resizing the state textures.
-        self.emoji_toggle:SetWndSize(vector2():set(width, height))
+        local screen = device and device()
+        local aspect = 1
+        if screen and screen.width > 0 and screen.height > 0 then
+            aspect = (1024 / 768) * screen.height / screen.width
+        end
+        local scale = math.min(1, width / (height * aspect))
+        local glyph_width, glyph_height = height * aspect * scale, height * scale
+        local glyph = CUIStatic()
+        glyph:SetAutoDelete(true)
+        self.emoji_toggle:AttachChild(glyph)
+        glyph:SetWndPos(vector2():set(math.max(0, (width - glyph_width) / 2 - 2), (height - glyph_height) / 2))
+        glyph:SetWndSize(vector2():set(glyph_width, glyph_height))
+        glyph:SetStretchTexture(true)
+        glyph:Enable(false)
+        glyph:InitTexture("ui_pf_irc_emoji_toggle_e")
+        self.emoji_glyph, self.emoji_glyph_state = glyph, "e"
     end
     self.emoji_panel = xml:InitStatic("chat:emoji_panel", self.chat)
     self.emoji_metrics = xml:InitStatic("emoji_inline", self.chat)
@@ -792,10 +801,20 @@ function pf_irc_chat_tab:__init() super()
     self.encoding_hitbox = xml:Init3tButton("settings:encoding_hitbox", self.settings)
     self.nick_hitbox = xml:Init3tButton("settings:nick_hitbox", self.settings)
     self.modes_hitbox = xml:Init3tButton("settings:modes_hitbox", self.settings)
+    local labels = self.settings_labels
+    self.profile_rows_after_protocol = {}
+    for _, window in ipairs({
+        labels.port_label, self.port, self.port_hitbox, labels.tls_label, self.tls,
+        labels.encoding_label, self.encoding, self.encoding_hitbox,
+        labels.nick_label, self.nick, self.nick_hitbox, labels.note
+    }) do
+        self.profile_rows_after_protocol[window] = window:GetWndPos().y
+    end
     self.settings_result = xml:InitTextWnd("settings:result", self.settings)
     self.settings_save = text_button("settings:save", self.settings, "pf_irc_save_compact")
     self.settings_reset = text_button("settings:reset", self.settings, "pf_irc_reset_settings_compact")
     self.settings_close = text_button("settings:close", self.settings)
+    self.settings:SetHeight(self.settings_close:GetWndPos().y + self.settings_close:GetHeight() + 10)
     local setting_fields = {
         { "settings_profile", self.profile, self.profile_hitbox, 32, 46, self.FocusSettingsProfile },
         { "settings_address", self.address, self.address_hitbox, 253, 46, self.FocusSettingsAddress },
@@ -1187,6 +1206,18 @@ function pf_irc_chat_tab:Update()
     end
     if self.chat:IsShown() then self:UpdateMessageViewport() end
     CUIScriptWnd.Update(self)
+    if self.emoji_glyph and self.chat:IsShown() then
+        local state = "e"
+        if not self.emoji_toggle:IsEnabled() then
+            state = "d"
+        elseif self.emoji_toggle:IsCursorOverWindow() then
+            state = "h"
+        end
+        if state ~= self.emoji_glyph_state then
+            self.emoji_glyph:InitTexture("ui_pf_irc_emoji_toggle_" .. state)
+            self.emoji_glyph_state = state
+        end
+    end
     self:Pulse()
     self:UpdateRightButtonHint()
 end
@@ -1685,6 +1716,7 @@ function pf_irc_chat_tab:Refresh(force)
     local page = state.chat_open and "chat" or "login"
     -- The stock frame behind the main page also provides the settings background.
     local main_page_visible = not self.settings:IsShown()
+    self.chat_border:Show(main_page_visible)
     self.chat:Show(main_page_visible and page == "chat")
     self.login:Show(main_page_visible and page == "login")
     self.settings_button:Show(main_page_visible)
@@ -2437,8 +2469,11 @@ function pf_irc_chat_tab:InitExtraSettings(xml)
     self.active_settings_marker:Enable(false)
 
     self.display_panel = xml:InitStatic("settings:display", settings)
+    local display_caption = "settings:display:caption"
+    self:BindLocalizedText(display_caption, xml:InitTextWnd(display_caption, self.display_panel))
     self.display_checks = {}
-    for _, key in ipairs(pf_irc_chat_display.fields) do
+    local display_options = { "show_join_messages", "show_leave_messages", "show_nick_changes", "compact_messages" }
+    for _, key in ipairs(display_options) do
         local path = "settings:display:" .. key
         local check = xml:InitCheck(path, self.display_panel)
         self.display_checks[key] = check
@@ -2450,6 +2485,10 @@ function pf_irc_chat_tab:InitExtraSettings(xml)
     end
 
     self.blacklist_panel = xml:InitStatic("settings:blacklist", settings)
+    for _, name in ipairs({ "caption", "help" }) do
+        local path = "settings:blacklist:" .. name
+        self:BindLocalizedText(path, xml:InitTextWnd(path, self.blacklist_panel))
+    end
     self.blacklist_count = xml:InitTextWnd("settings:blacklist:count", self.blacklist_panel)
     self.blacklist_empty = xml:InitTextWnd("settings:blacklist:empty", self.blacklist_panel)
     self:BindLocalizedText("settings:blacklist:empty", self.blacklist_empty)
@@ -2468,6 +2507,10 @@ function pf_irc_chat_tab:RefreshNetworkSettings()
     self.transport_button:TextControl():SetText(wss and "WSS" or "TCP")
     self.ip_mode_button:TextControl():SetText(self.settings_use_ipv6 and "IPv4+IPv6" or "IPv4")
     local on_profile = self.settings_tab == "connection"
+    local offset = wss and self.websocket_path:GetWndPos().y - self.transport_button:GetWndPos().y or 0
+    for window, y in pairs(self.profile_rows_after_protocol) do
+        window:SetWndPos(vector2():set(window:GetWndPos().x, y + offset))
+    end
     self:SetSettingsWindows({ self.websocket_path, self.websocket_path_hitbox,
         self.settings_labels.websocket_path_label }, on_profile and wss)
     if wss then self.tls:SetCheck(true) end
@@ -2500,8 +2543,8 @@ end
 
 function pf_irc_chat_tab:SaveDisplaySettings()
     local values = {}
-    for _, key in ipairs(pf_irc_chat_display.fields) do
-        values[key] = self.display_checks[key]:GetCheck() == true
+    for key, check in pairs(self.display_checks) do
+        values[key] = check:GetCheck() == true
     end
     local ok, error_code = pf_irc_chat_config.save_display_settings(values)
     if ok then
@@ -2528,6 +2571,8 @@ function pf_irc_chat_tab:RefreshBlacklist()
     end
     self.blacklist_count:SetText(string.format(translated("pf_irc_blacklist_count"), #entries))
     self.blacklist_empty:Show(#entries == 0)
+    self.blacklist_list:Show(#entries > 0)
+    self.blacklist_restore:Show(#entries > 0)
     self:SelectBlacklistEntry()
 end
 
@@ -2588,8 +2633,7 @@ function pf_irc_chat_tab:ShowSettingsPage(page)
     self:SetSettingsWindows({ self.translation_panel }, page == "translation")
     self:SetSettingsWindows({ self.display_panel }, page == "display")
     self:SetSettingsWindows({ self.blacklist_panel }, page == "blacklist")
-    self:SetSettingsWindows({ self.settings_reset },
-        page == "connection" or page == "channels" or page == "notifications")
+    self:SetSettingsWindows({ self.settings_reset }, page ~= "translation")
     self:SetSettingsWindows({ self.settings_save }, page ~= "blacklist")
     local tab = self["settings_tab_" .. page]
     local position = tab:GetWndPos()
@@ -2759,7 +2803,7 @@ function pf_irc_chat_tab:ShowSettings()
     self:FillNotificationSettings()
     self.settings_use_ipv6 = pf_irc_chat_config.get_use_ipv6()
     local display = pf_irc_chat_config.get_display_settings()
-    for _, key in ipairs(pf_irc_chat_display.fields) do self.display_checks[key]:SetCheck(display[key]) end
+    for key, check in pairs(self.display_checks) do check:SetCheck(display[key]) end
     self.translation_draft = nil
     self:ShowSettingsPage("connection")
     local state = pf_irc_chat.get_state()
