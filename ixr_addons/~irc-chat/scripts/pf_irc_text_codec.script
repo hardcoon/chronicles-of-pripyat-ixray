@@ -24,11 +24,6 @@ for byte = 0xC0, 0xFF do
     cp1251_to_unicode[byte] = 0x0410 + byte - 0xC0
 end
 
-local unicode_to_cp1251 = {}
-for byte, codepoint in pairs(cp1251_to_unicode) do
-    unicode_to_cp1251[codepoint] = byte
-end
-
 local function decode_utf8(text, index)
     local first = text:byte(index)
     if not first then return nil, index + 1 end
@@ -83,11 +78,6 @@ function ui_language()
     return console and console.get_token and console:get_token("language") or nil
 end
 
-local function ui_uses_utf8()
-    local language = ui_language()
-    return language == "fra" or language == "chs"
-end
-
 local function is_utf8(text)
     local index = 1
     while index <= #text do
@@ -98,21 +88,23 @@ local function is_utf8(text)
     return true
 end
 
-function to_ui(value)
+-- IX-Ray widgets use UTF-8. Decode older CP1251 strings at the same boundary.
+local function normalize_ui_text(value)
     local text = tostring(value or "")
-    if ui_uses_utf8() then return text end
+    if is_utf8(text) then return text end
 
     local result = {}
-    local index = 1
-    while index <= #text do
-        local codepoint, next_index = decode_utf8(text, index)
-        result[#result + 1] = not codepoint and text:sub(index,index) or
-            (codepoint < 0x80 and string.char(codepoint) or
-                (unicode_to_cp1251[codepoint] and string.char(unicode_to_cp1251[codepoint]) or "?"))
-        index = next_index
+    for index = 1, #text do
+        local byte = text:byte(index)
+        result[#result + 1] = byte < 0x80 and string.char(byte) or
+            encode_utf8(cp1251_to_unicode[byte] or 0xFFFD)
     end
     return table.concat(result)
 end
+
+to_ui = normalize_ui_text
+from_ui = normalize_ui_text
+
 -- CUITextWnd/CUIStatic force ParseText(true) on resize, even in simple mode.
 -- Native coloring cannot be disabled through the installed Lua API. Keep the
 -- wire/history/CoPID name intact and escape only text entering native widgets.
@@ -159,16 +151,4 @@ function color_runs(value, base_color)
         color, cursor = parse_color(tag, base_color), last + 1
     end
     return runs
-end
-function from_ui(value)
-    local text = tostring(value or "")
-    if ui_uses_utf8() and is_utf8(text) then return text end
-
-    local result = {}
-    for index = 1, #text do
-        local byte = text:byte(index)
-        result[#result + 1] = byte < 0x80 and string.char(byte) or
-            encode_utf8(cp1251_to_unicode[byte] or 0xFFFD)
-    end
-    return table.concat(result)
 end
