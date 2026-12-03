@@ -1,7 +1,7 @@
 -- Local, bounded AI-node inspection. Never enumerate the level graph.
 local S={enabled=true,snap=false,offmesh=false,id=nil,pool={},nodes={},seen={},cursor=1,offsets={},route_pool={}}
 local I={}
-local C={cell=.7,half=.31,radius=3,per_frame=3,max_nodes=49,max_route=64,prefix="pf_ns_nav_"}
+local C={cell=.7,half=.31,snap_margin=.08,radius=3,per_frame=3,max_nodes=49,max_route=64,prefix="pf_ns_nav_"}
 
 function I.copy(p) return vector():set(p.x,p.y,p.z) end
 function I.can_draw()
@@ -29,38 +29,65 @@ function I.line(pool,index,a,b,tint)
     h.point_a=a;h.point_b=b;h.color=tint;h.visible=true
 end
 function I.hide(pool) for _,h in ipairs(pool) do h.visible=false end end
+function set_target(id)
+    if S.id==id then return end
+    S.id=id;S.center=nil;S.cached=nil;S.snapped=nil
+end
 function configure(id,snap,offmesh)
-    S.id=id;S.snap=snap==true;S.offmesh=offmesh==true;S.cached=nil
+    S.id=id;S.snap=snap==true;S.offmesh=offmesh==true
+    S.cached=nil;S.snapped=nil
 end
 function flags() return S.enabled,S.snap,S.offmesh end
 function toggle(which)
-    if which=="grid" then S.enabled=not S.enabled
-    elseif which=="snap" then S.snap=not S.snap
-    elseif which=="offmesh" then S.offmesh=not S.offmesh end
-    S.cached=nil;S.center=nil
-    if not S.enabled then I.hide(S.pool) end
+    if which=="grid" then
+        S.enabled=not S.enabled
+        if not S.enabled then I.hide(S.pool) end
+        S.center=nil
+    elseif which=="snap" then
+        S.snap=not S.snap;S.snapped=nil
+    elseif which=="offmesh" then
+        S.offmesh=not S.offmesh;S.snapped=nil
+    end
 end
-function resolve(position,rotation,confirming,anchor)
-    -- One native lookup for a changed candidate, zero for a stationary one.
-    -- Confirmation rechecks masks/access and never moves an unsnapped candidate.
+function resolve(position,anchor,fixed_vertex)
+    local game_vertex=anchor and anchor.game_vertex_id or db.actor:game_vertex_id()
+    if S.offmesh then
+        local id=anchor and anchor.level_vertex_id
+        if not I.valid(id) then return position,nil,nil,false,"pf_ns_no_ai" end
+        return position,id,game_vertex,true
+    end
+    if fixed_vertex then
+        if not I.valid(fixed_vertex) or not I.near(position,level.vertex_position(fixed_vertex),.78,.65) then
+            return position,fixed_vertex,game_vertex,false,"pf_ns_no_ai"
+        end
+        if not I.access(fixed_vertex) then return position,fixed_vertex,game_vertex,false,"pf_ns_blocked_ai" end
+        return position,fixed_vertex,game_vertex,true
+    end
+    -- Reuse the native lookup while the authoring target is stationary.
     local cached=S.cached
-    local unchanged=cached and I.near(position,cached.position,.00001,.00001)
-    if not unchanged then
+    if not cached or not I.near(position,cached.position,.00001,.00001) then
         local id=level.vertex_id(position)
         cached={position=I.copy(position),id=id,node=I.valid(id) and level.vertex_position(id) or nil}
         S.cached=cached
     end
     local id,node=cached.id,cached.node
     local close=node and I.near(position,node,.78,.65)
-    if S.offmesh then
-        id=anchor and anchor.level_vertex_id
-        if not I.valid(id) then return position,nil,nil,false,"pf_ns_no_ai" end
-        return position,id,anchor.game_vertex_id,true,nil
+    local previous=S.snapped
+    if S.snap and previous and previous.id~=id and I.near(position,previous.node,.78,.65) and I.access(previous.id) then
+        -- The new node must be meaningfully closer before crossing an edge.
+        -- Bounds and accessibility still apply to the previously chosen node.
+        local previous_distance=position:distance_to(previous.node)
+        if not close or not I.access(id) or position:distance_to(node)+C.snap_margin>=previous_distance then
+            return I.copy(previous.node),previous.id,game_vertex,true
+        end
     end
-    if not close then return position,nil,nil,false,"pf_ns_no_ai" end
-    if not I.access(id) then return position,id,nil,false,"pf_ns_blocked_ai" end
-    local result=S.snap and I.copy(node) or position
-    return result,id,anchor and anchor.game_vertex_id or db.actor:game_vertex_id(),true,nil
+    if not close then S.snapped=nil;return position,nil,nil,false,"pf_ns_no_ai" end
+    if not I.access(id) then S.snapped=nil;return position,id,nil,false,"pf_ns_blocked_ai" end
+    if S.snap then
+        S.snapped=cached
+        return I.copy(node),id,game_vertex,true
+    end
+    return position,id,game_vertex,true
 end
 function I.offsets()
     if #S.offsets>0 then return end
@@ -128,7 +155,7 @@ end
 function clear()
     local native=rawget(_G,"debug_render")
     if native and type(native.clear_owner)=="function" then native.clear_owner(C.prefix) end
-    S.pool={};S.route_pool={};S.nodes={};S.seen={};S.cached=nil;S.center=nil;S.id=nil;S.route_key=nil
+    S.pool={};S.route_pool={};S.nodes={};S.seen={};S.cached=nil;S.snapped=nil;S.center=nil;S.id=nil;S.route_key=nil
 end
 
 -- Deliberately exposed for exact budget/floor/confirmation fixtures.

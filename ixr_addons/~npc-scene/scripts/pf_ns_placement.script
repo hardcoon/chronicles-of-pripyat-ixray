@@ -1,24 +1,20 @@
--- Shared runtime placement service. Object adapters own creation and payment.
+-- NPC placement using the furniture editor's placement math and configurable controls.
 local geometry=pf_runtime_editor_geometry
 local donor=pf_runtime_editor_donor
+local key_settings=pf_runtime_editor_keys
 local session=nil
 local pending_start=nil
 local start_dispatcher=nil -- Strong reference: CDialogHolder stores a raw pointer.
 local serial=0
 local registered=false
-local default_collision=true
-local default_surface=false
 local default_display=1
 local DEFAULT_MAX_RANGE=15
 local placement_sound=nil
-local KEY_SIMPLE=DIK_keys.DIK_1
-local KEY_ADVANCED=DIK_keys.DIK_2
-local KEY_PREVIEW=DIK_keys.DIK_3
-local KEY_DISPLAY=DIK_keys.DIK_Q
-local KEY_AXIS=DIK_keys.DIK_R
-local AXIS_LABELS={"pf_rt_axis_vertical","pf_rt_axis_side","pf_rt_axis_side_z"}
-local KEY_ALIGN=DIK_keys.DIK_CAPITAL or DIK_keys.DIK_CAPSLOCK
-local KEY_COLLISION=DIK_keys.DIK_TAB
+local scene_keys={grid=DIK_keys.DIK_G,node_snap=DIK_keys.DIK_N,offmesh=DIK_keys.DIK_O,
+    previous_pose=DIK_keys.DIK_Z,next_pose=DIK_keys.DIK_X}
+local common_key_names={ESCAPE="Esc",LSHIFT="Shift",LCONTROL="Ctrl",LMENU="Alt",
+    RSHIFT="RShift",RCONTROL="RCtrl",RMENU="RAlt",RETURN="Enter",SPACE="Space"}
+local mode_titles={HOLDING="pf_ns_mode_aim",ADV_CTRL="pf_ns_mode_adjust",PREVIEW="pf_ns_mode_inspect"}
 
 local function report(message,...)
     local text="[pf_runtime_editor] "..string.format(message,...)
@@ -55,69 +51,103 @@ local function target_distance(s)
     local distance=level.get_target_dist()
     return distance and distance>0 and distance or s.spec.initial_distance
 end
-local function bound_key(action,fallback)
-    -- bind_to_dik belongs to Anomaly; IX-Ray exports the reverse lookup.
-    for key=1,DIK_keys.MOUSE_5 or 517 do
-        if dik_to_bind(key)==action then return key end
-    end
-    return fallback
-end
-local function key_label(key)
-    local names={HOME="Home",CAPITAL="CapsLock",TAB="Tab",ESCAPE="Esc",
-        LSHIFT="Shift",LCONTROL="Ctrl",LMENU="Alt",RSHIFT="RShift",RCONTROL="RCtrl",RMENU="RAlt",SPACE="Space",RETURN="Enter"}
-    if key==DIK_keys.MOUSE_1 then return game.translate_string("pf_rt_key_lmb") end
-    if key==DIK_keys.MOUSE_2 then return game.translate_string("pf_rt_key_rmb") end
-    for n=3,5 do if key==DIK_keys["MOUSE_"..n] then return "Mouse"..n end end
-    for name,label in pairs(names) do if DIK_keys["DIK_"..name]==key then return label end end
-    for n=65,90 do local letter=string.char(n);if DIK_keys["DIK_"..letter]==key then return letter end end
-    for n=0,9 do if DIK_keys["DIK_"..n]==key then return tostring(n) end end
-    return tostring(key)
-end
 local function configured_keys(overrides)
-    local result={place=bound_key(key_bindings.kUSE,DIK_keys.DIK_F),move=DIK_keys.MOUSE_1,rotate=DIK_keys.MOUSE_2,
-        height=DIK_keys.DIK_LSHIFT,fine=DIK_keys.DIK_LCONTROL,snap=DIK_keys.DIK_LMENU,
-        collision=KEY_COLLISION,align=KEY_ALIGN,simple=KEY_SIMPLE,advanced=KEY_ADVANCED,preview=KEY_PREVIEW,display=KEY_DISPLAY,rotation_axis=KEY_AXIS,cancel=DIK_keys.DIK_ESCAPE}
-    local defaults={};for name,key in pairs(result) do defaults[name]=key end
-    local uses_binding=true
-    local ini=type(system_ini)=="function" and system_ini() or nil
-    for name in pairs(result) do
-        if ini and ini:section_exist("pf_runtime_editor_controls") and ini:line_exist("pf_runtime_editor_controls",name) then
-            local value=ini:r_string("pf_runtime_editor_controls",name):upper():gsub("^DIK_","")
-            local key=name=="place" and value=="USE" and bound_key(key_bindings.kUSE,DIK_keys.DIK_F) or DIK_keys[value] or DIK_keys["DIK_"..value]
-            if key then
-                result[name]=key
-                if name=="place" then uses_binding=value=="USE" end
-            else report("unknown control %s=%s; using default",name,value) end
-        end
-        if overrides and overrides[name] then
-            result[name]=overrides[name]
-            if name=="place" then uses_binding=false end
+    local layout=key_settings.resolve(nil,overrides)
+    for name,key in pairs(scene_keys) do
+        -- Copy and magnet are furniture-only. A configured placement action
+        -- takes priority over an NPC shortcut on the same physical key.
+        local owner=layout.by_key[key]
+        if not owner or owner=="copy" or owner=="magnet" or owner=="align" or owner=="rotation_axis" then
+            layout.by_key[key]=name
+            layout.by_command[name]={key}
         end
     end
-    local used={}
-    for name,key in pairs(result) do
-        if used[key] then
-            report("conflicting controls %s/%s; using defaults",name,used[key])
-            return defaults,true
-        end
-        used[key]=name
-    end
-    return result,uses_binding
+    return layout
 end
-function control_labels()
-    local keys=session and session.keys or configured_keys()
-    local interaction=session and session.interaction_keys or {
-        pickup=bound_key(key_bindings.kUSE,DIK_keys.DIK_F),edit=bound_key(key_bindings.kWPN_RELOAD,DIK_keys.DIK_R)}
-    return {key_interact=key_label(keys.place),key_collision=key_label(keys.collision),
-        key_pickup=key_label(interaction.pickup),key_edit=key_label(interaction.edit),
-        key_align=key_label(keys.align),key_simple=key_label(keys.simple),key_mode=key_label(keys.advanced),
-        key_preview=key_label(keys.preview),key_escape=key_label(keys.cancel),
-        key_display=key_label(keys.display),key_axis=key_label(keys.rotation_axis),
-        display_mode=game.translate_string("pf_rt_display_"..(session and session.display_mode or default_display)),
-        rotation_axis=game.translate_string(AXIS_LABELS[session and session.rotation_axis or 1]),
-        key_lmb=key_label(keys.move),key_rmb=key_label(keys.rotate),
-        key_mouse=game.translate_string("pf_rt_key_mouse"),key_shift=key_label(keys.height),
-        key_ctrl=key_label(keys.fine),key_alt=key_label(keys.snap)}
+
+local function action_hint(s,command)
+    local keys=s.keys.by_command[command]
+    if not keys or #keys==0 then return end
+    local editing=s.state~="PREVIEW"
+    if command=="place" then
+        if s.valid and (not s.error or s.error=="pf_rt_create_failed") then
+            return s.spec.input_hint(command,editing)
+        end
+    elseif command=="cancel" then return "pf_ns_control_cancel"
+    elseif command=="simple" then
+        if s.state~="HOLDING" then return "pf_ns_control_aim" end
+        if s.offset.x~=0 or s.offset.y~=0 or s.offset.z~=0 or s.rotation_offset~=0 then
+            return "pf_ns_control_reset"
+        end
+    elseif command=="advanced" then
+        if s.state~="ADV_CTRL" then return "pf_ns_control_adjust" end
+    elseif command=="preview" then
+        if editing and s.valid and s.pose_frame then return "pf_ns_control_inspect" end
+    elseif command=="move" then
+        if editing and (not s.drag or s.drag.command=="move") then return "pf_ns_control_move" end
+    elseif command=="rotate" then
+        if editing and (not s.drag or s.drag.command=="rotate") then return "pf_ns_control_rotate" end
+    elseif command=="height" then
+        if action_hint(s,"move") then return "pf_ns_control_height" end
+    elseif command=="fine" then
+        if s.state=="ADV_CTRL" and (action_hint(s,"move") or action_hint(s,"rotate")) then
+            return "pf_ns_control_fine"
+        end
+    elseif command=="snap" then
+        if action_hint(s,"move") or action_hint(s,"rotate") then return "pf_ns_control_step" end
+    elseif command=="collision" then
+        return s.check_collision and "pf_ns_control_collision_off" or "pf_ns_control_collision_on"
+    elseif command=="display" then
+        return s.display_mode==3 and "pf_ns_control_outline_on" or "pf_ns_control_outline_off"
+    else
+        return s.spec.input_hint(command,editing)
+    end
+end
+
+local function physical_labels(keys)
+    local labels={}
+    for _,key in ipairs(keys) do
+        local label
+        for code=65,90 do
+            local letter=string.char(code)
+            if DIK_keys["DIK_"..letter]==key then label=letter;break end
+        end
+        if not label then
+            for name,text in pairs(common_key_names) do
+                if DIK_keys["DIK_"..name]==key then label=text;break end
+            end
+        end
+        labels[#labels+1]=label or key_settings.key_label(key)
+    end
+    return table.concat(labels," / ")
+end
+
+function control_rows(s)
+    local labels=s.keys.labels
+    if not labels then
+        labels={}
+        for command,keys in pairs(s.keys.by_command) do labels[command]=physical_labels(keys) end
+        s.keys.labels=labels
+    end
+    local rows={}
+    local function add(command,gesture)
+        local hint=action_hint(s,command)
+        if not hint then return end
+        local key=labels[command]
+        if gesture then key=key.." + "..gesture end
+        rows[#rows+1]={key=key,text=game.translate_string(hint)}
+    end
+    add("place")
+    add("cancel")
+    add("move")
+    add("rotate")
+    if action_hint(s,"move") then add("height",labels.move) end
+    local drag=game.translate_string("pf_ns_control_drag")
+    add("fine",drag)
+    add("snap",drag)
+    for _,command in ipairs({"simple","advanced","preview","previous_pose","next_pose",
+        "grid","node_snap","offmesh","collision","display"}) do add(command) end
+    return rows,mode_titles[s.state]
 end
 
 function available()
@@ -154,7 +184,6 @@ local function cleanup(reason,confirmed)
     if not old then return false end
     session=nil -- callbacks can re-enter; cleanup itself remains idempotent.
     if old.input_token then pcall(level.release_editor_input,old.input_token) end
-    if old.controls then pcall(function() old.controls:HideDialog() end) end
     if old.hud then pcall(level.remove_dialog_to_render,old.hud) end
     if old.prefix then pcall(debug_render.clear_owner,old.prefix) end
     if old.source_visible~=nil then
@@ -306,11 +335,12 @@ end
 local function update_pose(s,confirming)
     local anchor,quaternion,position,rotation
     local align_surface=s.align_surface and s.spec.orientation_mode~="local_minus_z_front"
-    if s.state=="PREVIEW" and s.pose then
-        -- Inspection never derives a new transform from the moving camera or
-        -- the surface under its crosshair. Only validity/ALife IDs are refreshed.
+    local fixed_pose=(confirming or s.state=="PREVIEW") and s.pose
+    if fixed_pose then
+        -- Inspection and confirmation use the last visible transform. Recheck
+        -- the same navigation node, range and collisions without re-snapping.
         anchor,quaternion=s.anchor,s.quaternion
-        position,rotation=s.pose.position,s.pose.rotation
+        position,rotation=fixed_pose.position,fixed_pose.rotation
     else
         local cam_pos,cam_dir,freeze_distance
         if s.state=="HOLDING" then
@@ -353,7 +383,6 @@ local function update_pose(s,confirming)
         -- and its return to mode 2 use this exact frame, including a sloping surface.
         s.pose_frame={position=geometry.copy(cam_pos),direction=geometry.copy(cam_dir),distance=distance,
             normal=normal and geometry.copy(normal),offset=geometry.copy(s.offset),rotation=s.rotation_offset,tilt=s.tilt_offset,roll=s.roll_offset}
-        if s.state=="HOLDING" then s.last_distance=distance end
     end
     if s.spec.upright then
         rotation=vector():set(0,rotation.y,0)
@@ -361,18 +390,14 @@ local function update_pose(s,confirming)
     end
     local nav_vertex,nav_game,nav_valid,nav_error
     if s.spec.resolve_pose then
-        position,nav_vertex,nav_game,nav_valid,nav_error=s.spec.resolve_pose(position,rotation,confirming)
+        position,nav_vertex,nav_game,nav_valid,nav_error=s.spec.resolve_pose(position,rotation,fixed_pose and fixed_pose.level_vertex_id)
         anchor=geometry.add(position,quaternion:rotate_vector(s.spec.bounds.pivot))
     end
     local valid=true
     s.error=nil
     if not geometry.finite(position) or not geometry.finite(rotation) then valid=false;s.error="pf_rt_no_surface" end
-    local distance=(s.state=="PREVIEW" or s.fixed_frame) and anchor:distance_to(device().cam_pos) or target_distance(s)
+    local distance=anchor:distance_to(device().cam_pos)
     if distance>s.spec.max_range then valid=false;s.error="pf_rt_too_far" end
-    -- Furniture does not navigate. The actor supplies ALife bookkeeping IDs;
-    -- the chosen pose may be indoors, upstairs or entirely outside the AI grid.
-    -- Match the donor: never derive placement permission or height from a node.
-    local vertex=db.actor:level_vertex_id()
     local vertices=geometry.corners(s.spec.bounds,position,quaternion,false)
     s.collision_vertices=geometry.corners(s.spec.bounds,position,quaternion,true)
     local colliding=s.check_collision and geometry.collides(s.collision_ray,s.collision_vertices,
@@ -380,7 +405,9 @@ local function update_pose(s,confirming)
     if colliding then valid=false;s.error="pf_rt_collision" end
     if nav_valid==false then valid=false;s.error=nav_error or "pf_ns_no_ai" end
     s.valid,s.colliding,s.anchor,s.quaternion=valid,colliding,anchor,quaternion
-    s.pose={position=position,rotation=rotation,level_vertex_id=nav_vertex or vertex,game_vertex_id=nav_game or db.actor:game_vertex_id()}
+    s.pose={position=position,rotation=rotation,
+        level_vertex_id=nav_vertex or (fixed_pose and fixed_pose.level_vertex_id),
+        game_vertex_id=nav_game or (fixed_pose and fixed_pose.game_vertex_id)}
     if s.spec.on_pose then s.spec.on_pose(get_pose(),s) end
     if not confirming then
         render_preview(s,vertices,quaternion)
@@ -391,7 +418,7 @@ end
 
 function confirm()
     local s=session
-    if not s or s.confirming then return false end
+    if not s or s.confirming or not s.valid then return false end
     if not source_exists(s) then cancel("source_lost");return false end
     if not update_pose(s,true) then
         notify(s.error or "pf_rt_no_surface")
@@ -443,36 +470,8 @@ local function set_state(s,new_state)
         s.roll_offset=0
         s.rotation_axis=1
     end
-    if s.hud then s.hud:refresh(s) end
 end
-local function close_controls(s)
-    s.controls_shown=false
-    if s.controls then s.controls:HideDialog() end
-end
-local function toggle_collision(s)
-    s.check_collision=not s.check_collision
-    default_collision=s.check_collision
-    notify(s.check_collision and "pf_rt_collision_on" or "pf_rt_collision_off")
-end
-local function toggle_surface(s)
-    if s.state=="PREVIEW" then return end -- Mode 3 cannot change the held transform.
-    s.fixed_frame=nil -- An explicit alignment change starts a new editing plane.
-    if s.spec.orientation_mode=="local_minus_z_front" then s.error="pf_rt_upright_only";notify(s.error)
-    else
-        s.align_surface=not s.align_surface;default_surface=s.align_surface
-        notify(s.align_surface and "pf_rt_surface" or "pf_rt_actor")
-    end
-end
-local function get_active_rotation(s)
-    if s.rotation_axis==2 then return s.tilt_offset end
-    if s.rotation_axis==3 then return s.roll_offset end
-    return s.rotation_offset
-end
-local function set_active_rotation(s,value)
-    if s.rotation_axis==2 then s.tilt_offset=value
-    elseif s.rotation_axis==3 then s.roll_offset=value
-    else s.rotation_offset=value end
-end
+
 local function frame_vector(frame,value)
     return geometry.add(geometry.add(geometry.scale(frame.i,value.x),
         geometry.scale(frame.j,value.y)),geometry.scale(frame.k,value.z))
@@ -512,14 +511,6 @@ local function capture_drag_frame(s)
     if geometry.dot(forward,camera_up)<0 then forward=geometry.scale(forward,-1) end
     s.drag_frame={origin=geometry.copy(s.offset),source=source,view={i=right,j=source.j,k=forward}}
 end
-local function controller_access(s)
-    return {keys=s.keys,
-        get_offset=function() return get_drag_offset(s) end,set_offset=function(v) set_drag_offset(s,v) end,
-        get_rotation=function() return get_active_rotation(s) end,set_rotation=function(v) set_active_rotation(s,v) end,
-        confirm=confirm,toggle_collision=function() toggle_collision(s) end,
-        toggle_surface=function() toggle_surface(s) end,
-        set_state=function(state) set_state(s,state) end,close=function() close_controls(s) end}
-end
 function key_down(key)
     -- Lua input events export legacy mouse codes (337..344), but this IX-Ray
     -- build polls SDL scancodes (512+100..107). Keyboard codes stay unchanged.
@@ -530,163 +521,94 @@ function key_down(key)
     end
     return level.editor_key_down(key)
 end
-local function read_modifiers(controller,allow_fine)
-    local keys=controller.access.keys
-    controller.shift=key_down(keys.height)
-    controller.fine_control=allow_fine~=false and key_down(keys.fine)
-    controller.snap=key_down(keys.snap)
-end
-local function finish_direct_drag(s)
-    if not s.direct_key then return end
-    s.direct_controller:KeyPress(s.direct_key,ui_events.WINDOW_KEY_RELEASED)
-    s.direct_key=nil
-    s.direct_cancelled=false
-end
-local function begin_direct_drag(s,key)
-    s.direct_cursor={x=0,y=0}
-    if not s.direct_controller then
-        local access=controller_access(s)
-        access.get_cursor=function() return s.direct_cursor end
-        s.direct_controller=donor.create(access)
+local function any_key_down(keys)
+    for _,key in ipairs(keys) do
+        if key_down(key) then return true end
     end
-    local controller=s.direct_controller
+    return false
+end
+
+local function reset_drag(s)
+    local controller=s.controller
+    local keys=s.keys.by_command
     controller:Reset()
-    read_modifiers(controller,false) -- Fine control belongs to advanced mode.
-    controller:KeyPress(key,ui_events.WINDOW_KEY_PRESSED)
-    controller:Update() -- Anchor before the first raw mouse event, without a UI window.
-    s.direct_key=key
-    s.direct_cancelled=false
+    controller.shift=any_key_down(keys.height)
+    controller.fine_control=s.state=="ADV_CTRL" and any_key_down(keys.fine)
+    controller.snap=any_key_down(keys.snap)
+    controller:KeyPress(s.drag.command,ui_events.WINDOW_KEY_PRESSED)
+    controller.prev_pos={x=s.drag.x,y=s.drag.y}
+end
+
+local function finish_drag(s)
+    if not s.drag then return end
+    s.controller:KeyPress(s.drag.command,ui_events.WINDOW_KEY_RELEASED)
+    s.drag=nil
+end
+
+local function begin_drag(s,key,command)
+    capture_drag_frame(s)
+    if not s.controller then
+        s.controller=donor.create({
+            get_offset=function() return get_drag_offset(s) end,
+            set_offset=function(value) set_drag_offset(s,value) end,
+            get_rotation=function() return s.rotation_offset end,
+            set_rotation=function(value) s.rotation_offset=value end,
+            get_cursor=function() return s.drag end,
+        })
+    end
     local sensitivity=type(get_console)=="function" and get_console():get_float("mouse_sens_ui") or 1
     local dev=device()
-    -- Match CUICursor's pixel-to-1024x768 conversion and UI mouse sensitivity.
-    s.direct_scale_x=sensitivity*1024/(dev.width or 1024)
-    s.direct_scale_y=sensitivity*768/(dev.height or 768)
-end
-local function rollback_direct_drag(s)
-    local controller=s.direct_controller
-    s.offset=geometry.copy(controller.prev_offset)
-    set_active_rotation(s,controller.prev_rot)
-    controller.state=controller.states.IDLE
-    s.direct_cancelled=true -- Consume motion until the physical button is released.
-end
-local function open_controls(s)
-    finish_direct_drag(s)
-    if s.state=="HOLDING" or s.state=="PREVIEW" then set_state(s,"ADV_CTRL") end
-    if s.controls_shown then return end
-    capture_drag_frame(s)
-    s.controls=s.controls or ui_pf_ns_placement.create_controls()
-    if not s.controller then
-        s.controller=donor.create(controller_access(s))
-    end
-    s.controller:Reset()
-    read_modifiers(s.controller)
-    -- In Anomaly OnKeyboard discards the opening Home event. Our native
-    -- capture has already consumed it, so the next real gesture must work.
-    s.controller.init=true
-    s.controls_shown=true
-    s.controls:ShowDialog(true)
+    s.drag={key=key,command=command,x=0,y=0,
+        scale_x=sensitivity*1024/(dev.width or 1024),scale_y=sensitivity*768/(dev.height or 768)}
+    reset_drag(s)
 end
 
 function handle_input(event,key,action,dx,dy)
     local s=session
     if not s then return false end
-    if s.spec.on_input and s.spec.on_input(event,key,action) then return true end
-    if s.opening_key and key==s.opening_key and (event==0 or event==1 or event==2) then
-        if event==2 then s.opening_key=nil end
-        return true -- The R which opened editing must not cycle the rotation axis.
-    end
-    local place=key==s.keys.place or (s.place_uses_binding and action==key_bindings.kUSE)
-    if s.spec.source_object_id then
-        if key==s.keys.cancel or action==key_bindings.kQUIT then
-            if event==0 then cancel("cancel") end
-            return true
-        end
-        if place then
-            if event==0 then confirm() end
-            return true -- Keep advanced controls open after a rejected edit.
-        end
-    end
     if event==3 then
-        if s.direct_key then
-            if not s.direct_cancelled then
-                s.direct_cursor.x=s.direct_cursor.x+dx*s.direct_scale_x
-                s.direct_cursor.y=s.direct_cursor.y+dy*s.direct_scale_y
-                s.direct_controller:Update()
-            end
+        if s.drag then
+            s.drag.x=s.drag.x+dx*s.drag.scale_x
+            s.drag.y=s.drag.y+dy*s.drag.scale_y
+            s.controller:Update()
             return true
         end
-        return s.controls_shown or false
+        return s.state=="ADV_CTRL"
     end
-    if event==4 then return s.controls_shown or false end
-    if s.spec.upright and (key==s.keys.rotation_axis or key==s.keys.align) then return true end
-    if key==s.keys.display or key==s.keys.rotation_axis then
-        if event==0 then
-            if key==s.keys.display then
-                s.display_mode=s.display_mode%3+1
+    if event==4 then return s.state=="ADV_CTRL" end
+
+    local command=s.keys.by_key[key]
+    if command=="move" or command=="rotate" then
+        if event==0 and not s.drag and action_hint(s,command) then begin_drag(s,key,command)
+        elseif event==2 and s.drag and s.drag.key==key then finish_drag(s) end
+        return true
+    end
+    if command=="height" or command=="fine" or command=="snap" then
+        if s.drag and (event==0 or event==2) and action_hint(s,command) then
+            -- Re-anchor at the current transform before changing sensitivity
+            -- or axes. A modifier press or release must not move the NPC.
+            reset_drag(s)
+        end
+        return s.drag~=nil or s.state=="ADV_CTRL"
+    end
+    if command then
+        if event==0 and action_hint(s,command) then
+            if command=="place" then confirm()
+            elseif command=="cancel" then cancel("cancel")
+            elseif command=="simple" or command=="advanced" or command=="preview" then
+                finish_drag(s)
+                set_state(s,command=="simple" and "HOLDING" or command=="advanced" and "ADV_CTRL" or "PREVIEW")
+            elseif command=="collision" then s.check_collision=not s.check_collision
+            elseif command=="display" then
+                s.display_mode=s.display_mode==3 and 1 or 3
                 default_display=s.display_mode
-            elseif s.state~="PREVIEW" then
-                -- End the current gesture before changing which angle it edits.
-                -- All three angles survive; the next RMB drag starts from this pose.
-                finish_direct_drag(s)
-                s.rotation_axis=s.rotation_axis%3+1
-                if s.controller then
-                    s.controller:Reset();read_modifiers(s.controller);s.controller.init=true
-                end
-            end
-            -- HUD::Update applies the new style/axis on the UI render thread.
-        end
-        return true -- Never leak Q/R to lean, reload or weapon input.
-    end
-    if key==s.keys.simple or key==s.keys.advanced or key==s.keys.preview then
-        if event==0 then
-            if key==s.keys.simple then
-                finish_direct_drag(s);close_controls(s);set_state(s,"HOLDING")
-            elseif key==s.keys.preview then
-                if s.pose_frame then
-                    finish_direct_drag(s);close_controls(s);set_state(s,"PREVIEW")
-                else notify(s.error or "pf_rt_no_surface") end
-            else open_controls(s) end
-        end
-        return true -- Consume press, hold and release before weapon-slot input.
-    end
-    if s.controls_shown then
-        if event==0 or event==2 then
-            local mapped_key=place and s.keys.place or key
-            s.controller:OnKeyboard(mapped_key,event==0 and ui_events.WINDOW_KEY_PRESSED or ui_events.WINDOW_KEY_RELEASED)
+            else s.spec.on_input(command) end
         end
         return true
     end
-    if s.state=="PREVIEW" and (key==s.keys.move or key==s.keys.rotate) then return true end
-    if s.state=="HOLDING" and not place then
-        if key==s.keys.move or key==s.keys.rotate then
-            if event==0 and not s.direct_key then begin_direct_drag(s,key)
-            elseif event==2 and key==s.direct_key then finish_direct_drag(s) end
-            return true
-        end
-        if key==s.keys.height or key==s.keys.fine or key==s.keys.snap then
-            if key~=s.keys.fine and s.direct_key and (event==0 or event==2) then
-                s.direct_controller:KeyPress(key,event==0 and ui_events.WINDOW_KEY_PRESSED or ui_events.WINDOW_KEY_RELEASED)
-                s.direct_controller:Update()
-            end
-            return s.direct_key~=nil
-        end
-    end
-    if event==2 or event==1 then
-        return action==key_bindings.kWPN_FIRE or action==key_bindings.kWPN_ZOOM or action==key_bindings.kUSE or
-            place or key==s.keys.advanced or key==s.keys.align or key==s.keys.collision or key==s.keys.cancel
-    end
+    if s.state=="ADV_CTRL" or action==key_bindings.kWPN_FIRE or action==key_bindings.kWPN_ZOOM or
+        action==key_bindings.kUSE then return true end
     if event~=0 then return false end
-    if place then confirm();return true end
-    if action==key_bindings.kUSE then return true end
-    if key==s.keys.advanced then open_controls(s);return true end
-    if key==s.keys.collision then toggle_collision(s);return true end
-    if key==s.keys.align then toggle_surface(s);return true end
-    if action==key_bindings.kQUIT or key==s.keys.cancel then
-        if s.direct_key and not s.direct_cancelled then rollback_direct_drag(s);return true end
-        cancel("cancel")
-        return true
-    end
-    if action==key_bindings.kWPN_FIRE or action==key_bindings.kWPN_ZOOM then return true end
     local allowed=action==key_bindings.kFWD or action==key_bindings.kBACK or
         action==key_bindings.kL_STRAFE or action==key_bindings.kR_STRAFE or
         action==key_bindings.kCROUCH or action==key_bindings.kACCEL or
@@ -734,7 +656,8 @@ function begin(spec)
     end
     if not db.actor or not alife() then return false,"actor_missing" end
     if type(spec)~="table" or type(spec.section)~="string" or spec.section=="" or
-        type(spec.on_confirm)~="function" or (spec.on_cancel and type(spec.on_cancel)~="function") then return false,"bad_spec" end
+        type(spec.on_confirm)~="function" or type(spec.input_hint)~="function" or
+        type(spec.on_input)~="function" then return false,"bad_spec" end
     local b=spec.bounds
     if not b or not geometry.finite(b.min) or not geometry.finite(b.max) or
         b.max.x<=b.min.x or b.max.y<=b.min.y or b.max.z<=b.min.z then return false,"bad_bounds" end
@@ -752,15 +675,10 @@ function begin(spec)
     if own.max_range~=own.max_range or own.initial_distance~=own.initial_distance or
         own.base_rotation~=own.base_rotation or math.abs(own.base_rotation)==math.huge or own.max_range<=0 or own.max_range>20 or own.initial_distance<=0 or own.initial_distance>own.max_range then return false,"bad_range" end
     serial=serial+1
-    local controls=spec.controls or {}
-    local keys,place_uses_binding=configured_keys(controls)
+    local keys=configured_keys(spec.controls)
     local s={spec=own,actor_id=db.actor:id(),level_name=level.name(),state="IDLE",
         offset=vector():set(0,0,0),rotation_offset=0,tilt_offset=0,roll_offset=0,rotation_axis=1,display_mode=default_display,
-        check_collision=spec.check_collision==true or (spec.check_collision==nil and default_collision),
-        align_surface=(spec.align_surface==true or (spec.align_surface==nil and default_surface)) and spec.orientation_mode~="local_minus_z_front",
-        keys=keys,place_uses_binding=place_uses_binding,opening_key=spec.opening_key,
-        interaction_keys={pickup=bound_key(key_bindings.kUSE,DIK_keys.DIK_F),
-            edit=bound_key(key_bindings.kWPN_RELOAD,DIK_keys.DIK_R)},
+        check_collision=spec.check_collision==true,align_surface=false,keys=keys,
         prefix="pf_ns_placement_"..serial.."_",target_ray=ray_pick(),collision_ray=ray_pick()}
     if not source_exists(s) then return false,"source_lost" end
     local hud=get_hud()
@@ -786,15 +704,7 @@ function begin(spec)
         stage="first_pose"
         if own.initial_pose then seed_existing_pose(s,own.initial_pose) end
         update_pose(s,false)
-        if own.initial_pose then
-            s.fixed_frame=s.pose_frame
-            local object=own.source_object_id and level.object_by_id(own.source_object_id)
-            if not own.keep_source_visible and object and type(object.get_render_visible)=="function" and type(object.set_render_visible)=="function" then
-                s.source_visible=object:get_render_visible()
-                object:set_render_visible(false)
-            end
-            open_controls(s)
-        end
+        if own.initial_pose then s.fixed_frame=s.pose_frame end
     end,debug.traceback)
     if not ok then
         cleanup("initialization_failed",false)
@@ -809,20 +719,12 @@ end
 function update()
     local s=session
     if not s then return end
-    if s.opening_key and not key_down(s.opening_key) then s.opening_key=nil end
     if s.spec.authorized and not s.spec.authorized() then cancel("access_lost");return end
     if not source_exists(s) or level.name()~=s.level_name then cancel("owner_lost");return end
     if level.editor_input_owner()~=s.input_token then cancel("capture_lost");return end
-    local receiver=level.main_input_receiver()
-    if receiver and (s.state~="ADV_CTRL" or receiver:WindowName()~="pf_runtime_editor_controls") then
-        cancel("modal_ui");return
-    end
+    if level.main_input_receiver() then cancel("modal_ui");return end
     local ok,err=pcall(function()
-        if s.controls_shown then s.controller:Update() end
-        if s.direct_key then
-            if not s.direct_cancelled then s.direct_controller:Update() end
-            if not key_down(s.direct_key) then finish_direct_drag(s) end
-        end
+        if s.drag and not key_down(s.drag.key) then finish_drag(s) end
         if db.actor:active_slot()~=0 then db.actor:activate_slot(0) end
         update_pose(s,false)
     end)

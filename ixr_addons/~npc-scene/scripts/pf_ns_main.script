@@ -1,5 +1,5 @@
 -- NPC Scene facade: one tool, one window and the furniture placement gestures.
-local S={registered=false,dialog=nil,mode="npcs",id=nil,profile=nil,pose="wait_trade",point=1,
+local S={registered=false,dialog=nil,mode="npcs",id=nil,profile=nil,pose="wait_trade",point=nil,
     tx=nil,history={},future={},pending=nil,next_tick=0,next_pending=0,tool_actor=nil,tool_dev=nil,tool_pending=nil}
 local I={}
 
@@ -43,16 +43,30 @@ function I.restore(snapshot)
     pf_npc_editor.scene_invalidate(record.id)
     return true
 end
+function I.history_index(history)
+    local sim=alife()
+    if not sim then return end
+    for index=#history,1,-1 do
+        local snapshot=history[index].before
+        local record=I.backend().get_record(snapshot.id)
+        local server=record and sim:object(snapshot.id,true)
+        if server and server:section_name()==snapshot.wrapper then return index end
+    end
+end
+function can_undo(redo)
+    return not S.tx and I.history_index(redo and S.future or S.history)~=nil
+end
 function undo(redo)
     if not allowed() or S.tx then return false end
     local source=redo and S.future or S.history
-    local item=table.remove(source)
-    if not item then status("pf_ns_no_history");return false end
+    local index=I.history_index(source)
+    if not index then status("pf_ns_no_history");return false end
+    local item=table.remove(source,index)
     local ok=I.restore(redo and item.after or item.before)
     if ok then
         local target=redo and S.history or S.future;target[#target+1]=item
         status(redo and "pf_ns_redone" or "pf_ns_undone");I.refresh()
-    else source[#source+1]=item;status("pf_ns_target_lost") end
+    else table.insert(source,index,item);status("pf_ns_target_lost") end
     return ok
 end
 function I.selectable(item,object,offmesh)
@@ -62,10 +76,38 @@ function I.selectable(item,object,offmesh)
 end
 function poses()
     local result={};local object=S.id and level.object_by_id(S.id)
+    local record=I.record()
     for _,item in ipairs(I.backend().load_states()) do
-        if I.selectable(item,object,false) then result[#result+1]=item end
+        if I.selectable(item,object,record and record.off_mesh) then result[#result+1]=item end
     end
     return result
+end
+function I.pose_allowed(item,object,operation,offmesh)
+    if operation~="place" then return I.routes().state_allowed(item,object) end
+    return I.selectable(item,object,offmesh)
+end
+function I.build_pose_choices(tx,object)
+    local choices={on_mesh={names={},indices={}},off_mesh={names={},indices={}}}
+    local route=tx.operation~="place" and I.routes()
+    for _,item in ipairs(I.backend().load_states()) do
+        if (route and route.state_allowed(item,object)) or (not route and I.selectable(item,object,false)) then
+            local normal=choices.on_mesh
+            normal.names[#normal.names+1]=item.name;normal.indices[item.name]=#normal.names
+            if tx.owned and tx.operation=="place" and not item.direction_limited then
+                local static=choices.off_mesh
+                static.names[#static.names+1]=item.name;static.indices[item.name]=#static.names
+            end
+        end
+    end
+    tx.choices=choices
+end
+function I.next_pose(tx,direction,offmesh)
+    local choices=offmesh and tx.choices.off_mesh or tx.choices.on_mesh
+    local count=#choices.names
+    if count==0 then return end
+    local index=choices.indices[tx.pose]
+    local next_name=choices.names[index and ((index-1+direction)%count+1) or (direction>0 and 1 or count)]
+    if next_name~=tx.pose then return next_name end
 end
 function apply_pose(name)
     if not allowed() then return false end
@@ -73,12 +115,16 @@ function apply_pose(name)
     local record=I.record();local object=S.id and level.object_by_id(S.id)
     local ready,storage=b.ready_remark_object(object,record~=nil)
     local item=b.get_route_adapter().get_state(name)
-    if not ready or not I.selectable(item,object,record and record.off_mesh) then status("pf_ns_not_ready");return false end
-    if S.tx then
-        if S.tx.operation~="place" and not I.routes().state_allowed(item,object) then return false end
-        if not b.apply_state_target(object,storage,name,object:position(),S.tx.last_pose.rotation.y,true) then return false end
-        S.tx.pose=name;S.pose=name;return true
+    if not ready then status("pf_ns_not_ready");return false end
+    local tx=S.tx
+    if tx then
+        local _,_,offmesh=pf_ns_nav.flags()
+        if not I.pose_allowed(item,object,tx.operation,offmesh) then return false end
+        if not b.apply_state_target(object,storage,name,object:position(),tx.applied_yaw,true) then return false end
+        tx.pose=name;tx.initial_pose_pending=false;S.pose=name
+        return true
     end
+    if not I.selectable(item,object,record and record.off_mesh) then status("pf_ns_not_ready");return false end
     if record then
         I.routes().pause_runtime(record,true)
         local before=I.copy(record)
@@ -93,43 +139,65 @@ function apply_pose(name)
     end
     S.pose=name;status("pf_ns_pose_applied",name);I.refresh();return true
 end
-function I.cycle_pose(direction)
-    local items=poses();local index=1
-    if #items==0 then return end
-    for n,item in ipairs(items) do if item.name==S.tx.pose then index=n;break end end
-    local item=items[(index-1+direction)%#items+1]
-    if item then apply_pose(item.name) end
-end
-function I.input(event,key)
-    if not S.tx then return false end
-    local actions={[DIK_keys.DIK_G]="grid",[DIK_keys.DIK_N]="snap",[DIK_keys.DIK_O]="offmesh"}
-    local action=actions[key]
-    if action then
-        if event==0 then
-            if action=="offmesh" and (not S.tx.owned or S.tx.operation~="place") then status("pf_ns_static_only")
-            else pf_ns_nav.toggle(action) end
+function I.input_hint(command,editing)
+    local tx=S.tx
+    if not tx then return end
+    local grid,snap,offmesh=pf_ns_nav.flags()
+    if command=="place" then
+        if tx.operation~="place" then return "pf_ns_control_save_point" end
+        return tx.owned and "pf_ns_control_save_npc" or "pf_ns_control_apply_preview"
+    end
+    if command=="grid" then return grid and "pf_ns_control_grid_hide" or "pf_ns_control_grid_show" end
+    if not editing then return end
+    if command=="node_snap" and not offmesh then
+        return snap and "pf_ns_control_node_snap_off" or "pf_ns_control_node_snap_on"
+    elseif command=="offmesh" and tx.owned and tx.operation=="place" then
+        if offmesh then return "pf_ns_control_require_mesh" end
+        if tx.choices.off_mesh.indices[tx.pose] and tx.original.level_vertex_id and level.valid_vertex_id(tx.original.level_vertex_id) then
+            return "pf_ns_control_allow_offmesh"
         end
-        return true
+    elseif command=="previous_pose" or command=="next_pose" then
+        local direction=command=="previous_pose" and -1 or 1
+        if tx.pose_ready and I.next_pose(tx,direction,offmesh) then return "pf_ns_control_"..command end
     end
-    if key==DIK_keys.DIK_Z or key==DIK_keys.DIK_X then
-        if event==0 then I.cycle_pose(key==DIK_keys.DIK_Z and -1 or 1) end
-        return true
+end
+function I.input(command)
+    local tx=S.tx
+    if not tx then return end
+    if command=="grid" or command=="offmesh" then pf_ns_nav.toggle(command)
+    elseif command=="node_snap" then pf_ns_nav.toggle("snap")
+    elseif command=="previous_pose" or command=="next_pose" then
+        local _,_,offmesh=pf_ns_nav.flags()
+        local name=I.next_pose(tx,command=="previous_pose" and -1 or 1,offmesh)
+        if name then apply_pose(name) end
     end
-    return false
 end
 function I.live(pose,session)
     local tx=S.tx;if not tx then return end
     local object=level.object_by_id(tx.id)
     if not object or object:section()~=tx.section then error("NPC Scene target lost") end
-    -- Only the selected client moves during a gesture. Persistence is untouched.
-    local current=object:position()
-    local dx,dy,dz=current.x-pose.position.x,current.y-pose.position.y,current.z-pose.position.z
-    if session.valid and dx*dx+dy*dy+dz*dz>1e-10 then object:set_npc_position(pose.position) end
-    local storage=db.storage[tx.id]
-    if session.valid and storage and storage.state_mgr then
-        local direction,look_position=I.backend().state_look(pose.position,pose.rotation.y)
-        storage.state_mgr.look_position=look_position;storage.state_mgr.look_object=nil
-        object:set_desired_direction(direction);object:set_sight(look.direction,direction,true)
+    if session.valid then
+        -- A native teleport can adjust the character's position to resolve
+        -- collisions and reset its animation controller. Remember our target
+        -- instead of treating that physical correction as a new edit.
+        local target=pose.position
+        local previous=tx.applied_position
+        local dx,dy,dz=target.x-previous.x,target.y-previous.y,target.z-previous.z
+        if dx*dx+dy*dy+dz*dz>1e-10 then
+            object:set_npc_position(target)
+            tx.applied_position:set(target)
+        end
+        local storage=db.storage[tx.id]
+        local yaw=pose.rotation.y
+        tx.applied_yaw=yaw
+        if storage and storage.state_mgr then
+            local b=I.backend()
+            if tx.initial_pose_pending and tx.pose_ready and
+                b.apply_state_target(object,storage,tx.pose,target,yaw,true) then tx.initial_pose_pending=false end
+            local direction,look_position=b.state_look(target,yaw)
+            storage.state_mgr.look_position=look_position;storage.state_mgr.look_object=nil
+            object:set_desired_direction(direction);object:set_sight(look.direction,direction,true)
+        end
     end
     tx.last_pose=pose
 end
@@ -194,13 +262,14 @@ function place(id,operation,index,wait_seconds)
     local b=I.backend();b.load_states();S.id=id or S.id
     local record=I.record();local object=S.id and level.object_by_id(S.id)
     local ready=b.ready_remark_object(object,record~=nil)
-    if not ready then status("pf_ns_not_ready");return false end
+    if not ready or (record and record.pending_delete) then status("pf_ns_not_ready");return false end
     if operation and operation~="place" and not record then status("pf_ns_owned_only");return false end
     if operation=="point_edit" and not (record.route and record.route.points and record.route.points[index]) then
         status("pf_ns_select_point");return false
     end
     if operation and operation~="place" and wait_seconds~=nil then
-        if wait_seconds~=wait_seconds or wait_seconds<.1 or wait_seconds>3600 then status("pf_ns_bad_wait");return false end
+        wait_seconds=parse_wait(wait_seconds)
+        if not wait_seconds then status("pf_ns_bad_wait");return false end
     end
     if operation=="point_add" and record.route and #record.route.points>=64 then status("pf_ns_route_limit");return false end
     local original=b.target_transform(S.id)
@@ -210,24 +279,27 @@ function place(id,operation,index,wait_seconds)
     local point=record and record.route and index and record.route.points[index]
     local initial=point and {position=vector():set(point.x,point.y,point.z),yaw=point.yaw,state=point.state} or original
     local tx={id=S.id,section=object:section(),owned=record~=nil,original=original,
-        pose=initial.state,operation=operation or "place",index=index,wait_seconds=wait_seconds}
+        pose=initial.state,operation=operation or "place",index=index,wait_seconds=wait_seconds,
+        applied_position=vector():set(original.position),applied_yaw=original.yaw,
+        pose_ready=b.weapon_transition_stable(object),initial_pose_pending=initial.state~=original.state}
+    I.build_pose_choices(tx,object)
     tx.last_pose={position=initial.position,rotation=vector():set(0,initial.yaw,0)}
     S.tx=tx;S.pose=tx.pose
     pf_npc_editor.scene_hold(tx.id)
-    local enabled,snap=pf_ns_nav.flags()
-    pf_ns_nav.configure(tx.id,snap,tx.operation=="place" and original.off_mesh==true)
+    local _,snap=pf_ns_nav.flags()
+    pf_ns_nav.configure(tx.id,snap,tx.owned and tx.operation=="place" and original.off_mesh==true)
     if S.dialog then S.dialog:HideDialog() end
     local queued=pf_ns_placement.defer_start(function()
         local bounds={min=vector():set(-.26,0,-.26),max=vector():set(.26,1.8,.26),pivot=vector():set(0,0,0)}
         local ok=pf_ns_placement.begin({section=tx.section,title="pf_ns_title",source_object_id=tx.id,
             bounds=bounds,initial_pose=tx.last_pose,keep_source_visible=true,upright=true,check_collision=false,
             authorized=function() return allowed() and object:alive() end,
-            on_input=I.input,on_pose=I.live,on_finish=I.finish,on_confirm=I.confirm,
-            resolve_pose=function(position,rotation,confirming)
+            on_input=I.input,input_hint=I.input_hint,on_pose=I.live,on_finish=I.finish,on_confirm=I.confirm,
+            resolve_pose=function(position,rotation,fixed_vertex)
                 local _,_,offmesh=pf_ns_nav.flags()
                 local item=b.get_route_adapter().get_state(tx.pose)
                 if offmesh and not I.selectable(item,object,true) then return position,nil,nil,false,"pf_ns_static_only" end
-                return pf_ns_nav.resolve(position,rotation,confirming,original)
+                return pf_ns_nav.resolve(position,original,fixed_vertex)
             end})
         if not ok then I.finish(false,"start_failed");status("pf_ns_start_failed") end
     end,function() I.finish(false,"start_failed") end)
@@ -235,17 +307,27 @@ function place(id,operation,index,wait_seconds)
     return true
 end
 function placement_frame()
-    if not S.tx or not S.tx.last_pose then return end
-    pf_ns_nav.update(S.tx.last_pose.position)
-    if not S.tx.route_drawn then pf_ns_nav.draw_route(I.record());S.tx.route_drawn=true end
+    local tx=S.tx
+    if not tx or not tx.last_pose then return end
+    local now=time_global()
+    if now>=(tx.next_pose_check or 0) then
+        tx.next_pose_check=now+100
+        local object=level.object_by_id(tx.id)
+        local b=I.backend()
+        tx.pose_ready=b.ready_remark_object(object,tx.owned)==true and b.weapon_transition_stable(object)
+    end
+    pf_ns_nav.update(tx.last_pose.position)
+    if not tx.route_drawn then pf_ns_nav.draw_route(I.record());tx.route_drawn=true end
 end
 function placement_status()
-    if not S.tx then return "" end
+    local tx=S.tx
+    if not tx then return "" end
     local grid,snap,offmesh=pf_ns_nav.flags()
-    return "\\n"..I.text("pf_ns_poses")..": "..tostring(S.tx.pose).."\\n"..
-        I.text(grid and "pf_ns_grid_on" or "pf_ns_grid_off").." | "..
-        I.text(snap and "pf_ns_snap_on" or "pf_ns_snap_off").."\\n"..
-        I.text(offmesh and "pf_ns_offmesh_on" or "pf_ns_offmesh_off")
+    local mode=offmesh and "pf_ns_offmesh_on" or snap and "pf_ns_snap_on" or "pf_ns_snap_off"
+    local pose_id="pf_ns_pose_"..tx.pose
+    local pose_text=I.text(pose_id)
+    return "\\n"..I.text("pf_ns_pose_label").."  "..(pose_text~=pose_id and pose_text or tx.pose).."\\n"..
+        I.text(grid and "pf_ns_grid_on" or "pf_ns_grid_off").." | "..I.text(mode)
 end
 function open(mode)
     if not allowed() or not db.actor or S.tx or pf_runtime_editor.is_active() then return false end
@@ -263,7 +345,7 @@ function close()
     if not S.tx and db.actor and alife() then I.backend().restore_all_existing_previews() end
 end
 function spawn(profile)
-    if not allowed() or S.tx or not profile then return false end
+    if not allowed() or S.tx or S.pending or not profile then return false end
     if profile.risk~="generic" then
         if S.confirm_profile~=profile.wrapper or time_global()>(S.confirm_until or 0) then
             S.confirm_profile=profile.wrapper;S.confirm_until=time_global()+5000
@@ -275,24 +357,44 @@ function spawn(profile)
     record.scene_static_owner=true;I.backend().put_record(record)
     local removed=I.copy(record);removed.pending_delete=true;removed.delete_after=time_global()+5000
     I.changed(removed,I.copy(record))
-    S.id=record.id;S.mode="npcs";S.pending={id=record.id,deadline=time_global()+10000}
+    S.id=record.id;S.point=nil;S.mode="npcs";S.pending={id=record.id,deadline=time_global()+10000}
     status("pf_ns_preparing");I.refresh();return true
+end
+function parse_wait(value)
+    if type(value)=="string" then value=value:gsub(",",".") end
+    local seconds=tonumber(value)
+    if seconds and seconds>=.1 and seconds<=3600 then return seconds end
+end
+function route_playing(route)
+    return route and (route.status=="walking" or route.status=="waiting") or false
 end
 function route_action(action,index,value)
     if not allowed() or S.tx then return false end
-    local record=I.record();if not record then status("pf_ns_owned_only");return false end
-    local r=I.routes();local route=r.route(record,true)
-    if action=="start" then r.start(record,true)
-    elseif action=="pause" then r.pause_runtime(record,false)
+    local record=I.record()
+    if not record or record.pending_delete then status("pf_ns_owned_only");return false end
+    local r=I.routes();local route=r.route(record,false)
+    if not route or #route.points==0 then status("pf_ne_route_status_no_points");return false end
+    if action=="start" then
+        local b=I.backend()
+        if not b.route_feature_enabled() or record.off_mesh or route_playing(route) or
+            not b.ready_remark_object(level.object_by_id(record.id),true) or not r.start(record,true) then
+            status("pf_ns_not_ready");return false
+        end
+    elseif action=="pause" then
+        if not route_playing(route) or not r.pause_runtime(record,false) then return false end
     else
-        r.pause_runtime(record,true);local before=I.copy(record)
-        if action=="remove" and route.points[index] then table.remove(route.points,index);S.point=math.max(1,index-1)
-        elseif action=="wait" and route.points[index] then
-            local seconds=tonumber(value)
-            if not seconds or seconds~=seconds or seconds<.1 or seconds>3600 then status("pf_ns_bad_wait");return false end
-            route.points[index].wait_seconds=seconds
-        elseif action=="loop" then route.loop=not route.loop
-        else return false end
+        local point=route.points[index]
+        local seconds=action=="wait" and parse_wait(value)
+        if action=="wait" and not seconds then status("pf_ns_bad_wait");return false end
+        if action~="loop" and (not point or (action~="remove" and action~="wait")) then
+            status("pf_ns_select_point");return false
+        end
+        r.pause_runtime(record,true)
+        local before=I.copy(record)
+        if action=="remove" then
+            table.remove(route.points,index);S.point=#route.points>0 and math.max(1,index-1) or nil
+        elseif action=="wait" then point.wait_seconds=seconds
+        else route.loop=not route.loop end
         I.backend().put_record(record);I.changed(before,I.copy(record))
     end
     status("pf_ns_route_updated");I.refresh();return true
@@ -331,7 +433,7 @@ function I.update()
 end
 function I.load()
     if S.tx then pf_ns_placement.cancel("load") end
-    close();S.history={};S.future={};S.pending=nil;S.id=nil;S.profile=nil;S.reopen=nil
+    close();S.history={};S.future={};S.pending=nil;S.id=nil;S.profile=nil;S.point=nil;S.reopen=nil
     S.tool_actor=nil;S.tool_dev=nil;S.tool_pending=nil;S.next_tick=0
 end
 function on_game_start()

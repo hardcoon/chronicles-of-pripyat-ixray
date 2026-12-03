@@ -42,7 +42,7 @@ function pf_ns_window:__init() super()
     self:AddCallback("ns_list",ui_events.LIST_ITEM_SELECT,self.OnSelect,self)
     self.search=xml:InitEditBox("main:search",self)
     self.wait=xml:InitEditBox("main:wait",self);self.wait:SetText("5")
-    xml:InitTextWnd("main:wait_label",self)
+    self.wait_label=xml:InitTextWnd("main:wait_label",self)
     self.buttons={};self.page=1;self.rows={};self.filter="";self.last_mode=nil;self.category=1
     local definitions={npcs={12,34,120,"pf_ns_npcs"},profiles={138,34,120,"pf_ns_profiles"},
         poses={264,34,120,"pf_ns_poses"},routes={390,34,120,"pf_ns_routes"},
@@ -56,7 +56,7 @@ function pf_ns_window:__init() super()
         self:AddCallback("ns_"..name,ui_events.BUTTON_CLICKED,function() self:Command(action) end,self)
         self.buttons[name]=button
     end
-    self.actions={}
+    self.actions={};self.action_labels={}
     for n=1,7 do
         local button=xml:Init3tButton("main:action_"..n,self)
         self:Register(button,"ns_action_"..n)
@@ -108,14 +108,28 @@ function pf_ns_window:Refresh()
         table.sort(self.rows,function(a,b) return I.safe_text(a)<I.safe_text(b) end)
     end
     local pages=math.max(1,math.ceil(#self.rows/18));self.page=math.min(pages,math.max(1,self.page))
-    self.list:RemoveAll();self.visible_rows={}
+    local old_point=self.selected and self.selected.kind=="point" and self.selected.value
     self.rebuilding=true
+    self.list:RemoveAll();self.visible_rows={};self.selected=nil
     for index=(self.page-1)*18+1,math.min(self.page*18,#self.rows) do
-        local row=pf_ns_row(self.rows[index]);self.list:AddExistingItem(row);self.visible_rows[#self.visible_rows+1]=row
+        local item=self.rows[index]
+        local row=pf_ns_row(item);self.list:AddExistingItem(row);self.visible_rows[#self.visible_rows+1]=row
+        if (item.kind=="profile" and item.value==s.profile) or
+            (item.kind=="npc" and item.value.id==s.id) or
+            (item.kind=="point" and item.index==s.point) or
+            (item.kind=="pose" and item.value.name==s.pose) then
+            self.list:SetSelectedIndex(#self.visible_rows-1)
+            self.selected=item
+            if item.kind=="point" and item.value~=old_point then
+                self.wait:SetText(tostring(item.value.wait_seconds or 5))
+            end
+        end
     end
     self.rebuilding=false
     self.page_label:SetText(string.format("%d / %d",self.page,pages))
-    local enabled,snap,offmesh=pf_ns_nav.flags()
+    self.buttons.previous:Show(self.page>1);self.buttons.previous:Enable(self.page>1)
+    self.buttons.next:Show(self.page<pages);self.buttons.next:Enable(self.page<pages)
+    local enabled=pf_ns_nav.flags()
     self.buttons.grid:SetText(I.tr(enabled and "pf_ns_grid_on" or "pf_ns_grid_off"))
     self.buttons.category:Show(s.mode=="poses")
     self.buttons.category:SetText(I.tr("pf_ns_category_"..({"all","stand","sit","rest","actions"})[self.category]))
@@ -128,6 +142,7 @@ function pf_ns_window:OnSelect()
     self.selected=row.data
     local s=pf_ns_main.state()
     if row.data.kind=="npc" then
+        if s.id~=row.data.value.id then s.point=nil;self.wait:SetText("5") end
         s.id=row.data.value.id
         local transform=I.backend().target_transform(s.id)
         if transform then s.pose=transform.state end
@@ -153,27 +168,71 @@ function pf_ns_window:Details()
     end
     self.details:SetText(text:gsub("\n","\\n"))
     self.hint:SetText(I.tr("pf_ns_hint_"..s.mode))
-    if record then pf_ns_nav.draw_route(record) end
+    pf_ns_nav.set_target(object and s.id)
+    pf_ns_nav.draw_route(record)
+end
+function pf_ns_window:ActionLabels()
+    local s=pf_ns_main.state()
+    local b=I.backend()
+    local record=s.id and b.get_record(s.id)
+    local object=s.id and level.object_by_id(s.id)
+    local owned=record and not record.pending_delete
+    local alive=object and object:alive()
+    local ready=alive and (not record or owned) and b.ready_remark_object(object,record~=nil)==true
+    local selected=self.selected
+    local labels={}
+    local show_wait=false
+    self.clone_profile=nil
+    if s.mode=="profiles" then
+        if selected and selected.kind=="profile" and not s.pending then labels[1]="pf_ns_create" end
+    elseif s.mode=="poses" then
+        if ready then
+            local item=selected and selected.kind=="pose" and selected.value
+            if item and s.pose==item.name and b.state_weapon_compatible(object,item) and
+                b.weapon_transition_stable(object) then labels[1]="pf_ns_apply_pose" end
+            labels[2]="pf_ns_place"
+        end
+    elseif s.mode=="routes" then
+        local route=owned and record.route
+        local points=route and route.points or {}
+        local point=s.point and selected and selected.kind=="point" and points[s.point]
+        local valid_wait=pf_ns_main.parse_wait(self.wait:GetText())~=nil
+        local running=pf_ns_main.route_playing(route)
+        show_wait=owned and (point or ready and #points<64)
+        if ready and owned and #points<64 and valid_wait then labels[1]="pf_ns_add_point" end
+        if point then
+            if ready and valid_wait then labels[2]="pf_ns_move_point" end
+            if valid_wait then labels[3]="pf_ns_wait_apply" end
+            labels[4]="pf_ns_remove_point"
+        end
+        if #points>0 then
+            if ready and not running and not record.off_mesh and b.route_feature_enabled() then labels[5]="pf_ns_play_route" end
+            if running then labels[6]="pf_ns_pause_route" end
+            labels[7]=route.loop and "pf_ns_loop_on" or "pf_ns_loop_off"
+        end
+    else
+        if ready then labels[1]="pf_ns_place";labels[2]="pf_ns_poses" end
+        if owned then labels[3]="pf_ns_routes";labels[5]="pf_ns_remove" end
+        if alive and not s.pending then
+            self.clone_profile=b.profile_for_existing({id=s.id,record=record})
+            if self.clone_profile then labels[4]="pf_ns_clone" end
+        end
+    end
+    return labels,not not show_wait
 end
 function pf_ns_window:SetActions()
-    local s=pf_ns_main.state();local record=s.id and I.backend().get_record(s.id)
-    local object=s.id and level.object_by_id(s.id)
-    local ready=object and I.backend().ready_remark_object(object,record~=nil)
-    local labels={}
-    if s.mode=="profiles" then labels={"pf_ns_create"}
-    elseif s.mode=="poses" then labels={"pf_ns_apply_pose","pf_ns_place"}
-    elseif s.mode=="routes" then labels={"pf_ns_add_point","pf_ns_move_point","pf_ns_wait_apply","pf_ns_remove_point",
-        "pf_ns_play_route","pf_ns_pause_route",record and record.route and record.route.loop and "pf_ns_loop_on" or "pf_ns_loop_off"}
-    else labels={"pf_ns_place","pf_ns_poses","pf_ns_routes","pf_ns_clone","pf_ns_remove"} end
+    local labels,show_wait=self:ActionLabels()
     for n,button in ipairs(self.actions) do
-        button:Show(labels[n]~=nil);button:SetText(labels[n] and I.tr(labels[n]) or "")
-        local enabled=s.mode=="profiles" and s.profile~=nil or ready==true
-        if s.mode=="routes" then enabled=record~=nil and (n==3 or n==4 or n==6 or n==7 or ready==true) end
-        if s.mode=="npcs" and (n==3 or n==5) then enabled=record~=nil end
-        if s.mode=="npcs" and n==4 then enabled=object~=nil end
-        if s.mode=="poses" and n==1 then enabled=ready==true and s.pose~=nil end
-        button:Enable(enabled==true)
+        local label=labels[n]
+        button:Show(label~=nil);button:Enable(label~=nil)
+        if label~=self.action_labels[n] and label then button:SetText(I.tr(label)) end
+        self.action_labels[n]=label
     end
+    self.wait:Show(show_wait);self.wait_label:Show(show_wait)
+    local can_undo=pf_ns_main.can_undo(false)
+    local can_redo=pf_ns_main.can_undo(true)
+    self.buttons.undo:Show(can_undo);self.buttons.undo:Enable(can_undo)
+    self.buttons.redo:Show(can_redo);self.buttons.redo:Enable(can_redo)
 end
 function pf_ns_window:Command(action)
     local s=pf_ns_main.state()
@@ -191,12 +250,14 @@ function pf_ns_window:Command(action)
 end
 function pf_ns_window:Action(index)
     local s=pf_ns_main.state()
+    local labels=self:ActionLabels()
+    if not labels[index] then return end
     if s.mode=="profiles" then pf_ns_main.spawn(s.profile)
     elseif s.mode=="poses" then
         if index==1 then pf_ns_main.apply_pose(s.pose) else pf_ns_main.place(s.id) end
     elseif s.mode=="routes" then
-        if index==1 then pf_ns_main.place(s.id,"point_add",nil,tonumber(self.wait:GetText()))
-        elseif index==2 then pf_ns_main.place(s.id,"point_edit",s.point,tonumber(self.wait:GetText()))
+        if index==1 then pf_ns_main.place(s.id,"point_add",nil,self.wait:GetText())
+        elseif index==2 then pf_ns_main.place(s.id,"point_edit",s.point,self.wait:GetText())
         elseif index==3 then pf_ns_main.route_action("wait",s.point,self.wait:GetText())
         elseif index==4 then pf_ns_main.route_action("remove",s.point)
         elseif index==5 then pf_ns_main.route_action("start")
@@ -206,8 +267,7 @@ function pf_ns_window:Action(index)
     elseif index==2 then self:Command("poses")
     elseif index==3 then self:Command("routes")
     elseif index==4 then
-        local target={id=s.id,record=I.backend().get_record(s.id)}
-        pf_ns_main.spawn(I.backend().profile_for_existing(target))
+        pf_ns_main.spawn(self.clone_profile)
     elseif index==5 then pf_ns_main.remove() end
 end
 function pf_ns_window:OnKeyboard(key,action)
@@ -223,8 +283,13 @@ function pf_ns_window:Update()
     local s=pf_ns_main.state()
     local object=s.id and level.object_by_id(s.id)
     pf_ns_nav.update(object and object:position() or db.actor:position())
-    if s.mode=="routes" and time_global()>(self.next_details or 0) then
-        self.next_details=time_global()+500;self:Details()
+    local now=time_global()
+    if now>=(self.next_actions or 0) then
+        self.next_actions=now+250
+        self:SetActions()
+    end
+    if s.mode=="routes" and now>=(self.next_details or 0) then
+        self.next_details=now+500;self:Details()
     end
 end
 function create() return pf_ns_window() end
