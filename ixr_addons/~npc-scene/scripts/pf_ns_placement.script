@@ -310,7 +310,8 @@ local function render_preview(s,vertices,quaternion)
     local green,front,red=color(.3,.7,1),color(.55,.82,1),color(1,0,0)
     local blocked=s.colliding or s.error=="pf_ns_pose_obstructed"
     for i,pair in ipairs(geometry.edges) do
-        local is_front=i==1 or i==5 or i==9 or i==12
+        -- The NPC's forward axis is local +Z.
+        local is_front=i==4 or i==8 or i==10 or i==11
         draw_line(s.lines[i],vertices[pair[1]],vertices[pair[2]],
             blocked and red or (is_front and front or green))
     end
@@ -378,16 +379,19 @@ local function update_pose(s,confirming)
                 s.roll_offset*math.pi/180):multiply(quaternion)
             quaternion:normalize()
         end
-        position=geometry.sub(anchor,quaternion:rotate_vector(s.spec.bounds.pivot))
         rotation=quaternion:to_euler_angles()
+        if s.spec.upright then
+            local donor_yaw=rotation.y
+            quaternion=pf_runtime_editor_math.get_rotation_around(vector():set(0,1,0),donor_yaw)
+            -- The donor rotates local +Z towards -X for positive yaw.
+            -- NPC yaw measures atan2(direction.x, direction.z).
+            rotation=vector():set(0,-donor_yaw,0)
+        end
+        position=geometry.sub(anchor,quaternion:rotate_vector(s.spec.bounds.pivot))
         -- Keep the frame and controls that produced the last visible pose. Mode 3
         -- and its return to mode 2 use this exact frame, including a sloping surface.
         s.pose_frame={position=geometry.copy(cam_pos),direction=geometry.copy(cam_dir),distance=distance,
             normal=normal and geometry.copy(normal),offset=geometry.copy(s.offset),rotation=s.rotation_offset,tilt=s.tilt_offset,roll=s.roll_offset}
-    end
-    if s.spec.upright then
-        rotation=vector():set(0,rotation.y,0)
-        quaternion=pf_runtime_editor_math.RuntimeEditorQuaternion(rotation)
     end
     local nav_vertex,nav_game,nav_valid,nav_error
     if s.spec.resolve_pose then
@@ -563,8 +567,7 @@ local function begin_drag(s,key,command)
     local sensitivity=type(get_console)=="function" and get_console():get_float("mouse_sens_ui") or 1
     local dev=device()
     local scale_x=sensitivity*1024/(dev.width or 1024)
-    -- Turning a facing NPC follows screen-space motion in the opposite direction
-    -- to the donor's rotation offset.
+    -- Negate the donor's drag axis so the NPC placement outline follows the mouse.
     if command=="rotate" then scale_x=-scale_x end
     s.drag={key=key,command=command,x=0,y=0,
         scale_x=scale_x,scale_y=sensitivity*768/(dev.height or 768)}
@@ -627,9 +630,10 @@ function handle_input(event,key,action,dx,dy)
 end
 
 local function seed_existing_pose(s,pose)
-    -- Invert the donor's camera-yaw placement frame. ZXY Euler offsets reproduce
-    -- the installed pose, including tilt, roll, model pivot and base rotation.
-    local q=pf_runtime_editor_math.RuntimeEditorQuaternion(pose.rotation)
+    -- Recreate the donor frame from the NPC's stored world yaw.
+    local donor_rotation=pose.rotation
+    if s.spec.upright then donor_rotation=vector():set(0,-pose.rotation.y,0) end
+    local q=pf_runtime_editor_math.RuntimeEditorQuaternion(donor_rotation)
     local anchor=geometry.add(pose.position,q:rotate_vector(s.spec.bounds.pivot))
     s.camera_position=geometry.copy(device().cam_pos)
     s.camera_direction=geometry.copy(device().cam_dir)
@@ -638,9 +642,9 @@ local function seed_existing_pose(s,pose)
     local yaw=s.camera_direction:getH()
     local c,sn=math.cos(yaw),math.sin(yaw)
     s.offset=vector():set(delta.x*c+delta.z*sn,delta.y,-delta.x*sn+delta.z*c)
-    s.rotation_offset=(pose.rotation.y-yaw)*180/math.pi-s.spec.base_rotation
-    s.tilt_offset=pose.rotation.x*180/math.pi
-    s.roll_offset=pose.rotation.z*180/math.pi
+    s.rotation_offset=(donor_rotation.y-yaw)*180/math.pi-s.spec.base_rotation
+    s.tilt_offset=donor_rotation.x*180/math.pi
+    s.roll_offset=donor_rotation.z*180/math.pi
     s.align_surface=false
     s.state="ADV_CTRL"
 end
