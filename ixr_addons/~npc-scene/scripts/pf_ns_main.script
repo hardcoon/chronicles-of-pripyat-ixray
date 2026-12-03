@@ -2,6 +2,7 @@
 local S={registered=false,dialog=nil,mode="npcs",id=nil,profile=nil,pose="wait_trade",point=nil,
     tx=nil,history={},future={},pending=nil,next_tick=0,next_pending=0,tool_actor=nil,tool_dev=nil,tool_pending=nil}
 local I={}
+local physical_tolerance={horizontal_sq=.05*.05,vertical=.08,retry_distance=.06}
 
 function I.backend() return pf_npc_editor.scene_api() end
 function I.routes() return pf_npc_route_editor.scene_api(I.backend().get_route_adapter()) end
@@ -172,10 +173,24 @@ function I.input(command)
         if name then apply_pose(name) end
     end
 end
+function I.physically_displaced(actual,target)
+    local dx,dz=actual.x-target.x,actual.z-target.z
+    return dx*dx+dz*dz>physical_tolerance.horizontal_sq or
+        math.abs(actual.y-target.y)>physical_tolerance.vertical
+end
+function I.try_npc_position(object,target)
+    object:set_npc_position(target)
+    if not I.physically_displaced(object:position(),target) then return true end
+    -- The first activation sometimes corrects sideways during a small move.
+    -- Retry against the same physics rules once before declaring the point blocked.
+    object:set_npc_position(target)
+    return not I.physically_displaced(object:position(),target)
+end
 function I.live(pose,session)
     local tx=S.tx;if not tx then return end
     local object=level.object_by_id(tx.id)
     if not object or object:section()~=tx.section then error("NPC Scene target lost") end
+    tx.last_pose=pose
     if session.valid then
         -- A native teleport can adjust the character's position to resolve
         -- collisions and reset its animation controller. Remember our target
@@ -183,9 +198,26 @@ function I.live(pose,session)
         local target=pose.position
         local previous=tx.applied_position
         local dx,dy,dz=target.x-previous.x,target.y-previous.y,target.z-previous.z
-        if dx*dx+dy*dy+dz*dz>1e-10 then
-            object:set_npc_position(target)
+        local step_sq=dx*dx+dy*dy+dz*dz
+        if step_sq>1e-10 then
+            local blocked=tx.blocked_position
+            if blocked then
+                local distance=target:distance_to(blocked)
+                -- Continue fine adjustment on the accepted side of the obstruction.
+                -- Repeated tiny edits into the blocked point must not teleport again.
+                if distance<physical_tolerance.retry_distance and distance*distance<=step_sq then
+                    return false,"pf_ns_pose_obstructed"
+                end
+            end
+            local previous_actual=vector():set(object:position())
+            if not I.try_npc_position(object,target) then
+                tx.blocked_position=vector():set(target)
+                I.try_npc_position(object,previous_actual)
+                return false,"pf_ns_pose_obstructed"
+            end
             tx.applied_position:set(target)
+        elseif I.physically_displaced(object:position(),target) then
+            return false,"pf_ns_pose_obstructed"
         end
         local storage=db.storage[tx.id]
         local yaw=pose.rotation.y
@@ -199,7 +231,6 @@ function I.live(pose,session)
             object:set_desired_direction(direction);object:set_sight(look.direction,direction,true)
         end
     end
-    tx.last_pose=pose
 end
 function I.finish(confirmed,reason)
     local tx=S.tx;if not tx then return end
