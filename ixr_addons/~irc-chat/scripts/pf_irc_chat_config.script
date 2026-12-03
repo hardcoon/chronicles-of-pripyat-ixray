@@ -5,6 +5,10 @@ local RUNTIME_FILE = "pf_irc_chat_runtime.ltx"
 -- Disabling the mod therefore leaves profiles from those releases untouched.
 local USER_DIR_NAME = "pf_irc_chat_multichannel"
 local CURRENT_LOGIN_SCHEMA = 3
+local MAIN_PROFILE = "main-1"
+local WSS_PROFILE = "main-3-wss"
+local PROFILE_ALIASES = { primary = MAIN_PROFILE, backup = "main-2", localhost = "local-4" }
+local PROFILE_ORDER = { [MAIN_PROFILE] = 1, ["main-2"] = 2, [WSS_PROFILE] = 3, ["local-4"] = 4 }
 
 local ffi_ok, ffi = pcall(require, "ffi")
 local lfs_ok, lfs = pcall(require, "lfs")
@@ -311,7 +315,7 @@ local function create_settings_from_defaults(defaults)
         use_ipv6 = bool_value(general.use_ipv6, false),
         display = display_values(general),
         auto_login = bool_value(general.auto_login, false),
-        active_profile = trim(general.active_profile) ~= "" and trim(general.active_profile) or "001",
+        active_profile = trim(general.active_profile) ~= "" and trim(general.active_profile) or MAIN_PROFILE,
         login_schema = CURRENT_LOGIN_SCHEMA,
         notify_public_messages = bool_value(general.notify_public_messages, true),
         sound_public_messages = bool_value(general.sound_public_messages, false),
@@ -343,6 +347,12 @@ local function obsolete_bundled_profile_kind(name, values, channel_values)
     return nil
 end
 
+local function upgraded_profile_name(name, user)
+    local replacement = PROFILE_ALIASES[name]
+    if replacement and not user["profile_" .. replacement] then return replacement end
+    return name
+end
+
 local function merge_user_settings(default_settings, user)
     if not user then return default_settings, true end
     local general = user.general or {}
@@ -364,8 +374,15 @@ local function merge_user_settings(default_settings, user)
         tonumber(general.history_window_messages) or default_settings.history_window_messages or 150))
     default_settings.store_private_history = bool_value(
         general.store_private_history, default_settings.store_private_history)
-    if trim(general.active_profile) ~= "" then default_settings.active_profile = trim(general.active_profile) end
-    for name, value in pairs(user.deleted_profiles or {}) do
+    local migrated_profiles = false
+    local active_profile = trim(general.active_profile):lower()
+    if active_profile ~= "" then
+        default_settings.active_profile = upgraded_profile_name(active_profile, user)
+        migrated_profiles = default_settings.active_profile ~= active_profile
+    end
+    for stored_name, value in pairs(user.deleted_profiles or {}) do
+        local name = upgraded_profile_name(stored_name, user)
+        migrated_profiles = migrated_profiles or name ~= stored_name
         if bool_value(value, false) and
             (not default_settings.profiles[name] or default_settings.profiles[name].deletable ~= false) then
             default_settings.deleted_profiles[name] = true
@@ -374,17 +391,19 @@ local function merge_user_settings(default_settings, user)
     end
     local removed_obsolete_profile = false
     for section, values in pairs(user) do
-        local name = section:match("^profile_(.+)$")
-        if name and not name:match("_default$") then
-            local obsolete_kind = obsolete_bundled_profile_kind(
-                name, values, user["channels_" .. name])
+        local stored_name = section:match("^profile_(.+)$")
+        if stored_name and not stored_name:match("_default$") then
+            local name = upgraded_profile_name(stored_name, user)
+            migrated_profiles = migrated_profiles or name ~= stored_name
+            local channel_values = user["channels_" .. stored_name]
+            local obsolete_kind = obsolete_bundled_profile_kind(stored_name, values, channel_values)
             if obsolete_kind then
                 removed_obsolete_profile = true
                 if obsolete_kind == "legacy_primary" then
-                    local primary = default_settings.profiles.primary
+                    local primary = default_settings.profiles[MAIN_PROFILE]
                     if primary and trim(primary.nick) == "" then primary.nick = trim(values.nick) end
                     if trim(default_settings.active_profile):lower() == "001" then
-                        default_settings.active_profile = "primary"
+                        default_settings.active_profile = MAIN_PROFILE
                     end
                 end
             elseif not default_settings.deleted_profiles[name] then
@@ -392,7 +411,8 @@ local function merge_user_settings(default_settings, user)
                 for key, value in pairs(values) do source[key] = value end
                 local bundled_profile = default_settings.profiles[name]
                 if trim(source.history_namespace) == "" and bundled_profile then
-                    source.history_namespace = bundled_profile.history_namespace
+                    source.history_namespace = bundled_profile.deletable == false and
+                        bundled_profile.history_namespace or stored_name
                 end
                 if bundled_profile and bundled_profile.deletable == false then
                     source.deletable = false
@@ -400,7 +420,6 @@ local function merge_user_settings(default_settings, user)
                 if source.deletable == nil and default_settings.profiles[name] then
                     source.deletable = default_settings.profiles[name].deletable
                 end
-                local channel_values = user["channels_" .. name]
                 if channel_values then
                     source.channels = {}
                     local count = math.max(0, math.min(16, tonumber(channel_values.count) or 0))
@@ -460,9 +479,21 @@ local function merge_user_settings(default_settings, user)
             if trim(profile.nick):lower() == "stalker" then profile.nick = "" end
         end
     end
+    local primary, wss = default_settings.profiles[MAIN_PROFILE], default_settings.profiles[WSS_PROFILE]
+    if primary and wss and not user["profile_" .. WSS_PROFILE] then
+        wss.nick = primary.nick
+        local required = wss.channels[1]
+        for _, channel in ipairs(primary.channels) do
+            if required and irc_casefold(channel.name) == irc_casefold(required.name) then
+                wss.channels[1] = copy_channel(channel)
+                break
+            end
+        end
+        migrated_profiles = true
+    end
     default_settings.login_schema = CURRENT_LOGIN_SCHEMA
     return default_settings, stored_schema < CURRENT_LOGIN_SCHEMA or removed_obsolete_profile or
-        missing_auto_login
+        missing_auto_login or migrated_profiles
 end
 
 function load_settings(force)
@@ -474,7 +505,7 @@ function load_settings(force)
     local rewrite = false
     settings, rewrite = merge_user_settings(settings, user)
     if not settings.profiles[settings.active_profile] then
-        settings.active_profile = settings.profiles.primary and "primary" or next(settings.profiles) or "primary"
+        settings.active_profile = settings.profiles[MAIN_PROFILE] and MAIN_PROFILE or next(settings.profiles) or MAIN_PROFILE
     end
     settings_cache = settings
     if not user or rewrite then write_atomic(profiles_path, serialize_settings(settings)) end
@@ -544,10 +575,9 @@ function list_profiles()
     local settings = load_settings()
     local result = {}
     if settings then for name in pairs(settings.profiles) do table.insert(result, name) end end
-    local preferred_order = { primary = 1, backup = 2 }
     table.sort(result, function(left, right)
-        local left_rank = preferred_order[left] or 3
-        local right_rank = preferred_order[right] or 3
+        local left_rank = PROFILE_ORDER[left] or 5
+        local right_rank = PROFILE_ORDER[right] or 5
         if left_rank ~= right_rank then return left_rank < right_rank end
         return left < right
     end)
@@ -583,7 +613,7 @@ function delete_profile(name)
         local names = {}
         for profile_name in pairs(settings.profiles) do table.insert(names, profile_name) end
         table.sort(names)
-        settings.active_profile = settings.profiles.primary and "primary" or names[1]
+        settings.active_profile = settings.profiles[MAIN_PROFILE] and MAIN_PROFILE or names[1]
     end
     if not settings.active_profile then return false, "profile_last" end
     local ok, save_error = save_settings(settings)
@@ -742,13 +772,6 @@ local function notification_exception_location(profile_name, kind, target)
     return "profile_" .. profile_name, kind .. "_" .. notification_key_part(target)
 end
 
-local function load_notification_exceptions(force)
-    if notification_exceptions_cache and not force then return notification_exceptions_cache end
-    init_paths()
-    notification_exceptions_cache = parse_ltx(notification_exceptions_path) or {}
-    return notification_exceptions_cache
-end
-
 local function save_notification_exceptions()
     local sections = {}
     for section, values in pairs(notification_exceptions_cache or {}) do
@@ -767,6 +790,30 @@ local function save_notification_exceptions()
         lines[#lines + 1] = ""
     end
     return write_atomic(notification_exceptions_path, table.concat(lines, "\r\n"))
+end
+
+local function load_notification_exceptions(force)
+    if notification_exceptions_cache and not force then return notification_exceptions_cache end
+    init_paths()
+    notification_exceptions_cache = parse_ltx(notification_exceptions_path) or {}
+    local settings = load_settings()
+    local migrated = false
+    for previous, name in pairs(PROFILE_ALIASES) do
+        local section = "profile_" .. previous
+        local stored = notification_exceptions_cache[section]
+        if stored and settings and not settings.profiles[previous] and settings.profiles[name] then
+            local canonical = "profile_" .. name
+            local values = notification_exceptions_cache[canonical] or {}
+            for key, value in pairs(stored) do
+                if values[key] == nil then values[key] = value end
+            end
+            notification_exceptions_cache[canonical] = values
+            notification_exceptions_cache[section] = nil
+            migrated = true
+        end
+    end
+    if migrated then save_notification_exceptions() end
+    return notification_exceptions_cache
 end
 
 function is_conversation_notifications_disabled(profile_name, kind, target)
