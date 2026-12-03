@@ -11,8 +11,8 @@ A standalone S.T.A.L.K.E.R. project about exploring Greater Pripyat, finding wha
 | Engine | Modified IX-Ray |
 | Installation | Standalone |
 | Original release | August 27, 2026 |
-| Current game build | `2026.12.02-dev.134` |
-| Launcher | `1.6.3` |
+| Current game build | `2026.12.03-dev.135` |
+| Launcher | `1.6.4` (GitHub), `1.6.3` (Gitea) |
 | Optional Winter addon | `1.72` — installed separately through the launcher |
 
 [Download the launcher](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases/download/dev-2026.08.26.1/ChroniclesLauncher.exe) · [Official AP-PRO thread](https://ap-pro.ru/forums/topic/15193-chronicles-of-pripyat/) · [Screenshots](https://disk.yandex.ru/d/tP9oWk9lmLc-Wg)

@@ -9,6 +9,18 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
+<summary>2026.12.03-dev.135</summary>
+
+Updated the NPC and scene editor's placement hints in all four languages.
+
+- Changed (English): `ixr_addons/~npc-scene/configs/text/eng/st_pf_ns.xml`.
+- Changed (Russian): `ixr_addons/~npc-scene/configs/text/rus/st_pf_ns.xml`.
+- Changed (French): `ixr_addons/~pf-french/configs/text/fra/st_pf_ns.xml`.
+- Changed (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/st_pf_ns.xml`.
+
+</details>
+
+<details>
 <summary>2026.12.02-dev.134</summary>
 
 This update adds strings for the flat TV screen, the developer-only faction relations editor, the vehicle radio key hint, the indoor pseudo HDR toggle, and the 3D scopes toggle.
