@@ -6,7 +6,8 @@ local registered=false
 local restored=false
 local RADIO_HINT_HOLD_MS = 5000
 local RADIO_HINT_FADE_MS = 2000 -- Standard dynamic HUD fade duration.
-local radio_hint = { alpha = 0 }
+local RADIO_HINT_STATIC = "pf_vehicle_radio_hint"
+local radio_hint = {}
 
 local function reload_key_label(bindings)
     -- Letter key names use the physical assignment, even under a non-Latin layout.
@@ -27,79 +28,66 @@ local function reload_key_label(bindings)
     return letters[bindings] or bindings
 end
 
-class "pf_vehicle_radio_hint" (CUIScriptWnd)
-
-function pf_vehicle_radio_hint:__init() super()
-    local xml = CScriptXmlInit()
-    xml:ParseFile("car_panel.xml")
-    local panel = CUIWindow()
-    xml:InitWindow("car_panel:car_static", 0, panel)
-    local pos = panel:GetWndPos()
-    -- Keep the right inset proportional to the active car panel.
-    local width = panel:GetWidth() * 0.94
-    local y, height = pos.y - 10, 16
-
-    self:SetWndRect(Frect():set(pos.x, y, pos.x + width, y + height))
-    self:SetAutoDelete(true)
-    self:Show(true)
-    self:Enable(false)
-
-    local label = CUITextWnd()
-    label:SetWndRect(Frect():set(0, 0, width, height))
-    label:SetFont(GetFontArial14())
-    label:Show(false)
-    label:SetTextAlignment(1) -- right
-    label:SetVTextAlignment(1) -- center
-    label:SetAutoDelete(true)
-    self:AttachChild(label)
-    self.label = label
-end
-
-function pf_vehicle_radio_hint:Update()
-    CUIScriptWnd.Update(self)
-    radio_hint.last_frame = device().frame
-    local alpha = radio_hint.alpha
-    if alpha ~= self.alpha then
-        self.alpha = alpha
-        self.label:SetTextColor(GetARGB(alpha, 142, 141, 135))
-        self.label:Show(alpha ~= 0)
-    end
-    if alpha == 0 then return end
-
-    local keys = game.translate_string("pf_hf_key_reload")
-    local template = game.translate_string("pf_vehicle_radio_hint")
-    if keys ~= self.keys or template ~= self.template then
-        self.keys, self.template = keys, template
-        self.label:SetText(template:format(reload_key_label(keys)))
-    end
+local function clear_radio_hint()
+    radio_hint.fade_at = nil
+    if not level.present() then return end
+    local hud = get_hud()
+    if hud then hud:RemoveCustomStatic(RADIO_HINT_STATIC) end
 end
 
 local function update_radio_hint(car_id)
     if radio_hint.car_id ~= car_id then
+        clear_radio_hint()
         radio_hint.car_id = car_id
         radio_hint.fade_at = car_id and time_global() + RADIO_HINT_HOLD_MS
     end
+    if not radio_hint.fade_at then return end
 
-    local alpha = 0
-    if radio_hint.fade_at then
-        local elapsed = time_global() - radio_hint.fade_at
-        if elapsed < RADIO_HINT_FADE_MS then
-            alpha = math.floor(255 * (1 - math.max(0, elapsed) / RADIO_HINT_FADE_MS) + 0.5)
-        else
-            radio_hint.fade_at = nil
-        end
+    local elapsed = time_global() - radio_hint.fade_at
+    if elapsed >= RADIO_HINT_FADE_MS then
+        clear_radio_hint()
+        return
     end
-    radio_hint.alpha = alpha
-    if alpha == 0 then return end
 
-    -- The HUD owns the window. It stops calling Update when that HUD is rebuilt.
-    local frame = device().frame
-    if radio_hint.last_frame == frame or radio_hint.last_frame == frame - 1 then return end
-    local main = ActorMenu.get_maingame()
-    if not main then return end
-    local hint = pf_vehicle_radio_hint()
-    main:AttachChild(hint)
-    hint:Update()
+    local hud = get_hud()
+    if not hud then return end
+
+    -- The engine owns this named static across Lua reloads. Its TTL also
+    -- removes it if there is no actor callback to clear the hint.
+    local hint = hud:GetCustomStatic(RADIO_HINT_STATIC)
+    local created = not hint
+    if created then
+        local remaining_seconds = (RADIO_HINT_FADE_MS - elapsed) / 1000
+        hint = hud:AddCustomStatic(RADIO_HINT_STATIC, true, remaining_seconds)
+    end
+    local label = hint:wnd()
+    local screen = device()
+    if created or screen.width ~= radio_hint.width or screen.height ~= radio_hint.height then
+        local xml = CScriptXmlInit()
+        xml:ParseFile("car_panel.xml")
+        local panel = CUIWindow()
+        xml:InitWindow("car_panel:car_static", 0, panel)
+        local pos = panel:GetWndPos()
+        local width = panel:GetWidth() * 0.94
+        local y = pos.y - 10
+        label:SetWndRect(Frect():set(pos.x, y, pos.x + width, y + 16))
+        radio_hint.width, radio_hint.height = screen.width, screen.height
+    end
+
+    local alpha = math.floor(255 * (1 - math.max(0, elapsed) / RADIO_HINT_FADE_MS) + 0.5)
+    if created or alpha ~= radio_hint.alpha then
+        label:SetTextColor(alpha, 142, 141, 135)
+        radio_hint.alpha = alpha
+    end
+    local shown = alpha ~= 0 and get_console():get_bool("hud_draw")
+    if label:IsShown() ~= shown then label:Show(shown) end
+
+    local keys = game.translate_string("pf_hf_key_reload")
+    local template = game.translate_string(RADIO_HINT_STATIC)
+    if created or keys ~= radio_hint.keys or template ~= radio_hint.template then
+        label:SetText(template:format(reload_key_label(keys)))
+        radio_hint.keys, radio_hint.template = keys, template
+    end
 end
 
 local function is_car(object)
@@ -225,7 +213,8 @@ function update()
     end
 end
 local function on_load()
-    update_radio_hint(nil)
+    radio_hint.car_id = nil
+    clear_radio_hint()
     stop_all()
     if not restored then data={} end
     restored=false
