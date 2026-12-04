@@ -17,6 +17,10 @@ vf     _main (v_model v)
     vf o;
 
 	o.hpos = mul(m_WVP, v.P);
+#ifdef PF_HF_GLASS_TAA_JITTER
+    // Match the projected position of the TV housing.
+    o.hpos.xy += m_taa_jitter.xy * o.hpos.w;
+#endif
     o.tc0 = v.tc.xy;
 	o.T = mul(m_W, v.T).xyz;
 	o.B = mul(m_W, v.B).xyz;
