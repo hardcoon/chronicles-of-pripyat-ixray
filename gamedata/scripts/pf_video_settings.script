@@ -75,10 +75,12 @@ local QUALITY_KEYS = {
     "rs_far_view_profile", "r4_full_detail_distance_scale",
 }
 
--- Keep the manually selected R4 distance when loading a graphics preset.
-local function execute_preset(dialog, token)
+local function selected_ultra_view(dialog)
     local far_view = dialog.farViewProfile
-    local keep_ultra = far_view and far_view:CurrentID() == 7
+    return far_view and far_view:CurrentID() == 7
+end
+
+local function execute_preset(token, keep_ultra)
     local console = get_console()
     console:execute("_preset " .. token)
     if keep_ultra then
@@ -124,6 +126,7 @@ function set_current_preset(dialog)
     dialog.pf_queued_preset = nil
     dialog.pf_preset_token = nil
     dialog.pf_applied_preset_snapshot = nil
+    dialog.pf_kept_ultra = nil
     init_preset_list(dialog.combo_preset, get_console():get_token("_preset"))
 end
 
@@ -137,8 +140,13 @@ function update_preset(dialog)
     if not id then return end
     dialog.pf_queued_preset = nil
     local snapshot = snapshot_quality()
+    local previous = string.lower(dialog.pf_preset_token or snapshot.token or "")
+    local low_default = previous == "low" or previous == "minimum"
+    -- Ultra from Low is a preset default. Keep a custom Ultra selection
+    -- through any further previews, including a preview of Low.
+    local keep_ultra = selected_ultra_view(dialog) and (dialog.pf_kept_ultra or not low_default)
     local ok, why = pcall(function()
-        execute_preset(dialog, PRESETS[id])
+        execute_preset(PRESETS[id], keep_ultra)
         local opt = COptionsManager()
         opt:SetCurrentValues(QUALITY_GROUP)
         -- Manual edits must be compared with this preset, not with the values
@@ -153,6 +161,7 @@ function update_preset(dialog)
         return
     end
     dialog.pf_preset_token = PRESETS[id]
+    dialog.pf_kept_ultra = keep_ultra
     dialog.combo_preset:SetCurrentIdx(id - 1)
     dialog.combo_preset:SetText(game.translate_string(PRESETS[id]))
     dialog:UpdateDependControls()
@@ -162,7 +171,7 @@ function apply_preset(dialog)
     local token = dialog.pf_preset_token
     if not token then return end
     dialog.pf_applied_preset_snapshot = dialog.pf_applied_preset_snapshot or snapshot_quality()
-    execute_preset(dialog, token)
+    execute_preset(token, selected_ultra_view(dialog))
     dialog.pf_preset_token = nil
 end
 
@@ -174,6 +183,7 @@ function finish_preset(dialog)
     dialog.pf_queued_preset = nil
     dialog.pf_preset_token = nil
     dialog.pf_applied_preset_snapshot = nil
+    dialog.pf_kept_ultra = nil
 end
 
 function rollback_preset(dialog)
