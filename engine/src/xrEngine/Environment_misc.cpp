@@ -11,6 +11,143 @@
 #include "../xrServerEntities/LevelGameDef.h"
 #include "../xrServerEntities/ShapeData.h"
 
+// COP_ENGINE_PATCH: COP-ENG-309
+// The active season owns all weather effects. The other season supplies only
+// the camera and visual fog distances, sampled on its own weather timeline.
+class PFFarViewWeather
+{
+public:
+	struct Range
+	{
+		float camera;
+		float fog;
+	};
+
+	struct Key
+	{
+		float time;
+		Range range;
+	};
+
+	using Track = xr_vector<Key>;
+
+	const bool winter = FS.exist("$game_config$", "pf_winter_pressure.ltx") != nullptr;
+
+	PFFarViewWeather()
+	{
+		string_path path;
+		if (!FS.exist(path, "$game_config$", "environment\\pf_far_view_ranges.ltx"))
+			return;
+
+		CInifile* config = CInifile::Create(path);
+		const char* prefix = winter ? "regular_" : "winter_";
+		const size_t prefix_length = strlen(prefix);
+		for (const auto* section : config->sections())
+		{
+			const char* name = section->Name.c_str();
+			if (strncmp(name, prefix, prefix_length) != 0)
+				continue;
+
+			Track track;
+			for (const auto& entry : section->Data)
+			{
+				int hour, minute, second;
+				if (sscanf(entry.first.c_str(), "%d:%d:%d", &hour, &minute, &second) != 3 ||
+					hour < 0 || hour >= 24 || minute < 0 || minute >= 60 || second < 0 || second >= 60)
+					continue;
+				const Fvector2 distances = config->r_fvector2(name, entry.first.c_str());
+				if (distances.x > 0.f && distances.y > 0.f && _valid(distances.x) && _valid(distances.y))
+					track.push_back({float(hour * 3600 + minute * 60 + second), {distances.x, distances.y}});
+			}
+			if (track.empty())
+				continue;
+			std::sort(track.begin(), track.end(), [](const Key& a, const Key& b) { return a.time < b.time; });
+			tracks.emplace(shared_str(name + prefix_length), std::move(track));
+		}
+		CInifile::Destroy(config);
+	}
+
+	const Track* find_track(const char* weather) const
+	{
+		const auto track = tracks.find(shared_str(weather));
+		return track == tracks.end() ? nullptr : &track->second;
+	}
+
+	void bind(const CEnvDescriptor& descriptor, const Track& track, bool cycle)
+	{
+		descriptors.emplace(&descriptor, Reference{&track, sample(track, descriptor.exec_time_loaded, cycle)});
+	}
+
+	void copy(const CEnvDescriptor& destination, const CEnvDescriptor& source)
+	{
+		const auto reference = descriptors.find(&source);
+		if (reference != descriptors.end())
+			descriptors.insert_or_assign(&destination, reference->second);
+		else
+			descriptors.erase(&destination);
+	}
+
+	Range blend(const CEnvDescriptor& a, const CEnvDescriptor& b, float weight, float game_time, bool cycle) const
+	{
+		const auto from = descriptors.find(&a);
+		const auto to = descriptors.find(&b);
+		if (cycle && from != descriptors.end() && to != descriptors.end() &&
+			from->second.track == to->second.track)
+			return sample(*from->second.track, game_time, true);
+
+		const Range first = from != descriptors.end() ? from->second.range : Range{a.far_plane, a.fog_distance};
+		const Range second = to != descriptors.end() ? to->second.range : Range{b.far_plane, b.fog_distance};
+		return interpolate(first, second, weight);
+	}
+
+private:
+	struct Reference
+	{
+		const Track* track;
+		Range range;
+	};
+
+	xr_map<shared_str, Track> tracks;
+	xr_map<const CEnvDescriptor*, Reference> descriptors;
+
+	static Range interpolate(Range a, Range b, float weight)
+	{
+		return {(1.f - weight) * a.camera + weight * b.camera,
+			(1.f - weight) * a.fog + weight * b.fog};
+	}
+
+	static Range sample(const Track& track, float time, bool cycle)
+	{
+		if (track.size() == 1 || (!cycle && time <= track.front().time))
+			return track.front().range;
+		if (!cycle && time >= track.back().time)
+			return track.back().range;
+
+		const auto next = std::upper_bound(track.begin(), track.end(), time,
+			[](float when, const Key& key) { return when < key.time; });
+		const Key& a = next == track.begin() ? track.back() : *(next - 1);
+		const Key& b = next == track.end() ? track.front() : *next;
+		const float span = b.time - a.time + (b.time < a.time ? 86400.f : 0.f);
+		const float elapsed = time - a.time + (time < a.time ? 86400.f : 0.f);
+		return interpolate(a.range, b.range, elapsed / span);
+	}
+};
+
+PFFarViewFogBand psFarViewSeasonalFog{};
+
+void CEnvironment::copy_weather_descriptor(CEnvDescriptor& destination, const CEnvDescriptor& source)
+{
+	destination.copy(source);
+	if (m_farViewWeather)
+		m_farViewWeather->copy(destination, source);
+}
+
+void CEnvironment::destroy_far_view_weather()
+{
+	psFarViewSeasonalFog = {};
+	xr_delete(m_farViewWeather);
+}
+
 void CEnvModifier::load	(IReader* fs, u32 version)
 {
 	use_flags.one					();
@@ -566,8 +703,19 @@ void CEnvDescriptorMixer::lerp	(CEnvironment* Env, CEnvDescriptor& A, CEnvDescri
 	// COP_ENGINE_PATCH: COP-ENG-014
 	// The performance-standard profile reproduces the visual reach of a 0.65
 	// slider without writing to psVisDistance or changing gameplay fog values.
-	const float camera_distance_scale = far_view_profile_active ?
+	// COP_ENGINE_PATCH: COP-ENG-309
+	auto* ranges = Env->m_farViewWeather;
+	const bool winter = ranges && ranges->winter;
+	const bool ultra = far_view_profile_active && psFarViewProfile == PF_FAR_VIEW_ULTRA_PERFORMANCE;
+	const bool winter_original = far_view_profile_active && winter && psFarViewProfile == PF_FAR_VIEW_STANDARD_PERFORMANCE;
+	const bool winter_increased = far_view_profile_active && winter && psFarViewProfile == PF_FAR_VIEW_WEATHER;
+	const float camera_distance_scale = far_view_profile_active && !winter_original ?
 		PFFarViewDistanceScale(psFarViewProfile) : 1.f;
+	PFFarViewWeather::Range visual_distances = {
+		fi*A.far_plane + f*B.far_plane, fi*A.fog_distance + f*B.fog_distance
+	};
+	if (ranges && ((ultra && !winter) || winter_increased))
+		visual_distances = ranges->blend(A, B, f, Env->GetGameTime(), !Env->IsWFXPlaying());
 
 //.	far_plane				=	(fi*A.far_plane + f*B.far_plane + Mdf.far_plane)*psVisDistance*modif_power;
 	if (!far_view_profile_active)
@@ -581,9 +729,9 @@ void CEnvDescriptorMixer::lerp	(CEnvironment* Env, CEnvDescriptor& A, CEnvDescri
 	else
 	{
 		if(Mdf.use_flags.test(eViewDist))
-			far_plane				=	(fi*A.far_plane + f*B.far_plane + Mdf.far_plane)*modif_power*camera_distance_scale + camera_distance_extension;
+			far_plane				=	(visual_distances.camera + Mdf.far_plane)*modif_power*camera_distance_scale + camera_distance_extension;
 		else
-			far_plane				=	(fi*A.far_plane + f*B.far_plane)*camera_distance_scale + camera_distance_extension;
+			far_plane				=	visual_distances.camera*camera_distance_scale + camera_distance_extension;
 	}
 	
 //.	fog_color.lerp			(A.fog_color,B.fog_color,f).add(Mdf.fog_color).mul(modif_power);
@@ -606,6 +754,15 @@ void CEnvDescriptorMixer::lerp	(CEnvironment* Env, CEnvDescriptor& A, CEnvDescri
 		fog_distance			=	(fi*A.fog_distance + f*B.fog_distance);
 	fog_near				=	(1.0f - fog_density)*0.85f * fog_distance;
 	fog_far					=	0.99f * fog_distance;
+	psFarViewSeasonalFog.profile = PF_FAR_VIEW_STANDARD;
+	if (ultra || winter_original || winter_increased)
+	{
+		psFarViewSeasonalFog = {
+			psFarViewProfile,
+			(1.f - fog_density) * 0.85f * visual_distances.fog * camera_distance_scale,
+			0.99f * visual_distances.fog * camera_distance_scale
+		};
+	}
 	
 	rain_density = rain_fi * A.rain_density + rain_f * B.rain_density;
 	rain_color.lerp(A.rain_color, B.rain_color, rain_f);
@@ -800,6 +957,7 @@ void CEnvironment::load_weathers()
 
         *ext = '\0';
         EnvVec& env = WeatherCycles[fn];
+        const auto* range_track = m_farViewWeather->find_track(fn);
         *ext = '.';
 
         string_path file_name;
@@ -817,6 +975,8 @@ void CEnvironment::load_weathers()
         {
             CEnvDescriptor* object = create_descriptor((*i)->Name, config);
             env.push_back(object);
+            if (range_track)
+                m_farViewWeather->bind(*object, *range_track, true);
         }
 
         CInifile::Destroy(config);
@@ -853,6 +1013,7 @@ void CEnvironment::load_weather_effects	()
 
         *ext = '\0';
         EnvVec& env = WeatherFXs[fn];
+        const auto* range_track = m_farViewWeather->find_track(fn);
         *ext = '.';
 
         string_path file_name;
@@ -871,6 +1032,8 @@ void CEnvironment::load_weather_effects	()
         {
             CEnvDescriptor* object = create_descriptor((*i)->Name, config);
             env.push_back(object);
+            if (range_track)
+                m_farViewWeather->bind(*object, *range_track, false);
         }
 
         CInifile::Destroy(config);
@@ -918,6 +1081,8 @@ void CEnvironment::load		()
 {
 	if (!CurrentEnv)
 		create_mixer		();
+	if (!m_farViewWeather)
+		m_farViewWeather = new PFFarViewWeather();
 
 	m_pRender->OnLoad();
 	//tonemap					= Device.Resources->_CreateTexture("$user$tonemap");	//. hack
@@ -931,6 +1096,7 @@ void CEnvironment::load		()
 
 void CEnvironment::unload	()
 {
+	destroy_far_view_weather();
 	EnvsMapIt _I,_E;
 	// clear weathers
 	_I		= WeatherCycles.begin();

@@ -64,9 +64,10 @@ xr_token qscale_mode_token[] =
 xr_token far_view_profile_token[] =
 {
 	{ "st_pf_far_view_standard", 0 },
+	// COP_ENGINE_PATCH: COP-ENG-309
+	{ "st_pf_far_view_ultra_performance", PF_FAR_VIEW_ULTRA_PERFORMANCE },
 	// COP_ENGINE_PATCH: COP-ENG-014
-	// Keep this second in display order while assigning a new stable value so
-	// existing numeric profile semantics and saved tokens remain unchanged.
+	// Keep the stable value for the existing performance profile.
 	{ "st_pf_far_view_standard_performance", 5 },
 	// Keep the original token key so existing user.ltx files migrate without
 	// losing the selected increased profile; only its localized label changes.

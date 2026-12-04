@@ -220,9 +220,12 @@ public:
 	void				destroy				();
 };
 
+class PFFarViewWeather;
+
 class ENGINE_API	CEnvironment
 {
 	friend class dxEnvironmentRender;
+	friend class CEnvDescriptorMixer;
 	struct str_pred {
 		IC bool operator()(const shared_str& x, const shared_str& y) const
 		{	return xr_strcmp(x,y)<0;	}
@@ -408,6 +411,11 @@ public:
 	float						source_rain_radius_render;
 	float						add_const_dist_coefficient;
 	float						add_const_dist_coefficient_render;
+
+private:
+	PFFarViewWeather*			m_farViewWeather = nullptr;
+	void						destroy_far_view_weather();
+	void						copy_weather_descriptor(CEnvDescriptor& destination, const CEnvDescriptor& source);
 };
 
 ENGINE_API extern Flags32	psEnvFlags;
@@ -451,10 +459,20 @@ constexpr float				PF_FAR_VIEW_EXTREME_PLUS_2048_FOG_FAR = 2000.f;
 // increased weather profile. The user's rs_vis_distance value is never changed.
 constexpr u32				PF_FAR_VIEW_STANDARD_PERFORMANCE = 5;
 constexpr float				PF_FAR_VIEW_STANDARD_PERFORMANCE_SCALE = 0.65f;
+// COP_ENGINE_PATCH: COP-ENG-309
+constexpr u32				PF_FAR_VIEW_ULTRA_PERFORMANCE = 7;
+
+struct PFFarViewFogBand
+{
+	u32 profile;
+	float near_distance;
+	float far_distance;
+};
+extern ENGINE_API PFFarViewFogBand psFarViewSeasonalFog;
 
 inline float PFFarViewDistanceScale(u32 profile)
 {
-	return profile == PF_FAR_VIEW_STANDARD_PERFORMANCE ?
+	return (profile == PF_FAR_VIEW_STANDARD_PERFORMANCE || profile == PF_FAR_VIEW_ULTRA_PERFORMANCE) ?
 		PF_FAR_VIEW_STANDARD_PERFORMANCE_SCALE : 1.f;
 }
 
@@ -499,7 +517,11 @@ inline bool PFFarViewAbsoluteVisualFog(u32 profile, float& fog_near, float& fog_
 		fog_far = PF_FAR_VIEW_EXTREME_PLUS_2048_FOG_FAR;
 		return true;
 	default:
-		return false;
+		if (profile == PF_FAR_VIEW_STANDARD || profile != psFarViewSeasonalFog.profile)
+			return false;
+		fog_near = psFarViewSeasonalFog.near_distance;
+		fog_far = psFarViewSeasonalFog.far_distance;
+		return true;
 	}
 }
 
