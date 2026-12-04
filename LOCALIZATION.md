@@ -9,6 +9,20 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
+<summary>2026.12.04-dev.137</summary>
+
+Updated the R4 distance setting in all four languages and the settings-save messages in Russian and English.
+
+- Changed (Russian): `gamedata/configs/text/rus/zzz_pf_experimental_far_view.xml`.
+- Changed (English): `gamedata/configs/text/eng/zzz_pf_experimental_far_view.xml`.
+- Changed (French): `ixr_addons/~pf-french/configs/text/fra/zzz_pf_experimental_far_view.xml`.
+- Changed (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/zzz_pf_experimental_far_view.xml`.
+- Changed (Russian): `gamedata/configs/text/rus/st_pf_mod_options.xml`.
+- Changed (English): `gamedata/configs/text/eng/st_pf_mod_options.xml`.
+
+</details>
+
+<details>
 <summary>2026.12.04-dev.136</summary>
 
 Added IRC settings strings and two Pripyat history entries in all four languages. Updated the Simplified Chinese IRC translation controls.
