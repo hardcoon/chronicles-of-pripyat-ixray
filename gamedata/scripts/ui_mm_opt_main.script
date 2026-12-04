@@ -120,11 +120,12 @@ function options_dialog:SetCurrentValues()
 	opt:SaveBackupValues("key_binding")
 
 	self.dlg_sound:SetMusicPackValue(pf_copyright_music.get_pack())
-	self.dlg_gameplay:SetSleepTimelapseValue()
-	self.dlg_gameplay:SetDisableMinimapValue()
-	self.dlg_gameplay:SetDisableGreenStashSpawningValue()
-	self.dlg_gameplay:SetSpawnDiscoverableVehiclesValue()
-	self.dlg_gameplay:SetDeveloperAccessValue()
+    local gameplay = self.dlg_gameplay
+    if gameplay.SetSleepTimelapseValue then gameplay:SetSleepTimelapseValue() end
+    gameplay:SetDisableMinimapValue()
+    if gameplay.SetDisableGreenStashSpawningValue then gameplay:SetDisableGreenStashSpawningValue() end
+    if gameplay.SetSpawnDiscoverableVehiclesValue then gameplay:SetSpawnDiscoverableVehiclesValue() end
+    gameplay:SetDeveloperAccessValue()
 
 	self:UpdateDependControls()
 end
@@ -199,10 +200,11 @@ end
 function options_dialog:OnBtnAccept()
     pf_video_settings.update_preset(self)
 
-	local opt		= COptionsManager()
-	local console	= get_console()
-
-   	console:execute("cfg_save tmp")
+    if not pf_options_apply.begin_preview() then
+        pf_options_apply.show_error(self)
+        return
+    end
+    local opt = COptionsManager()
     pf_video_settings.apply_preset(self)
 
 	opt:SaveValues("key_binding")
@@ -227,6 +229,7 @@ function options_dialog:OnBtnAccept()
 end
 
 function options_dialog:OnBtnCancel()
+    if _G.b_discard_settings_shown then self:OnDiscardChanges() end
 	local opt				= COptionsManager()
 	opt:UndoGroup			("mm_opt_video")
 	opt:UndoGroup			("mm_opt_video_adv")
@@ -351,22 +354,17 @@ function options_dialog:OnBtn_CancelDownload()
 end
 
 function options_dialog:OnApplyChanges()
+    local saved, why = pf_options_apply.save(self)
+    if not saved then
+        self:OnDiscardChanges()
+        pf_options_apply.show_error(self, why)
+        return
+    end
+
     self.timer = nil
     _G.b_discard_settings_shown = false
-	pf_copyright_music.set_pack(self.dlg_sound:GetMusicPackValue())
-	if not self.dlg_gameplay:SaveSleepTimelapseValue() then
-		self.message_box:InitMessageBox("message_box_ok")
-		self.message_box:SetText("pf_sleep_timelapse_save_failed")
-		self.message_box:ShowDialog(true)
-		return
-	end
-	self.dlg_gameplay:SaveDisableMinimapValue()
-	self.dlg_gameplay:SaveDisableGreenStashSpawningValue()
-	self.dlg_gameplay:SaveSpawnDiscoverableVehiclesValue()
-	local developer_access_saved = self.dlg_gameplay:SaveDeveloperAccessValue()
-	if developer_access_saved and self.owner.RefreshNewGameMenu then
-		self.owner:RefreshNewGameMenu()
-	end
+    pf_options_apply.finish_preview()
+    if self.owner.RefreshNewGameMenu then self.owner:RefreshNewGameMenu() end
 
 	self.owner:ShowDialog(true)
 	self:HideDialog()
@@ -380,22 +378,18 @@ function options_dialog:OnApplyChanges()
 			self.message_box:ShowDialog(true)
 		end
 	end
-    get_console():execute("cfg_save")
     pf_video_settings.finish_preset(self)
 end
 
 function options_dialog:OnDiscardChanges()
+    local restart_preview = _G.b_discard_settings_shown
     self.timer = nil
     _G.b_discard_settings_shown = false
 
-	local c = get_console()
-   	c:execute("cfg_load tmp")
+    pf_options_apply.restore_preview()
     pf_video_settings.rollback_preset(self)
-
-	self:SetCurrentValues()
-
-	c:execute("vid_restart")
-   	c:execute("cfg_save")
+    self:SetCurrentValues()
+    if restart_preview then get_console():execute("vid_restart") end
 end
 
 function options_dialog:OnMenuReloaded()

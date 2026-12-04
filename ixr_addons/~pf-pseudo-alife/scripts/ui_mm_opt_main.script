@@ -43,7 +43,7 @@ function options_dialog:InitControls()
 	xml:InitWindow				("tab_size", 0, self.dlg_sound)
 
 	self.dlg_gameplay			= ui_mm_opt_gameplay.opt_gameplay()
-	self.dlg_gameplay:InitControls(0,0, xml, self)
+	self.dlg_gameplay:InitControls(0,0, xml, self, true)
 	self.dlg_gameplay:Show		(false)
 	self.dialog:AttachChild		(self.dlg_gameplay)
 	xml:InitWindow				("tab_size", 0, self.dlg_gameplay)
@@ -349,10 +349,11 @@ function options_dialog:OnBtnAccept()
         return
     end
 
-	local opt		= COptionsManager()
-	local console	= get_console()
-
-   	console:execute("cfg_save tmp")
+    if not pf_options_apply.begin_preview() then
+        pf_options_apply.show_error(self)
+        return
+    end
+    local opt = COptionsManager()
     pf_video_settings.apply_preset(self)
 
 	opt:SaveValues("key_binding")
@@ -377,6 +378,7 @@ function options_dialog:OnBtnAccept()
 end
 
 function options_dialog:OnBtnCancel()
+    if _G.b_discard_settings_shown then self:OnDiscardChanges() end
 	local opt				= COptionsManager()
 	opt:UndoGroup			("mm_opt_video")
 	opt:UndoGroup			("mm_opt_video_adv")
@@ -515,35 +517,17 @@ function options_dialog:OnBtn_CancelDownload()
 end
 
 function options_dialog:OnApplyChanges()
-    local previous = pf_pa_options.get()
-    local saved, why = pf_pa_options.save(self.dlg_alife:GetValues())
+    local saved, why = pf_options_apply.save(self)
     if not saved then
-        self.message_box:InitMessageBox("message_box_ok")
-        self.message_box:SetText(self.dlg_alife:ValidationText(why))
-        self.message_box:ShowDialog(true)
+        self:OnDiscardChanges()
+        pf_options_apply.show_error(self, why)
         return
     end
-    local applied = pf_pa_options.get()
-    if db.actor and alife() and (previous.corpse_limit ~= applied.corpse_limit
-        or previous.corpse_distance ~= applied.corpse_distance
-        or previous.corpse_delay ~= applied.corpse_delay) then
-        -- One pass on this explicit event; no recurring update is scheduled.
-        release_body_manager.get_release_body_manager():try_to_release()
-    end
+
     self.timer = nil
     _G.b_discard_settings_shown = false
-	pf_copyright_music.set_pack(self.dlg_sound:GetMusicPackValue())
-    if not self.dlg_mod_options:SaveValues() then
-        self.message_box:InitMessageBox("message_box_ok")
-        self.message_box:SetText(game.translate_string("pf_mod_opt_save_failed"))
-        self.message_box:ShowDialog(true)
-        return
-    end
-    self.dlg_gameplay:SaveDisableMinimapValue()
-	local developer_access_saved = self.dlg_gameplay:SaveDeveloperAccessValue()
-	if developer_access_saved and self.owner.RefreshNewGameMenu then
-		self.owner:RefreshNewGameMenu()
-	end
+    pf_options_apply.finish_preview()
+    if self.owner.RefreshNewGameMenu then self.owner:RefreshNewGameMenu() end
 
 	self.owner:ShowDialog(true)
 	self:HideDialog()
@@ -557,22 +541,18 @@ function options_dialog:OnApplyChanges()
 			self.message_box:ShowDialog(true)
 		end
 	end
-    get_console():execute("cfg_save")
     pf_video_settings.finish_preset(self)
 end
 
 function options_dialog:OnDiscardChanges()
+    local restart_preview = _G.b_discard_settings_shown
     self.timer = nil
     _G.b_discard_settings_shown = false
 
-	local c = get_console()
-   	c:execute("cfg_load tmp")
+    pf_options_apply.restore_preview()
     pf_video_settings.rollback_preset(self)
-
-	self:SetCurrentValues()
-
-	c:execute("vid_restart")
-   	c:execute("cfg_save")
+    self:SetCurrentValues()
+    if restart_preview then get_console():execute("vid_restart") end
 end
 
 function options_dialog:OnMenuReloaded()

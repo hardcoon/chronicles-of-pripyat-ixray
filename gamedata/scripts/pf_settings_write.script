@@ -1,0 +1,118 @@
+-- Client settings staged by one Apply action. Runtime state changes after the files are installed.
+local Batch = {}
+Batch.__index = Batch
+
+local function exists(path)
+    local file, why, code = io.open(path, "rb")
+    if file then
+        file:close()
+        return true
+    end
+    if code == 2 then return false end
+    return nil, why
+end
+
+local function prepare(entry)
+    local backup_exists, why = exists(entry.backup)
+    if backup_exists == nil then return false, why end
+    if backup_exists then return false, "previous copy needs recovery" end
+
+    local has_original, why = exists(entry.path)
+    if has_original == nil then return false, why end
+    entry.has_original = has_original
+
+    local file, why = io.open(entry.temp, "wb")
+    if not file then return false, why end
+    entry.staged = true
+    local written, write_error = file:write(entry.content)
+    local closed, close_error = file:close()
+    if not written or not closed then return false, write_error or close_error end
+    return true
+end
+
+local function install(entry)
+    if entry.has_original then
+        local moved, why = os.rename(entry.path, entry.backup)
+        if not moved then return false, why end
+        entry.backed_up = true
+    end
+    local moved, why = os.rename(entry.temp, entry.path)
+    if not moved then return false, why end
+    entry.staged = false
+    entry.installed = true
+    return true
+end
+
+local function rollback(entries)
+    for index = #entries, 1, -1 do
+        local entry = entries[index]
+        if entry.staged then os.remove(entry.temp) end
+        if entry.installed then
+            local removed, why = os.remove(entry.path)
+            if not removed then
+                printf("! [PF SETTINGS] Cannot remove failed update %s (%s)", entry.path, tostring(why))
+            end
+        end
+        if entry.backed_up then
+            local restored, why = os.rename(entry.backup, entry.path)
+            if not restored then
+                printf("! [PF SETTINGS] Cannot restore %s from %s (%s)", entry.path, entry.backup, tostring(why))
+            end
+        end
+    end
+end
+
+function new()
+    return setmetatable({entries = {}, paths = {}, callbacks = {}}, Batch)
+end
+
+function after_save(batch, callback)
+    if batch then
+        batch.callbacks[#batch.callbacks + 1] = callback
+    else
+        callback()
+    end
+end
+
+function Batch:add(path, content, callback)
+    if self.paths[path] then
+        printf("! [PF SETTINGS] Two settings target %s", path)
+        return false
+    end
+    self.paths[path] = true
+    self.entries[#self.entries + 1] = {
+        path = path, content = content,
+        temp = path .. ".pfopt.tmp", backup = path .. ".pfopt.prev"
+    }
+    if callback then after_save(self, callback) end
+    return true
+end
+
+function Batch:commit()
+    for _, step in ipairs({prepare, install}) do
+        for _, entry in ipairs(self.entries) do
+            local ok, why = step(entry)
+            if not ok then
+                printf("! [PF SETTINGS] Cannot save %s (%s)", entry.path, tostring(why))
+                rollback(self.entries)
+                return false
+            end
+        end
+    end
+    for _, entry in ipairs(self.entries) do
+        if entry.backed_up then
+            local removed, why = os.remove(entry.backup)
+            if not removed then
+                printf("! [PF SETTINGS] Cannot remove previous copy %s (%s)", entry.backup, tostring(why))
+            end
+        end
+    end
+    for _, callback in ipairs(self.callbacks) do callback() end
+    return true
+end
+
+function put(batch, path, content, callback)
+    if batch then return batch:add(path, content, callback) end
+    local single = new()
+    return single:add(path, content, callback) and single:commit()
+end

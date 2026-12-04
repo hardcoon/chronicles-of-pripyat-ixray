@@ -7,14 +7,14 @@ function opt_gameplay:__finalize()
 
 end
 
-function opt_gameplay:InitControls(x, y, xml, handler)
+function opt_gameplay:InitControls(x, y, xml, handler, has_mod_options)
 
     self:SetWndPos(vector2():set(x,y))
     self:SetWndSize(vector2():set(738,416))
     self:SetAutoDelete(true)
     self.scroll_v = xml:InitScrollView("main_dialog:scroll_v", self)
 
-    if getFS():exist("$game_scripts$", "pf_sleep_timelapse.script") then
+    if not has_mod_options and getFS():exist("$game_scripts$", "pf_sleep_timelapse.script") then
         local sleep_row = xml:InitStatic("video_adv:templ_item", nil)
         local sleep_label = xml:InitStatic("tab_gameplay:cap_developer_access", sleep_row)
         sleep_label:TextControl():SetTextST("pf_sleep_timelapse_option")
@@ -106,10 +106,12 @@ function opt_gameplay:InitControls(x, y, xml, handler)
     xml:InitCheck("tab_gameplay:check_hud_draw", _st)
     addControl(_st)
 
-    _st = xml:InitStatic("video_adv:templ_item", nil)
-    xml:InitStatic("tab_gameplay:cap_disable_minimap", _st)
-    self.check_disable_minimap = xml:InitCheck("tab_gameplay:check_disable_minimap", _st)
-    addControl(_st)
+    if not (has_mod_options and getFS():exist("$game_config$", "mod_system_pf_dynamic_hud.ltx")) then
+        _st = xml:InitStatic("video_adv:templ_item", nil)
+        xml:InitStatic("tab_gameplay:cap_disable_minimap", _st)
+        self.check_disable_minimap = xml:InitCheck("tab_gameplay:check_disable_minimap", _st)
+        addControl(_st)
+    end
 
     _st = xml:InitStatic("video_adv:templ_item", nil)
     xml:InitStatic("tab_gameplay:cap_rs_fps_show", _st)
@@ -126,15 +128,18 @@ function opt_gameplay:InitControls(x, y, xml, handler)
         self.OnDeveloperAccessClicked, self)
     addControl(_st)
 
-    _st = xml:InitStatic("video_adv:templ_item", nil)
-    xml:InitStatic("tab_gameplay:cap_disable_green_stash_spawning", _st)
-    self.check_disable_green_stash_spawning = xml:InitCheck(
-        "tab_gameplay:check_disable_green_stash_spawning", _st
-    )
-    addControl(_st)
+    if not has_mod_options then
+        _st = xml:InitStatic("video_adv:templ_item", nil)
+        xml:InitStatic("tab_gameplay:cap_disable_green_stash_spawning", _st)
+        self.check_disable_green_stash_spawning = xml:InitCheck(
+            "tab_gameplay:check_disable_green_stash_spawning", _st
+        )
+        addControl(_st)
+    end
 end
 
 function opt_gameplay:SetDisableGreenStashSpawningValue()
+    if not self.check_disable_green_stash_spawning then return end
     self.disable_green_stash_spawning_backup =
         pf_stash_settings.is_green_stash_spawning_disabled() == true
     self.check_disable_green_stash_spawning:SetCheck(
@@ -142,13 +147,12 @@ function opt_gameplay:SetDisableGreenStashSpawningValue()
     )
 end
 
-function opt_gameplay:SaveDisableGreenStashSpawningValue()
+function opt_gameplay:SaveDisableGreenStashSpawningValue(batch)
+    if not self.check_disable_green_stash_spawning then return true end
     local disabled = self.check_disable_green_stash_spawning:GetCheck() == true
     if disabled == self.disable_green_stash_spawning_backup then return true end
-    if not pf_stash_settings.set_green_stash_spawning_disabled(disabled) then
-        return false
-    end
-    self.disable_green_stash_spawning_backup = disabled
+    if not pf_stash_settings.set_green_stash_spawning_disabled(disabled, batch) then return false end
+    pf_settings_write.after_save(batch, function() self.disable_green_stash_spawning_backup = disabled end)
     return true
 end
 
@@ -165,27 +169,29 @@ function opt_gameplay:SetDeveloperAccessValue()
     self.check_developer_access:SetCheck(self.developer_access_backup)
 end
 
-function opt_gameplay:SaveDeveloperAccessValue()
+function opt_gameplay:SaveDeveloperAccessValue(batch)
     local enabled = self.check_developer_access:GetCheck() == true
     if enabled == self.developer_access_backup then return true end
     if not (pf_stash_qa and pf_stash_qa.set_developer_access_enabled and
-        pf_stash_qa.set_developer_access_enabled(enabled)) then
+        pf_stash_qa.set_developer_access_enabled(enabled, batch)) then
         return false
     end
-    self.developer_access_backup = enabled
+    pf_settings_write.after_save(batch, function() self.developer_access_backup = enabled end)
     return true
 end
 
 function opt_gameplay:SetDisableMinimapValue()
+    if not self.check_disable_minimap then return end
     self.disable_minimap_backup = pf_minimap_settings.is_disabled()
     self.check_disable_minimap:SetCheck(self.disable_minimap_backup)
 end
 
-function opt_gameplay:SaveDisableMinimapValue()
+function opt_gameplay:SaveDisableMinimapValue(batch)
+    if not self.check_disable_minimap then return true end
     local disabled = self.check_disable_minimap:GetCheck() == true
     if disabled == self.disable_minimap_backup then return true end
-    if not pf_minimap_settings.set_disabled(disabled) then return false end
-    self.disable_minimap_backup = disabled
+    if not pf_minimap_settings.set_disabled(disabled, batch) then return false end
+    pf_settings_write.after_save(batch, function() self.disable_minimap_backup = disabled end)
     return true
 end
 
@@ -195,11 +201,11 @@ function opt_gameplay:SetSleepTimelapseValue()
     self.check_sleep_timelapse:SetCheck(self.sleep_timelapse_backup)
 end
 
-function opt_gameplay:SaveSleepTimelapseValue()
+function opt_gameplay:SaveSleepTimelapseValue(batch)
     if not self.check_sleep_timelapse then return true end
     local enabled = self.check_sleep_timelapse:GetCheck() == true
     if enabled == self.sleep_timelapse_backup then return true end
-    if not pf_sleep_timelapse.set_enabled(enabled) then return false end
-    self.sleep_timelapse_backup = enabled
+    if not pf_sleep_timelapse.set_enabled(enabled, batch) then return false end
+    pf_settings_write.after_save(batch, function() self.sleep_timelapse_backup = enabled end)
     return true
 end
