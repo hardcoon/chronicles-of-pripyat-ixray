@@ -9,6 +9,28 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
+<summary>2026.12.05-dev.138</summary>
+
+Added the furniture radial menu in Russian, English, French, and Simplified Chinese. Updated the furniture guide in the PDA encyclopedia in all four languages.
+
+- Added (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_radial.xml`.
+- Added (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_radial.xml`.
+- Added (French): `ixr_addons/~HideoutFurniture/configs/text/fra/st_pf_hf_radial.xml`.
+- Added (Simplified Chinese): `ixr_addons/~HideoutFurniture/configs/text/chs/st_pf_hf_radial.xml`.
+- Changed (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_encyclopedia.xml`.
+- Changed (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_furniture.xml`.
+- Changed (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_interaction.xml`.
+- Changed (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_runtime_editor.xml`.
+- Changed (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_encyclopedia.xml`.
+- Changed (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_furniture.xml`.
+- Changed (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_interaction.xml`.
+- Changed (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_runtime_editor.xml`.
+- Changed (French): `ixr_addons/~pf-french/configs/text/fra/st_pf_hf_encyclopedia.xml`.
+- Changed (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_encyclopedia.xml`.
+
+</details>
+
+<details>
 <summary>2026.12.04-dev.137</summary>
 
 Updated the R4 distance setting in all four languages and the settings-save messages in Russian and English.
