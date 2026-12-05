@@ -1,0 +1,64 @@
+local GPS_SPOT_TYPE = "pf_user_gps_task_location"
+local ARRIVAL_RADIUS_SQ = 20 * 20
+local CHECK_INTERVAL_MS = 500
+local last_check
+local arrived_markers = {}
+
+local function complete_gps_task(actor, marker_id)
+    local id_prefix = "pf_user_gps_" .. marker_id .. "_"
+    local suffix = 0
+    while true do
+        local task_id = id_prefix .. suffix
+        local gps_task = actor:get_task(task_id, false)
+        if not gps_task then
+            return
+        end
+        if gps_task:get_type() == task.storyline and actor:get_task_state(task_id) == task.in_progress then
+            actor:set_task_state(task.completed, task_id)
+            return
+        end
+        -- Reused marker IDs have earlier GPS tasks in the saved history.
+        suffix = suffix + 1
+    end
+end
+
+local function update()
+    local actor = db.actor
+    if not actor or not actor:alive() then
+        return
+    end
+
+    local now = time_global()
+    if last_check and now >= last_check and now - last_check < CHECK_INTERVAL_MS then
+        return
+    end
+    last_check = now
+
+    local actor_position = actor:position()
+    local level_name = level.name()
+    level.map_manager():AllLocationsForEach(function(location, spot_type)
+        if spot_type == GPS_SPOT_TYPE and location:IsUserDefined() and location:GetLevelName() == level_name then
+            -- User spots store the horizontal X/Z coordinates on the map.
+            local position = location:GetPosition()
+            local dx = actor_position.x - position.x
+            local dz = actor_position.z - position.y
+            if dx * dx + dz * dz <= ARRIVAL_RADIUS_SQ then
+                arrived_markers[#arrived_markers + 1] = location:ObjectID()
+            end
+        end
+        return false
+    end)
+
+    -- Completing a task removes its map location and invalidates the native iterator.
+    for i = 1, #arrived_markers do
+        complete_gps_task(actor, arrived_markers[i])
+        arrived_markers[i] = nil
+    end
+end
+
+local function reset_check()
+    last_check = nil
+end
+
+RegisterScriptCallback("update", update)
+RegisterScriptCallback("load", reset_check)
