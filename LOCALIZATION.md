@@ -9,6 +9,13 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
+<summary>2026.12.06-dev.139</summary>
+
+No localization files changed.
+
+</details>
+
+<details>
 <summary>2026.12.05-dev.138</summary>
 
 Added the furniture radial menu in Russian, English, French, and Simplified Chinese. Updated the furniture guide in the PDA encyclopedia in all four languages.
