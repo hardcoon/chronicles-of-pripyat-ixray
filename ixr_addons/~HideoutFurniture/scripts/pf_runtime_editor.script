@@ -23,9 +23,9 @@ local function report(message,...)
         if file then file:write(text.."\n");file:close() end
     end)
 end
-local function notify(id)
-    if db.actor then db.actor:give_game_news(game.translate_string("st_tip"),
-        game.translate_string(id),"pf_news_item_received",0,3000) end
+local function show_status(s,id)
+    s.notice,s.notice_until=id,time_global()+2500
+    if s.hud then s.hud:refresh(s) end
 end
 local function color(r,g,b) return fcolor():set(r,g,b,1) end
 local function target_distance(s)
@@ -37,7 +37,6 @@ function control_labels()
     local keys=layout.by_command
     local label=editor_keys.label
     return {key_interact=label(keys.place),key_collision=label(keys.collision),
-        key_pickup=label(layout.pickup),key_edit=label(layout.edit),
         key_align=label(keys.align),key_simple=label(keys.simple),key_mode=label(keys.advanced),
         key_preview=label(keys.preview),key_escape=label(keys.cancel),
         key_display=label(keys.display),key_axis=label(keys.rotation_axis),key_copy=label(keys.copy),
@@ -152,7 +151,6 @@ function flush_start()
         cancel("start_failed")
         if queued.on_cancel then pcall(queued.on_cancel,"start_failed") end
         report("deferred start failed: %s",tostring(err))
-        notify("pf_rt_start_failed")
     end
 end
 
@@ -330,7 +328,6 @@ end
 local function place_current(s)
     if not source_exists(s) then cancel("source_lost");return false end
     if not update_pose(s,true) then
-        notify(s.error or "pf_rt_no_surface")
         if s.hud then s.hud:refresh(s) end
         return false
     end
@@ -338,9 +335,9 @@ local function place_current(s)
     local ok,id,err=pcall(s.spec.on_confirm,get_pose(),s.spec.source_item_id)
     s.confirming=false
     if not ok or type(id)~="number" or id~=id or id<0 or id>=65535 or id~=math.floor(id) then
-        s.error="pf_rt_create_failed"
+        local text=ok and s.spec.confirm_error_texts and s.spec.confirm_error_texts[err]
+        show_status(s,text or "pf_rt_create_failed")
         report("placement failed: %s",tostring(ok and err or id))
-        if s.hud then s.hud:refresh(s) end
         return false
     end
     return true,id
@@ -399,15 +396,13 @@ end
 local function toggle_collision(s)
     s.check_collision=not s.check_collision
     default_collision=s.check_collision
-    notify(s.check_collision and "pf_rt_collision_on" or "pf_rt_collision_off")
 end
 local function toggle_surface(s)
     if s.state=="PREVIEW" then return end -- Mode 3 cannot change the held transform.
     s.fixed_frame=nil -- An explicit alignment change starts a new editing plane.
-    if s.spec.orientation_mode=="local_minus_z_front" then s.error="pf_rt_upright_only";notify(s.error)
+    if s.spec.orientation_mode=="local_minus_z_front" then show_status(s,"pf_rt_upright_only")
     else
         s.align_surface=not s.align_surface;default_surface=s.align_surface
-        notify(s.align_surface and "pf_rt_surface" or "pf_rt_actor")
     end
 end
 local function get_active_rotation(s)
@@ -550,7 +545,7 @@ function copy()
     -- The adapter owns payment; a missing spare must not place or move anything.
     local ok,next_spec,err=pcall(s.spec.on_copy,s.spec.source_item_id)
     if not ok or type(next_spec)~="table" then
-        notify(ok and err or "pf_rt_copy_failed")
+        show_status(s,ok and err or "pf_rt_copy_failed")
         if not ok then report("copy preparation failed: %s",tostring(next_spec)) end
         return false
     end
@@ -558,7 +553,7 @@ function copy()
         type(next_spec.on_confirm)~="function" or
         not source_exists({actor_id=s.actor_id,spec=next_spec}) then
         if next_spec.on_cancel then pcall(next_spec.on_cancel,"source_lost") end
-        notify("pf_rt_copy_no_item");return false
+        show_status(s,"pf_rt_copy_no_item");return false
     end
     finish_direct_drag(s)
     if s.controller then s.controller:Update() end
@@ -657,7 +652,7 @@ function handle_input(event,key,action,dx,dy)
             elseif command=="preview" then
                 if s.pose_frame then
                     finish_direct_drag(s);close_controls(s);set_state(s,"PREVIEW")
-                else notify(s.error or "pf_rt_no_surface") end
+                else show_status(s,s.error or "pf_rt_no_surface") end
             else open_controls(s) end
         end
         return true
@@ -753,7 +748,7 @@ function begin(spec)
             renderer=ok and tostring(value) or "error"
         end
         report("API unavailable: version=%s renderer=%s capture_type=%s",version,renderer,type(level.capture_editor_input))
-        notify("pf_rt_engine_missing");return false,"engine_api_missing"
+        return false,"engine_api_missing"
     end
     if not db.actor or not alife() then return false,"actor_missing" end
     if type(spec)~="table" or type(spec.section)~="string" or spec.section=="" or
@@ -820,7 +815,6 @@ function begin(spec)
     if not ok then
         cleanup("initialization_failed",false)
         report("start failed at %s: %s",stage,tostring(err))
-        notify("pf_rt_start_failed")
         return false,tostring(err)
     end
     report("started %s",own.section)

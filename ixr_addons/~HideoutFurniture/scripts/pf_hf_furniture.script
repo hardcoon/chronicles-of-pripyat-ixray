@@ -281,15 +281,36 @@ function place_item(item,variant)
     return false
 end
 
+local function storage_empty(object,entry)
+    if entry.kind=="stash" then return object:is_inv_box_empty() end
+    return entry.kind~="stove" or pf_hf_stove.storage_empty(object:id())
+end
+
+local function can_edit_transform(object)
+    return type(object.set_editor_transform)=="function" and type(object.get_editor_rotation)=="function"
+end
+
+function radial_blocks(object,entry)
+    if not storage_empty(object,entry) then return "pf_hf_radial_container_full","pf_hf_radial_container_full" end
+    if not can_edit_transform(object) or not pf_runtime_editor.available() then
+        return nil,"pf_hf_radial_edit_unavailable"
+    end
+end
+
+local function report_action_failure(action,id,reason)
+    local message=string.format("[pf_hf_furniture] %s id=%s: %s",action,tostring(id),tostring(reason))
+    if type(SemiLog)=="function" then SemiLog(message) else printf("%s",message) end
+end
+
 local function edit_empty(object,entry)
+    if not storage_empty(object,entry) then return false end
     if entry.kind=="stash" then
-        if not object:is_inv_box_empty() then return false end
         -- Also reject a server child waiting to come online, before UI inventory
         -- enumeration can see it. This scan runs only on entry/confirmation.
         for _,child in alife():objects() do
             if tonumber(child.parent_id)==object:id() then return false end
         end
-    elseif entry.kind=="stove" and not pf_hf_stove.storage_empty(object:id()) then return false end
+    end
     return true
 end
 
@@ -298,7 +319,7 @@ local function apply_edit(pose,id,section)
     local client=level.object_by_id(id)
     local entry=old and old:section_name()==section and definition(section)
     if not entry or not client or tonumber(old.parent_id)~=65535 then return nil,"source_lost" end
-    if not edit_empty(client,entry) then notify("pf_hf_edit_not_empty");return nil,"not_empty" end
+    if not edit_empty(client,entry) then return nil,"not_empty" end
     if not pose or not pf_runtime_editor_geometry.finite(pose.position) or
         not pf_runtime_editor_geometry.finite(pose.rotation) then return nil,"invalid_pose" end
     if entry.sliding then
@@ -323,9 +344,10 @@ function edit_placed(id,opening_key)
     local object=level.object_by_id(id)
     local entry=object and definition(object:section())
     if not entry or not entry.item or not in_interaction_range(object) then return false end
-    if not edit_empty(object,entry) then notify("pf_hf_edit_not_empty");return false end
-    if type(object.set_editor_transform)~="function" or type(object.get_editor_rotation)~="function" then
-        notify("pf_hf_edit_failed");return false
+    if not edit_empty(object,entry) then return false end
+    if not can_edit_transform(object) then
+        report_action_failure("edit",id,"transform API unavailable")
+        return false
     end
     local actor_id,level_name,expected_generation=db.actor:id(),level.name(),generation
     local section=object:section()
@@ -338,7 +360,7 @@ function edit_placed(id,opening_key)
         if not client or not server or server:section_name()~=section or
             not db.actor or db.actor:id()~=actor_id or not db.actor:alive() or level.name()~=level_name or
             not in_interaction_range(client) then return end
-        if not edit_empty(client,entry) then notify("pf_hf_edit_not_empty");return end
+        if not edit_empty(client,entry) then return end
         local model_bounds,visual
         if entry.kind=="workbench" then
             model_bounds=pf_hf_workbench.model_bounds()
@@ -346,16 +368,17 @@ function edit_placed(id,opening_key)
         elseif section=="pf_hf_test_crate" then
             model_bounds=pf_hf_test_crate.model_bounds();visual="dynamics\\box\\box_wood_01.ogf"
         else model_bounds=bounds(entry);visual=entry.visual end
-        local ok=pf_runtime_editor.begin({section=section,title=entry.title,
+        local ok,err=pf_runtime_editor.begin({section=section,title=entry.title,
             source_object_id=id,bounds=model_bounds,visual=visual,base_rotation=entry.base_rotation,
             preview_source=entry.preview_source,opening_key=opening_key,
             check_collision=entry.placement_collision,
             extension=entry.building and pf_hf_building.create(entry.object) or nil,
             orientation_mode=entry.kind=="workbench" and "local_minus_z_front" or nil,
             initial_pose={position=vector():set(client:position()),rotation=client:get_editor_rotation()},
+            confirm_error_texts={not_empty="pf_hf_radial_container_full"},
             on_copy=function(excluded) return prepare_copy(section,excluded) end,
             on_confirm=function(pose) return apply_edit(pose,id,section) end})
-        if not ok then notify("pf_hf_edit_failed") end
+        if not ok then report_action_failure("edit",id,err) end
     end,function() pending[id]=nil end)
     if not queued then pending[id]=nil end
     return queued
@@ -366,10 +389,9 @@ function pickup(id)
     local server=simulator_object(id)
     local object=level.object_by_id(id)
     local entry=server and definition(server:section_name())
-    if not sim or not object or not entry or not db.actor then return false end
+    if not sim or not object or not entry or not entry.item or not db.actor then return false end
     if entry.kind=="workbench" then return pf_hf_workbench.pickup(id) end
-    if entry.kind=="stash" and not object:is_inv_box_empty() then notify("pf_hf_pickup_not_empty");return false end
-    if entry.kind=="stove" and not pf_hf_stove.storage_empty(id) then notify("pf_hf_pickup_not_empty");return false end
+    if not storage_empty(object,entry) then return false end
     local old=state(id)
     if entry.kind=="radio" and old then pf_hf_media.radio_selection(old) end
     local item
@@ -391,7 +413,8 @@ function pickup(id)
     end)
     if not ok then
         if item then data[item.id]=nil;pcall(function() sim:release(item,true) end) end
-        notify("pf_hf_pickup_failed");return false
+        report_action_failure("pickup",id,err)
+        return false
     end
     if entry.kind=="campfire" then pf_hf_campfires.remove(entry,old) end
     if entry.kind=="stove" then pf_hf_stove.clear_storage(id,old) end
