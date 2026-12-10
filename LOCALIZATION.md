@@ -9,6 +9,39 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
+<summary>2026.12.11-dev.140</summary>
+
+Added MiniOS and Node-4 strings and the Night Attacks quest. Updated furniture item texts in all four languages and fixed the Simplified Chinese placement hints.
+
+- Changed (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_expansion_items.xml`.
+- Changed (English): `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_stock.xml`.
+- Changed (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_expansion_items.xml`.
+- Changed (Russian): `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_stock.xml`.
+- Added (Simplified Chinese): `ixr_addons/~minios-orders/configs/text/chs/st_minios_rumors.xml`.
+- Added (Simplified Chinese): `ixr_addons/~minios-orders/configs/text/chs/st_minios_shop.xml`.
+- Added (Simplified Chinese): `ixr_addons/~minios-orders/configs/text/chs/st_pf_container_ambush.xml`.
+- Added (English): `ixr_addons/~minios-orders/configs/text/eng/st_minios_rumors.xml`.
+- Added (English): `ixr_addons/~minios-orders/configs/text/eng/st_minios_shop.xml`.
+- Added (English): `ixr_addons/~minios-orders/configs/text/eng/st_pf_container_ambush.xml`.
+- Added (French): `ixr_addons/~minios-orders/configs/text/fra/st_minios_rumors.xml`.
+- Added (French): `ixr_addons/~minios-orders/configs/text/fra/st_minios_shop.xml`.
+- Added (French): `ixr_addons/~minios-orders/configs/text/fra/st_pf_container_ambush.xml`.
+- Added (Russian): `ixr_addons/~minios-orders/configs/text/rus/st_minios_rumors.xml`.
+- Added (Russian): `ixr_addons/~minios-orders/configs/text/rus/st_minios_shop.xml`.
+- Added (Russian): `ixr_addons/~minios-orders/configs/text/rus/st_pf_container_ambush.xml`.
+- Changed (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_expansion_items.xml`.
+- Changed (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/st_pf_hf_stock.xml`.
+- Changed (Simplified Chinese): `ixr_addons/~pf-chs/configs/text/chs/st_pf_runtime_editor.xml`.
+- Changed (French): `ixr_addons/~pf-french/configs/text/fra/st_pf_hf_expansion_items.xml`.
+- Changed (French): `ixr_addons/~pf-french/configs/text/fra/st_pf_hf_stock.xml`.
+- Added (English): `ixr_addons/~pf-minios/configs/text/eng/st_pf_minios.xml`.
+- Added (English): `ixr_addons/~pf-minios/configs/text/eng/st_pf_minios_controls.xml`.
+- Added (Russian): `ixr_addons/~pf-minios/configs/text/rus/st_pf_minios.xml`.
+- Added (Russian): `ixr_addons/~pf-minios/configs/text/rus/st_pf_minios_controls.xml`.
+
+</details>
+
+<details>
 <summary>2026.12.06-dev.139</summary>
 
 No localization files changed.
