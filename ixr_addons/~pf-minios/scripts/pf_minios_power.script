@@ -1,0 +1,92 @@
+-- Cached client registry; no VM or screen state is serialized in game saves.
+local rows, path, read_only, version = nil, nil, false, 0
+local display = "crt"
+local lfs_ok, lfs = pcall(require, "lfs")
+local function key(id, section, location) return location .. " " .. tostring(id) .. " " .. section end
+local function read(file)
+    local handle = io.open(file, "rb")
+    if not handle then return nil end
+    local data = handle:read(65537); handle:close()
+    return data and #data <= 65536 and data or nil
+end
+local function load()
+    if rows then return end
+    rows = {}
+    path = getFS():update_path("$app_data_root$", "minios\\screens.ltx")
+    local data = read(path) or read(path .. ".prev")
+    if not data then return end
+    if not data:match("^MINIOS_SCREENS_1[\r\n]") then read_only = true; return end
+    display=data:match("\nDISPLAY ([%w_]+)") == "wide" and "wide" or "crt"
+    local count = 0
+    for location, id, section in data:gmatch("\n([%w_]+) (%d+) ([%w_]+)") do
+        id = tonumber(id)
+        if id < 65535 and pf_minios.is_computer(section) then
+            count = count + 1
+            if count > 1024 then read_only = true; rows = {}; return end
+            rows[key(id, section, location)] = {id=id, section=section}
+        end
+    end
+end
+local function save()
+    if read_only or not lfs_ok then return false end
+    local directory = getFS():update_path("$app_data_root$", "minios")
+    if lfs.attributes(directory, "mode") ~= "directory" and not lfs.mkdir(directory) then return false end
+    local names, lines = {}, {"MINIOS_SCREENS_1", "DISPLAY "..display}
+    for name in pairs(rows) do names[#names+1] = name end
+    table.sort(names)
+    if #names > 1024 then return false end
+    for _, name in ipairs(names) do lines[#lines+1] = name end
+    local file = io.open(path .. ".new", "wb")
+    if not file then return false end
+    local ok = file:write(table.concat(lines, "\n") .. "\n")
+    local closed = file:close()
+    if not ok or not closed then os.remove(path .. ".new"); return false end
+    os.remove(path .. ".prev")
+    local old = io.open(path, "rb")
+    if old then
+        old:close()
+        if not os.rename(path, path .. ".prev") then return false end
+    end
+    if not os.rename(path .. ".new", path) then os.rename(path .. ".prev", path); return false end
+    version = version + 1
+    return true
+end
+function is_on(object)
+    load()
+    return object and rows[key(object:id(), object:section(), level.name())] ~= nil or false
+end
+function set(object, enabled, preset)
+    load()
+    local name = key(object:id(), object:section(), level.name())
+    local previous = rows[name]
+    local previous_display=display
+    if preset=="crt" or preset=="wide" then display=preset end
+    rows[name] = enabled and {id=object:id(), section=object:section()} or nil
+    if save() then return true end
+    rows[name] = previous
+    display=previous_display
+    return false
+end
+function remove(id, section)
+    load()
+    local removed = {}
+    for name, row in pairs(rows) do
+        if row.id == id and row.section == section then removed[name] = row; rows[name] = nil end
+    end
+    if not next(removed) then return true end
+    if save() then return true end
+    for name, row in pairs(removed) do rows[name] = row end
+    return false
+end
+function any_enabled()
+    load()
+    local simulator = alife()
+    if not simulator then return false end
+    -- Include offline computers. Missing objects never initiate a shutdown.
+    for _, row in pairs(rows) do
+        local server = simulator:object(row.id, true)
+        if server and server:section_name() == row.section then return true end
+    end
+    return false
+end
+function revision() load(); return version end

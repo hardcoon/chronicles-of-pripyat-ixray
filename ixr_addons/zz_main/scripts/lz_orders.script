@@ -1418,6 +1418,7 @@ end
 local function available_point_ids()
 	local result = {}
 	local occupied = {}
+	for id in tostring(db.actor and xr_logic.pstor_retrieve(db.actor, 'minios_shop_points_v1', '') or ''):gmatch('[%w_%-]+') do occupied[id] = true end
 	for _, order in ipairs(active) do
 		if order.point_id then occupied[order.point_id] = true end
 	end
@@ -1682,11 +1683,14 @@ local function ensure_tasks()
 end
 
 local function refresh_point_markers()
+	local purchased = {}
+	for id in tostring(db.actor and xr_logic.pstor_retrieve(db.actor, 'minios_shop_points_v1', '') or ''):gmatch('[%w_%-]+') do purchased[id] = true end
 	for point_id, _ in pairs(drop_points) do
 		local count = 0
 		for _, order in ipairs(active) do
 			if order.point_id == point_id then count = count + 1 end
 		end
+		if purchased[point_id] then count = count + 1 end
 		local object = point_object(point_id, count > 0)
 		if object then
 			local has_legacy_spot = level.map_has_object_spot(object.id, LEGACY_ORDER_SPOT) ~= 0
@@ -1706,6 +1710,8 @@ local function refresh_point_markers()
 end
 
 local function update_dropbox_tip()
+	local purchased = {}
+	for id in tostring(db.actor and xr_logic.pstor_retrieve(db.actor, 'minios_shop_points_v1', '') or ''):gmatch('[%w_%-]+') do purchased[id] = true end
 	for point_id, _ in pairs(drop_points) do
 		local object = point_object(point_id, false)
 		if object and object.online then
@@ -1716,6 +1722,10 @@ local function update_dropbox_tip()
 					if order.point_id == point_id then count = count + 1 end
 				end
 				local tip = count > 0 and translate("lz_order_dropbox_use") or translate("lz_order_dropbox_empty")
+				if purchased[point_id] then
+					local due = tonumber(xr_logic.pstor_retrieve(db.actor, 'minios_shop_due_' .. point_id, 0)) or 0
+					tip = translate(game_seconds() >= due and 'minios_shop_pickup' or 'minios_shop_waiting')
+				end
 				if tip ~= last_dropbox_tips[object.id] then
 					client:set_tip_text(tip)
 					last_dropbox_tips[object.id] = tip
@@ -1860,6 +1870,12 @@ function try_deliver_at_dropbox()
 	initialize_state()
 	local box = dropbox_at_crosshair()
 	if not box then return false end
+	if impl.purchase_handler then
+		for id in tostring(db.actor and xr_logic.pstor_retrieve(db.actor, 'minios_shop_points_v1', '') or ''):gmatch('[%w_%-]+') do
+			local point = point_object(id, false)
+			if point and point.id == box:id() and impl.purchase_handler(id) then return true end
+		end
+	end
 	if #active == 0 then
 		message("lz_order_dropbox_empty")
 		return true
@@ -1940,6 +1956,20 @@ local function board_description(entry)
 	local descr = wrap_words(order_description(entry, true), BOARD_DESCRIPTION_WIDTH)
 	-- A leading newline in a new color run is skipped by the legacy UI.
 	return "%c[255,205,190,155]" .. title .. "\\n%c[default]" .. descr
+end
+
+-- Narrow shared-box interface. Existing order coordinates remain owned here.
+function set_purchase_handler(handler) assert(type(handler) == 'function'); impl.purchase_handler = handler end
+function purchase_points()
+    initialize_state()
+    local result = {}
+    for _, id in ipairs(available_point_ids()) do result[#result + 1] = {id = id, name = point_name(id)} end
+    return result
+end
+function purchase_point(id, spawn) initialize_state(); return drop_points[id] and point_object(id, spawn == true) or nil end
+function purchase_at_crosshair(id)
+    local box = dropbox_at_crosshair(); local point = drop_points[id] and point_object(id, false)
+    return box ~= nil and point ~= nil and point.id == box:id()
 end
 
 function get_board_state()

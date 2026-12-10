@@ -1,0 +1,219 @@
+-- Furniture-style management window. This window never captures guest input.
+local active
+local function tr(key) return game.translate_string(key) end
+local function contains(window,cursor)
+    local p=window:GetWndPos()
+    return cursor.x>=p.x and cursor.x<=p.x+window:GetWidth() and cursor.y>=p.y and cursor.y<=p.y+window:GetHeight()
+end
+local function mode_label(w,h)
+    local ratio=w*9==h*16 and '16:9' or w*3==h*4 and '4:3' or w..':'..h
+    return '['..ratio..']  '..w..' x '..h
+end
+class 'minios_controls' (CUIScriptWnd)
+function minios_controls:__init(context) super()
+    self.context=context;self.rects={};self.main={};self.confirm={};self.buttons={};self.fields={};self.rows={}
+    self.level_name=level.name();self.hit_serial=pf_minios.hit_serial();self.r_armed=false
+    local xml=CScriptXmlInit();xml:ParseFile('ui_pf_minios_control.xml');xml:InitWindow('main',0,self)
+    local function keep(window,group,child)
+        local p=window:GetWndPos()
+        self.rects[#self.rects+1]={window=window,x=p.x,y=p.y,w=window:GetWidth(),h=window:GetHeight(),child=child}
+        if group then self[group][#self[group]+1]=window end
+        return window
+    end
+    self.panel=keep(xml:InitStatic('main:panel',self));self.panel:Enable(false)
+    keep(xml:InitTextWnd('main:title',self)):Enable(false)
+    keep(xml:InitStatic('main:header_rule',self)):Enable(false)
+    for _,name in ipairs({'subtitle','status',
+        'vm_title','resolution_label','memory_mb_label','cpu_cores_label','target_fps_label','volume_label','volume_value','note','share_status','view_label'}) do
+        self[name]=keep(xml:InitTextWnd('main:'..name,self),'main');self[name]:Enable(false)
+    end
+    for _,name in ipairs({'vm_rule','footer_rule'}) do keep(xml:InitStatic('main:'..name,self),'main'):Enable(false) end
+    for _,name in ipairs({'restart','reset','close','close_top','share','view','resolution','memory_mb','cpu_cores','target_fps'}) do
+        local action=name;local button=keep(xml:Init3tButton('main:'..name,self),'main')
+        self.buttons[name]=button;self:Register(button,name)
+        self:AddCallback(name,ui_events.BUTTON_CLICKED,function() self:Action(action) end,self)
+        if name=='resolution' or name=='memory_mb' or name=='cpu_cores' or name=='target_fps' or name=='view' then self.fields[name]=button end
+    end
+    for _,name in ipairs({'auto_power_on','auto_power_off'}) do
+        local key=name;local check=keep(xml:InitCheck('main:'..name,self),'main');self[name]=check;self:Register(check,name)
+        -- CUICheckButton sends BUTTON_CLICKED on mouse-down, not CHECK_*.
+        self:AddCallback(name,ui_events.BUTTON_CLICKED,function() self:Preference(key,check:GetCheck()) end,self)
+        local label=keep(xml:Init3tButton('main:'..name..'_label',self),'main');self:Register(label,name..'_label')
+        self:AddCallback(name..'_label',ui_events.BUTTON_CLICKED,function()
+            self:Preference(key,not self.context.data().config.player[key])
+        end,self)
+    end
+    self.volume=keep(xml:Init3tButton('main:volume',self),'main');self.volume:SetText('');self:Register(self.volume,'volume')
+    self.volume_fill=keep(xml:InitStatic('main:volume_fill',self.volume),nil,true);self.volume_fill:Enable(false)
+    self.volume_thumb=keep(xml:InitStatic('main:volume_thumb',self.volume),nil,true);self.volume_thumb:Enable(false)
+    self:AddCallback('volume',ui_events.BUTTON_DOWN,function() self.drag=true;self:Drag() end,self)
+    self:AddCallback('volume',ui_events.BUTTON_CLICKED,function() self:Drag();self:FlushVolume() end,self)
+    for _,name in ipairs({'heading','body','warning'}) do
+        self['confirm_'..name]=keep(xml:InitTextWnd('confirm:'..name,self),'confirm');self['confirm_'..name]:Enable(false)
+    end
+    for _,name in ipairs({'accept','cancel'}) do
+        local action=name;local button=keep(xml:Init3tButton('confirm:'..name,self),'confirm');self:Register(button,'confirm_'..name)
+        self:AddCallback('confirm_'..name,ui_events.BUTTON_CLICKED,function() self:Action(action) end,self)
+    end
+    self.popup_background=xml:InitStatic('popup:background',self);self.popup_background:Enable(false)
+    for index=1,8 do
+        local slot=index;local button=xml:Init3tButton('popup:row',self);self.rows[index]=button;self:Register(button,'row_'..index)
+        self:AddCallback('row_'..index,ui_events.BUTTON_CLICKED,function()
+            local option=self.options and self.options[slot];local key=self.popup_key
+            self:Popup(nil);if option then self:Preference(key,option.value) end
+        end,self)
+    end
+    self:Popup(nil);self:Confirmation(nil);self:Fit();self:Refresh()
+end
+function minios_controls:Fit()
+    local screen=device();local kx=(4/3)/(math.max(1,screen.width)/math.max(1,screen.height))
+    if self.kx==kx then return end;self.kx=kx
+    for _,rect in ipairs(self.rects) do
+        rect.window:SetWndPos(vector2():set(rect.child and rect.x*kx or 512+(rect.x-512)*kx,rect.y))
+        rect.window:SetWidth(rect.w*kx);rect.window:SetHeight(rect.h)
+    end
+    self:LayoutPopup()
+end
+function minios_controls:Preference(key,value)
+    if self.syncing then return end
+    if not self.context.action('preference',{key=key,value=value}) then
+        self.problem='pf_minios_settings_error'
+    else self.problem=nil end
+    self:Refresh()
+end
+function minios_controls:Popup(key)
+    if self.popup_key==key and key then key=nil end
+    self.popup_key=key;self.options={}
+    if key then
+        local data=self.context.data()
+        if key=='view' then
+            self.options={{label=tr('pf_minios_view_immersive'),value='immersive'},{label=tr('pf_minios_view_fullscreen'),value='fullscreen'}}
+        end
+        for _,value in ipairs(data.config.choices[key] or {}) do
+            local label,stored
+            if key=='resolution' then label=mode_label(value[1],value[2]);stored=value[1]..'x'..value[2]
+            elseif key=='target_fps' then label=value==0 and tr('pf_minios_fps_auto') or value..' FPS';stored=value
+            elseif key=='memory_mb' then label=value..' '..tr('pf_minios_mib');stored=value
+            else label=tostring(value);stored=value end
+            self.options[#self.options+1]={label=label,value=stored}
+        end
+    end
+    self.popup_background:Show(key~=nil)
+    for index,row in ipairs(self.rows) do
+        row:Show(key~=nil and self.options[index]~=nil)
+        if self.options[index] then row:SetText(self.options[index].label) end
+    end
+    self:LayoutPopup()
+end
+function minios_controls:LayoutPopup()
+    if not self.popup_key or not self.kx then return end
+    local field=self.fields[self.popup_key];local p=field:GetWndPos();local count=math.min(8,#self.options)
+    local height=count*28+8;local bottom=self.panel:GetWndPos().y+self.panel:GetHeight()-8
+    local y=math.min(p.y+field:GetHeight()+2,bottom-height)
+    self.popup_background:SetWndPos(vector2():set(p.x,y));self.popup_background:SetWidth(field:GetWidth());self.popup_background:SetHeight(height)
+    for index,row in ipairs(self.rows) do
+        row:SetWndPos(vector2():set(p.x+4*self.kx,y+4+(index-1)*28));row:SetWidth(field:GetWidth()-8*self.kx);row:SetHeight(28)
+    end
+end
+function minios_controls:Confirmation(action)
+    self:Popup(nil);self:FlushVolume();self.confirm_action=action
+    for _,window in ipairs(self.main) do window:Show(action==nil) end
+    for _,window in ipairs(self.confirm) do window:Show(action~=nil) end
+    self.volume_fill:Show(action==nil);self.volume_thumb:Show(action==nil)
+    if action then
+        self.confirm_heading:SetText(tr('pf_minios_'..action..'_heading'))
+        self.confirm_body:SetText(tr('pf_minios_'..action..'_body'))
+        self.confirm_warning:SetText(tr('pf_minios_'..action..'_warning'))
+    end
+end
+function minios_controls:Action(action)
+    if action=='close' or action=='close_top' then self:Close();return end
+    if action=='share' then pf_minios_shared.toggle();self:Refresh();return end
+    if action=='cancel' then self:Confirmation(nil);return end
+    if action=='accept' then
+        local requested=self.confirm_action;self:Confirmation(nil)
+        if requested and not self.context.action(requested=='reset' and 'reset-system' or 'restart') then self.problem='pf_minios_busy' end
+        self.action_until=time_global()+500;self:Refresh();return
+    end
+    if self.fields[action] then self:Popup(action);return end
+    self:Popup(nil);self:FlushVolume()
+    if action=='restart' or action=='reset' then self:Confirmation(action);return end
+end
+function minios_controls:Drag()
+    if not self.drag then return end
+    local p=self.volume:GetWndPos();local width=self.volume:GetWidth()-self.volume_thumb:GetWidth()
+    local fraction=(GetCursorPosition().x-p.x-self.volume_thumb:GetWidth()/2)/math.max(1,width)
+    self.volume_pending=math.floor(math.max(0,math.min(1,fraction))*100+.5)
+end
+function minios_controls:FlushVolume()
+    self.drag=nil
+    if self.volume_pending then
+        local value=self.volume_pending;self.volume_pending=nil
+        if value~=self.context.data().config.player.volume then self:Preference('volume',value) end
+    end
+end
+function minios_controls:Refresh()
+    if self.confirm_action then return end
+    local data=self.context.data();local player=data.config.player;local info=data.info
+    local busy=info.power==1 or info.power==3 or time_global()<(self.action_until or 0)
+    self.syncing=true
+    if self.checked_on~=player.auto_power_on then self.auto_power_on:SetCheck(player.auto_power_on);self.checked_on=player.auto_power_on end
+    if self.checked_off~=player.auto_power_off then self.auto_power_off:SetCheck(player.auto_power_off);self.checked_off=player.auto_power_off end
+    self.syncing=false
+    self.subtitle:SetText(tr('pf_minios_device_'..self.context.section)..': '..
+        tr(data.on and 'pf_minios_screen_on' or 'pf_minios_screen_off'))
+    self.status:SetText(tr('pf_minios_os_'..(info.guest_shutdown and info.power==2 and 'shutdown' or tostring(info.power))))
+    self.buttons.restart:Enable(not busy and info.power==2);self.buttons.reset:Enable(not busy)
+    self.buttons.resolution:SetText(mode_label(player.width,player.height)..'   v')
+    self.buttons.memory_mb:SetText(player.memory_mb..' '..tr('pf_minios_mib')..'   v')
+    self.buttons.cpu_cores:SetText(player.cpu_cores..'   v')
+    self.buttons.target_fps:SetText((player.target_fps==0 and tr('pf_minios_fps_auto') or player.target_fps..' FPS')..'   v')
+    self.buttons.view:SetText(tr('pf_minios_view_'..player.view)..'   v')
+    local volume=self.volume_pending or player.volume;self.volume_value:SetText(volume..'%')
+    local x=(self.volume:GetWidth()-self.volume_thumb:GetWidth())*volume/100
+    self.volume_thumb:SetWndPos(vector2():set(x,0));self.volume_fill:SetWidth(math.max(.01,x));self.volume_fill:Show(volume>0)
+    local pending=info.power==2 and (player.width~=info.display_width or player.height~=info.display_height or
+        player.memory_mb~=info.memory_mb or player.cpu_cores~=info.cpu_cores or player.target_fps~=0 and player.target_fps~=info.target_fps)
+    self.note:SetText(tr(self.problem or (pending and 'pf_minios_pending' or 'pf_minios_resources_note')))
+    local share=pf_minios_shared.status();local config=data.config.shared
+    self.share_status:SetText(tr('pf_minios_share_state_'..share)..(share==2 and '  http://10.0.2.2:'..config.port..'/' or ''))
+    self.buttons.share:SetText(tr('pf_minios_bridge_restart'))
+    self.buttons.share:Enable(share~=1 and share~=3 and info.power==2 and not info.guest_shutdown and config.enabled)
+end
+function minios_controls:Tick()
+    local actor,object=db.actor,level.object_by_id(self.context.id)
+    if not self:IsShown() or not actor or not actor:alive() or actor:IsInCar() or not object or level.name()~=self.level_name or
+        pf_minios.hit_serial()~=self.hit_serial or actor:position():distance_to(object:position())>4 or not device():is_active() then self:Close();return end
+    if not pf_runtime_editor.key_down(DIK_keys.DIK_R) then self.r_armed=true end
+    self:Fit()
+    if self.drag then
+        self:Drag();if not pf_runtime_editor.key_down(DIK_keys.MOUSE_1) then self:FlushVolume() end
+    end
+    self:Refresh()
+end
+function minios_controls:OnKeyboard(dik,action)
+    if action==ui_events.WINDOW_KEY_PRESSED then
+        if dik==DIK_keys.DIK_F5 or dik==DIK_keys.DIK_F9 then self:Close();return false end
+        if dik==DIK_keys.DIK_ESCAPE then
+            if self.popup_key then self:Popup(nil) elseif self.confirm_action then self:Confirmation(nil) else self:Close() end
+            return true
+        end
+        if dik==DIK_keys.DIK_R and self.r_armed then self:Close();return true end
+        if dik==DIK_keys.MOUSE_1 and self.popup_key then
+            local cursor=GetCursorPosition()
+            if not contains(self.popup_background,cursor) and not contains(self.fields[self.popup_key],cursor) then self:Popup(nil) end
+        end
+    end
+    CUIScriptWnd.OnKeyboard(self,dik,action);return true
+end
+function minios_controls:Close()
+    if self.closing then return end;self.closing=true
+    self:FlushVolume();self:Popup(nil);self:HideDialog();self.context.action('close')
+    if active==self then active=nil end
+end
+function show(context)
+    force_close();active=minios_controls(context);active:ShowDialog(false);return true
+end
+function force_close() if active then active:Close() end end
+function object_removed(id) if active and active.context.id==id then active:Close() end end
+function update() if active then active:Tick() end end

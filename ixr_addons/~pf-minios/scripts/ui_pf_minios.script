@@ -1,0 +1,217 @@
+local active
+local CAMERA_ID = 197315
+local CAMERA_EFFECT = "camera_effects\\pf_minios_view.anm"
+local function tr(id) return game.translate_string(id) end
+local function clamp(value) return math.max(0, math.min(1, value)) end
+local modifier_names={'DIK_LSHIFT','DIK_RSHIFT','DIK_LCONTROL','DIK_RCONTROL','DIK_LALT','DIK_RALT','DIK_LMENU','DIK_RMENU','DIK_CAPITAL','DIK_NUMLOCK','DIK_SCROLL'}
+local function repeats(key)
+    for _,name in ipairs(modifier_names) do if key==DIK_keys[name] then return false end end
+    return true
+end
+local function send(text) pf_minios.input(text) end
+local function hold_hint(binding, action)
+    return pf_hf_furniture.key_hint(binding, tr("pf_minios_hold") .. " - " .. tr(action))
+end
+local function capture(event, key, action, dx, dy)
+    local dialog = active
+    return dialog and dialog:Input(event, key, dx, dy) or false
+end
+class "computer_dialog" (CUIScriptWnd)
+function computer_dialog:__init() super()
+    self:SetAutoDelete(false)
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_pf_minios.xml")
+    self.background = xml:InitStatic("background", self)
+    self.screen = xml:InitStatic("screen", self)
+    self.exit_hint = xml:InitTextWnd("exit_hint", self)
+    self.tab_hint = xml:InitTextWnd("tab_hint", self)
+    self.background:Enable(false); self.screen:Enable(false)
+    self.exit_hint:Enable(false); self.tab_hint:Enable(false)
+    self.background:Show(false); self.screen:Show(false)
+    self.exit_hint:SetText(hold_hint("pf_minios_key_exit", "pf_minios_exit_hint"))
+    self.tab_hint:SetText(hold_hint("pf_minios_key_expand", "pf_minios_expand_hint"))
+    self.x, self.y, self.buttons, self.held,self.keys = .5, .5, 0, {},{}
+end
+function computer_dialog:__finalize() end
+function computer_dialog:UpdateHints()
+    local visible=not self.hint_deadline or time_global()<self.hint_deadline
+    if self.hints_visible~=visible then
+        self.exit_hint:Show(visible); self.tab_hint:Show(visible)
+        self.hints_visible=visible
+    end
+end
+function computer_dialog:SetView(fullscreen)
+    self.fullscreen=fullscreen==true
+    self.hint_deadline=self.hint_ms>0 and time_global()+self.hint_ms or nil
+    self:Layout(); self:UpdateHints()
+end
+function computer_dialog:Layout()
+    local info, render = pf_minios.status(), device()
+    local aspect = render.width / math.max(1, render.height)
+    local guest = info.width / math.max(1, info.height)
+    local width, height = 1024, 768
+    if guest < aspect then width = 1024 * guest / aspect else height = 768 * aspect / guest end
+    self.screen:SetWndPos(vector2():set((1024 - width) / 2, (768 - height) / 2))
+    self.screen:SetWndSize(vector2():set(width, height))
+    self.background:Show(self.fullscreen == true); self.screen:Show(self.fullscreen == true)
+    self.tab_hint:SetText(hold_hint("pf_minios_key_expand",
+        self.fullscreen and "pf_minios_restore_hint" or "pf_minios_expand_hint"))
+end
+function computer_dialog:Open(id)
+    local config=pf_minios_settings.reload()
+    local object, actor = level.object_by_id(id), db.actor
+    if not object or not actor or not actor:alive() or actor:IsInCar() or
+        actor:position():distance_to(object:position()) > 3.25 or level.main_input_receiver() or
+        not pf_minios.screen_on(id) then return false end
+    pf_hf_interaction.suspend()
+    self.token = level.capture_editor_input(capture)
+    if not self.token or self.token == 0 then return false end
+    self.id, self.level_name = id, level.name()
+    self.saved_slot, self.hit_serial = actor:active_slot(), pf_minios.hit_serial()
+    local origin = object:position()
+    local profile = pf_minios_screens.profile(object:section())
+    self.hold_ms=config.hold_ms
+    self.repeat_delay_ms,self.repeat_interval_ms=config.repeat_delay_ms,config.repeat_interval_ms
+    self.hint_ms=config.hint_ms
+    local rotation = object:get_editor_rotation()
+    local basis = matrix():setXYZ(rotation.x, rotation.y, rotation.z)
+    local function rotate(value)
+        return vector():set(basis.i.x*value[1] + basis.j.x*value[2] + basis.k.x*value[3],
+            basis.i.y*value[1] + basis.j.y*value[2] + basis.k.y*value[3],
+            basis.i.z*value[1] + basis.j.z*value[2] + basis.k.z*value[3])
+    end
+    local normal, center = rotate(profile.normal), rotate(profile.center)
+    center:add(origin)
+    local render = device()
+    local info=pf_minios.status()
+    local guest=(info.display_width or info.width)/math.max(1,info.display_height or info.height)
+    local console=get_console()
+    local distance,view_fov = pf_minios_screens.view_distance(object:section(),
+        console:get_float("fov"), render.width / math.max(1, render.height),guest,
+        console:get_float("cam_viewport_near"))
+    -- An optional small vertical lift keeps laptop deck geometry below the
+    -- view. Keep the screen normal, so the desktop sits slightly below center.
+    local camera = vector():set(center.x + normal.x * distance,
+        center.y + normal.y * distance + profile.camera_lift, center.z + normal.z * distance)
+    local direction = vector():set(-normal.x, -normal.y, -normal.z)
+    local duration = level.add_cam_effector_at(CAMERA_EFFECT, CAMERA_ID, false, "", camera, direction)
+    if not duration or duration <= 0 then self:Close(true); return false end
+    if level.set_cam_effector_fov then level.set_cam_effector_fov(CAMERA_ID,view_fov) end
+    level.show_weapon(false)
+    if self.saved_slot ~= 0 then actor:activate_slot(0) end
+    local hud = get_hud(); if hud then hud:HideActorMenu() end
+    self:SetView(config.player.view=="fullscreen"); self:ShowDialog(true); SetUICursorVisible(false)
+    send("focus 1")
+    return true
+end
+function computer_dialog:Close(restore)
+    if self.closing then return end
+    self.closing = true
+    send("focus 0")
+    if self.token then level.release_editor_input(self.token); self.token = nil end
+    if self:IsShown() then self:HideDialog() end
+    level.remove_cam_effector_at(CAMERA_ID)
+    local actor = db.actor
+    if restore ~= false and actor and level.name() == self.level_name then
+        if actor:alive() then
+            level.show_weapon(true)
+            if self.saved_slot ~= 0 and actor:item_in_slot(self.saved_slot) then actor:activate_slot(self.saved_slot) end
+        end
+    end
+    self.id = nil
+    if active == self then active = nil end
+end
+function computer_dialog:Pointer(wheel)
+    send(string.format("pointer %.6f %.6f %d %d", self.x, self.y, self.buttons, wheel or 0))
+end
+function computer_dialog:Input(event, key, dx, dy)
+    if not self.id or self.closing then return true end
+    if not device():is_active() then self:Close(true); return true end
+    if event == 3 then
+        local info = pf_minios.status()
+        -- Relative input keeps the guest usable in windowed mode and on a 3D panel.
+        self.x = clamp(self.x + dx / math.max(1, info.width))
+        self.y = clamp(self.y + dy / math.max(1, info.height))
+        self:Pointer()
+    elseif event == 4 then self:Pointer(dx)
+    elseif event == 0 or event == 2 then
+        local down = event == 0
+        local mask = key == DIK_keys.MOUSE_1 and 1 or key == DIK_keys.MOUSE_2 and 4 or
+            key == DIK_keys.MOUSE_3 and 2 or nil
+        if mask then
+            local pressed = math.floor(self.buttons / mask) % 2 == 1
+            if down ~= pressed then self.buttons = self.buttons + (down and mask or -mask) end
+            self:Pointer()
+        elseif key == DIK_keys.DIK_ESCAPE or key == DIK_keys.DIK_TAB then
+            if down then
+                if not self.held[key] then self.held[key] = {started = time_global()} end
+            else
+                local held = self.held[key]; self.held[key] = nil
+                if held and not held.fired then
+                    send("key " .. key .. " 1"); send("key " .. key .. " 0")
+                end
+            end
+        else
+            self.keys=self.keys or {}
+            if down then
+                if not self.keys[key] then
+                    self.keys[key]={next=time_global()+(self.repeat_delay_ms or 300),repeat_allowed=repeats(key)}
+                    send('key '..key..' 1')
+                end
+            else self.keys[key]=nil;send('key '..key..' 0') end
+        end
+    end
+    return true
+end
+function computer_dialog:OnKeyboard() return true end
+function computer_dialog:Update()
+    CUIScriptWnd.Update(self)
+end
+function computer_dialog:Tick()
+    if not self.id or self.closing then return end
+    local actor, object = db.actor, level.object_by_id(self.id)
+    if not self:IsShown() or not level.main_input_receiver() or
+        not actor or not actor:alive() or not object or level.name() ~= self.level_name or
+        pf_minios.hit_serial() ~= self.hit_serial or pf_minios.status().power ~= 2 or not pf_minios.screen_on(self.id) or
+        level.editor_input_owner() ~= self.token then self:Close(true); return end
+    for key, held in pairs(self.held) do
+        if not held.fired and time_global() - held.started >= self.hold_ms then
+            held.fired = true
+            if key == DIK_keys.DIK_ESCAPE then
+                local id=self.id;self:Close(true);pf_minios.leave(id);return
+            end
+            send("focus 0"); send("focus 1"); self.buttons = 0
+            self:SetView(not self.fullscreen)
+            if not pf_minios_settings.set_preference('view',self.fullscreen and 'fullscreen' or 'immersive') then
+                pf_hf_furniture.notify('pf_minios_settings_error')
+            end
+        end
+    end
+    -- A synthetic release on focus loss is handled by the raw input coordinator.
+    if not device():is_active() then self:Close(true); return end
+    if self.keys then
+        local now=time_global()
+        for key,pressed in pairs(self.keys) do
+            if pressed.repeat_allowed and now>=pressed.next then
+                send('key '..key..' 1');pressed.next=now+(self.repeat_interval_ms or 33)
+            end
+        end
+    end
+    self:UpdateHints()
+end
+function show(id)
+    if active then return false end
+    local dialog = computer_dialog()
+    active = dialog
+    if not dialog:Open(id) then
+        if active == dialog then active = nil end
+        return false
+    end
+    return true
+end
+function force_close(restore) if active then active:Close(restore) end end
+function object_removed(id) if active and active.id == id then active:Close(true) end end
+-- A cutscene or another UI can hide the dialog and stop its window updates.
+-- The process facade still releases its raw input and camera on the next frame.
+function update() if active then active:Tick() end end

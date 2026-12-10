@@ -1,0 +1,60 @@
+-- A view of the existing order board. No independent quests, timers or save state.
+local state = {offers = {}, serial = 0}
+local impl = {}
+function reset() state.offers = {}; state.serial = 0 end
+function impl.text(value)
+    local text = lz_nm_core.text_for_utf8(tostring(value or ''))
+    return text:gsub('%%c%[[^%]]*%]', ''):gsub('\\n', '\n'):gsub('\194\160', ' '):gsub('\r', ''):gsub('\226\132\150', '')
+end
+function impl.row(row)
+    return {title = impl.text(row.title), descr = impl.text(row.descr), items = impl.text(row.items),
+        deadline = impl.text(row.deadline), reward = impl.text(row.reward), status = impl.text(row.status),
+        pending = row.pending == true, can_accept = row.can_accept == true, id = tostring(row.id or '')}
+end
+function impl.fingerprint(row)
+    local result = {}
+    for _, key in ipairs({'title', 'descr', 'items', 'deadline', 'reward'}) do
+        local value = impl.text(row[key]); result[#result + 1] = #value .. ':' .. value
+    end
+    return table.concat(result, '|')
+end
+function impl.snapshot()
+    local board = lz_orders.get_board_state()
+    local available, accepted, offers = {__array = true}, {__array = true}, {}
+    for _, row in ipairs(lz_orders.get_available_orders()) do
+        local fingerprint = impl.fingerprint(row)
+        local offer = state.offers[row.slot]
+        if not offer or offer.fingerprint ~= fingerprint then
+            state.serial = state.serial + 1
+            offer = {fingerprint = fingerprint, token = 'offer-' .. state.serial}
+        end
+        offers[row.slot] = offer
+        local item = impl.row(row); item.offer = offer.token
+        available[#available + 1] = item
+    end
+    state.offers = offers
+    for _, row in ipairs(lz_orders.get_accepted_orders()) do accepted[#accepted + 1] = impl.row(row) end
+    return {available = available, accepted = accepted, active = board.active, limit = board.limit,
+        point_ready = board.point_ready == true, game_time = string.format('%02d:%02d', level.get_time_hours(), level.get_time_minutes())}
+end
+function snapshot() return {ok = true, code = 'snapshot', data = impl.snapshot()} end
+function accept(args)
+    if type(args) ~= 'table' or type(args.offer) ~= 'string' or #args.offer > 80 then
+        return {ok = false, code = 'bad_request', message = 'Invalid order token.'}
+    end
+    local slot, expected
+    for index, offer in pairs(state.offers) do
+        if offer.token == args.offer then slot = index; expected = offer.fingerprint; break end
+    end
+    local current
+    for _, row in ipairs(lz_orders.get_available_orders()) do if row.slot == slot then current = row; break end end
+    if not current or impl.fingerprint(current) ~= expected then
+        return {ok = false, code = 'stale_offer', data = impl.snapshot()}
+    end
+    local board = lz_orders.get_board_state()
+    if board.active >= board.limit then return {ok = false, code = 'active_limit', data = impl.snapshot()} end
+    if not board.point_ready then return {ok = false, code = 'no_point', data = impl.snapshot()} end
+    local accepted = lz_orders.accept_order(slot) == true
+    if accepted then state.offers[slot] = nil end
+    return {ok = accepted, code = accepted and 'accepted' or 'accept_failed', data = impl.snapshot()}
+end
