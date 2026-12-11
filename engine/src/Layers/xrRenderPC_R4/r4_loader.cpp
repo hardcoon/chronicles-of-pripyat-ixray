@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "r4.h"
+#include "../xrRenderDX10/PFMiniOS.h" // COP_ENGINE_PATCH: COP-ENG-315
 #include "PFSkybox.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
@@ -166,6 +167,7 @@ void CRender::LoadPuddles()
 void CRender::level_Unload()
 {
     PFSkyboxUnload(); // COP_ENGINE_PATCH: COP-ENG-244: also clear on aborted loads.
+    PFMiniOS::WorldReset(); // COP_ENGINE_PATCH: COP-ENG-315 - release input; F5/F9 never reset the VM.
     PFOnlineTv::Stop(); // COP_ENGINE_PATCH: COP-ENG-194 - no audio across levels/saves.
     // COP_ENGINE_PATCH: COP-ENG-192 - contacts cannot survive a save/level reload.
     SSSPuddleContactReset();

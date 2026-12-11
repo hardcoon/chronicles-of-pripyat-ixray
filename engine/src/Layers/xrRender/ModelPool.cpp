@@ -101,6 +101,26 @@ dxRender_Visual*	CModelPool::Instance_Load		(const char* N, BOOL allow_register)
 	if (!FS.exist(N))	{
 		if (!FS.exist(fn, "$level$", name))
 			if (!FS.exist(fn, "$game_meshes$", name)){
+                // COP_ENGINE_PATCH: COP-ENG-315 - saves may outlive the optional
+                // MiniOS addon. Resolve its three visuals through current LTX.
+                const char* section = nullptr;
+                if (0 == _stricmp(name, "pf_minios\\monitor.ogf")) section = "pf_hfe_monitor";
+                else if (0 == _stricmp(name, "pf_minios\\laptop.ogf")) section = "pf_hfe_laptop";
+                else if (0 == _stricmp(name, "pf_minios\\notebook.ogf")) section = "pf_hfs_laptop";
+                if (section && pSettings->section_exist(section) && pSettings->line_exist(section, "visual"))
+                {
+                    const char* fallback = pSettings->r_string(section, "visual");
+                    string_path fallback_file;
+                    xr_strconcat(fallback_file, fallback, strext(fallback) ? "" : ".ogf");
+                    if (0 != _stricmp(name, fallback_file) && FS.exist(fn, "$game_meshes$", fallback_file))
+                    {
+                        IReader* reader = FS.r_open(fn);
+                        dxRender_Visual* result = Instance_Load(N, reader, allow_register);
+                        FS.r_close(reader);
+                        g_pGamePersistent->RegisterModel(result);
+                        return result;
+                    }
+                }
 #ifdef _EDITOR
 				Msg("! Can't find model file '%s'.",name);
 #else            

@@ -3,6 +3,7 @@
 #include "r4.h"
 #include "PFSkybox.h"
 #include "../xrRenderDX10/PFOnlineTv.h"
+#include "../xrRenderDX10/PFMiniOS.h" // COP_ENGINE_PATCH: COP-ENG-315
 #include "../xrRender/FBasicVisual.h"
 #include "../../xrEngine/xr_object.h"
 #include "../../xrEngine/CustomHUD.h"
@@ -251,6 +252,7 @@ void CRender::create()
 void CRender::destroy() 
 {
     PFSkyboxUnload(); // COP_ENGINE_PATCH: COP-ENG-244 - release before renderer resources.
+    PFMiniOS::Shutdown(); // COP_ENGINE_PATCH: COP-ENG-315 - save and retire the VM only on renderer shutdown.
     PFOnlineTv::Shutdown(); // COP_ENGINE_PATCH: COP-ENG-194
 	m_bMakeAsyncSS = false;
 	FluidManager.Destroy();

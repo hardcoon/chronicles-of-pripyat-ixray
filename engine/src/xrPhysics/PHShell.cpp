@@ -488,12 +488,27 @@ void CPHShell::Enable()
 	EnableObject(0);
 }
 
+bool CPHShell::UsesStaticActorContact(const dxGeomUserData* geometry)
+{
+	auto* holder = geometry ? geometry->ph_ref_object : nullptr;
+	const auto* shell = holder ? static_cast<const CPHShell*>(holder->ObjectPPhysicsShell()) : nullptr;
+	return shell && shell->m_flags.test(flStaticActorContact);
+}
+
 void CPHShell::set_PhysicsRefObject	 (IPhysicsShellHolder* ref_object)
 {
 	
 
  	if(elements.empty()) return;
 	if((*elements.begin())->PhysicsRefObject()==ref_object) return;
+
+	// Resolve the loaded section's placement binding once when the shell is attached.
+	LPCSTR binding = ref_object && pSettings
+		? READ_IF_EXISTS(pSettings, r_string, ref_object->ObjectNameSect(), "script_binding", nullptr)
+		: nullptr;
+	m_flags.set(flStaticActorContact, binding &&
+		READ_IF_EXISTS(pSettings, r_bool, "actor_static_contact_bindings", binding, false));
+
 	ELEMENT_I i;
 	for(i=elements.begin();elements.end() != i;++i)
 	{

@@ -6,6 +6,7 @@
 #include "../xrEngine/xr_object_list.h"
 #include "tri-colliderknoopc/__aabb_tri.h"
 #include "PHSimpleCharacter.h"
+#include "PHShell.h"
 #include "PHAICharacter.h"
 #include "PHContactBodyEffector.h"
 #include "SpaceUtils.h"
@@ -697,6 +698,7 @@ void CPHSimpleCharacter::PhTune(dReal step)
 		}
 	}
 
+	b_allow_ground_braking = false;
 	ValidateWalkOn();
 
 	//jump	
@@ -807,12 +809,15 @@ const float CHWON_AABB_FB_FACTOR =1.f;
 
 void CPHSimpleCharacter::ValidateWalkOn()
 {
-	if(b_on_object||b_was_on_object)
+	const bool can_walk_on_mesh = ValidateWalkOnMesh();
+	b_allow_ground_braking = can_walk_on_mesh && !m_elevator_state.NearDown();
+	if (b_on_object || b_was_on_object)
 	{
-		 b_clamb_jump=ValidateWalkOnMesh();
+		b_clamb_jump = can_walk_on_mesh;
 		ValidateWalkOnObject();
 	}
-	else b_clamb_jump=ValidateWalkOnMesh()&&!m_elevator_state.NearDown();
+	else
+		b_clamb_jump = b_allow_ground_braking;
 }
 bool CPHSimpleCharacter::ValidateWalkOnObject()
 {
@@ -1527,9 +1532,9 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
 		c->surface.mu = 0.00f;
 	}
 
+	bool use_static_contact = false;
 	if (object)
 	{
-		spring_rate *= 10.f;
 		dBodyID b;
 		u16 obj_material_idx = u16(-1);
 		if (bo1)
@@ -1542,7 +1547,14 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
 			b = dGeomGetBody(c->geom.g1);
 			obj_material_idx = material_idx_1;
 		}
-		UpdateDynamicDamage(c, obj_material_idx, b, bo1);
+		// COP_ENGINE_PATCH: COP-ENG-280 - use static surface response for placed furniture.
+		// Keep the physical contacts and the support handling of compound objects.
+		use_static_contact = CastActorCharacter() && CPHShell::UsesStaticActorContact(retrieveGeomUserData(bo1 ? g2 : g1));
+		if (!use_static_contact)
+		{
+			spring_rate *= 10.f;
+			UpdateDynamicDamage(c, obj_material_idx, b, bo1);
+		}
 		if (g1 == m_wheel || g2 == m_wheel)
 		{
 			dxGeomUserData* ud = bo1 ? retrieveGeomUserData(c->geom.g2) : retrieveGeomUserData(c->geom.g1);
@@ -1554,7 +1566,7 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
 	foot_material_update(contact_material, foot_material_idx);
 
 	float friction = 1.f;
-	if (!object && !b_side_contact)
+	if ((!object || use_static_contact) && !b_side_contact)
 	{
 		friction = c->surface.mu;
 	}
@@ -1602,7 +1614,12 @@ void CPHSimpleCharacter::InitContact(dContact* c, bool& do_collide, u16 material
 	else
 	{
 		MulSprDmp(c->surface.soft_cfm, c->surface.soft_erp, spring_rate, soft_param);
-		c->surface.mu *= (1.f + b_clamb_jump * 3.f) * m_friction_factor;
+		// COP_ENGINE_PATCH: COP-ENG-286 - use ground braking on fixed furniture under the actor.
+		// The object climb check still governs stepping over its edges.
+		const bool static_support = use_static_contact && (bo1 ? g1 : g2) == m_wheel &&
+			(bo1 ? normal[1] : -normal[1]) > M_SQRT1_2;
+		const bool apply_ground_braking = static_support ? b_allow_ground_braking : b_clamb_jump;
+		c->surface.mu *= (1.f + apply_ground_braking * 3.f) * m_friction_factor;
 	}
 	UpdateStaticDamage(c, tri_material, bo1);
 }

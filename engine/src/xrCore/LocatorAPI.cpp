@@ -67,20 +67,13 @@ CLocatorAPI::~CLocatorAPI()
 
 void CLocatorAPI::Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real, u32 size_compressed, time_t modif)
 {
-	RegisterFile(*this, name, vfs, crc, ptr, size_real, size_compressed, modif);
-}
-
-// File metadata stays 64-bit inside xrCore while the legacy Register export keeps its ABI.
-void RegisterFile(CLocatorAPI& fs, LPCSTR name, u32 vfs, u32 crc, u32 ptr,
-	u64 size_real, u64 size_compressed, time_t modif)
-{
 	// COP_ENGINE_PATCH: COP-ENG-251 - one UTF-8 VFS key for new and legacy names.
 	xr_string TempPath = Platform::ANSI_TO_UTF8(name);
 	xr_strlwr(TempPath);
 
-	CLocatorAPI::file desc;
+	file desc;
 
-	if (fs.IsAddonPhase && !fs.IsArchivePhase)
+	if (IsAddonPhase && !IsArchivePhase)
 	{
 		g_pAddonsManager->CanApply(TempPath, desc);
 	}
@@ -90,21 +83,19 @@ void RegisterFile(CLocatorAPI& fs, LPCSTR name, u32 vfs, u32 crc, u32 ptr,
 	desc.vfs			= vfs;
 	desc.crc			= crc;
 	desc.ptr			= ptr;
-	// COP_ENGINE_PATCH: COP-ENG-291 - keep the native size for reader selection.
-	desc.full_size		= size_real;
-	desc.size_real		= static_cast<u32>(std::min<u64>(size_real, UINT32_MAX));
-	desc.size_compressed= static_cast<u32>(std::min<u64>(size_compressed, UINT32_MAX));
+	desc.size_real		= size_real;
+	desc.size_compressed= size_compressed;
 	desc.modif			= modif;// &(~u32(0x3));
 
-	const auto I = fs.m_files.find(desc);
+	files_it			I = m_files.find(desc);
 
-	if (I != fs.m_files.end())
+	if (I != m_files.end()) 
 	{
 		desc.name		= I->name;
 
 		// sad but true, performance option
 		// correct way is to erase and then insert new record:
-		const_cast<CLocatorAPI::file&>(*I) = desc;
+		const_cast<file&>(*I)	= desc;
 		return;
 	}
 	else
@@ -113,7 +104,7 @@ void RegisterFile(CLocatorAPI& fs, LPCSTR name, u32 vfs, u32 crc, u32 ptr,
 	}
 
 	// otherwise insert file
-	fs.m_files.insert(desc);
+	m_files.insert		(desc); 
 	
 	// Try to register folder(s)
 	string_path			temp;	
@@ -124,16 +115,15 @@ void RegisterFile(CLocatorAPI& fs, LPCSTR name, u32 vfs, u32 crc, u32 ptr,
 	{
 		_splitpath		(temp, path, folder, 0, 0 );
 		xr_strcat			(path,folder);
-		if (!fs.exist(path))
+		if (!exist(path))	
 		{
 			desc.name			= xr_strdup(path);
 			desc.vfs			= 0xffffffff;
 			desc.ptr			= 0;
 			desc.size_real		= 0;
 			desc.size_compressed= 0;
-			desc.full_size		= 0;
 			desc.modif			= u32(-1);
-			const auto I_ = fs.m_files.insert(desc);
+			std::pair<files_it,bool> I_ = m_files.insert(desc); 
 
 			R_ASSERT(I_.second);
 		}
@@ -449,7 +439,7 @@ void CLocatorAPI::ProcessOne(LPCSTR path, system_file* F)
 			return;
 
 		xr_strcat(N, "\\");
-		Register(N, 0xffffffff, 0, 0, 0, 0, F->time_write);
+		Register(N, 0xffffffff, 0, 0, F->size, F->size, F->time_write);
 		Recurse(N);
 	}
 	else 
@@ -461,7 +451,7 @@ void CLocatorAPI::ProcessOne(LPCSTR path, system_file* F)
 			IsArchivePhase = false;
 		}
 		else
-			RegisterFile(*this, N, 0xffffffff, 0, 0, F->size, F->size, F->time_write);
+			Register(N, 0xffffffff, 0, 0, F->size, F->size, F->time_write);
 	}
 }
 
@@ -543,11 +533,8 @@ bool CLocatorAPI::Recurse(const char* path)
 		}
 
 		if (CurrentFile.is_directory())
-		{
 			sFile.attrib |= _A_SUBDIR;
-			sFile.size = 0;
-		}
-		else
+		else 
 			sFile.size = CurrentFile.file_size();
 
 #ifdef IXR_WINDOWS
@@ -1067,7 +1054,7 @@ void CLocatorAPI::check_cached_files	(LPSTR fname, const u32 &fname_size, const 
 	{
 		// use
 		const file&	fc	= *fit;
-		if ((fc.full_size == desc.full_size)&&(fc.modif==desc.modif))	{
+		if ((fc.size_real == desc.size_real)&&(fc.modif==desc.modif))	{
 			// use
 		} else {
 			// copy & use
@@ -1082,14 +1069,14 @@ void CLocatorAPI::check_cached_files	(LPSTR fname, const u32 &fname_size, const 
 	// copy if need
 	if (bCopy) {
 		IReader		*_src;
-		if (desc.full_size<256*1024)	_src = new CFileReader			(fname);
+		if (desc.size_real<256*1024)	_src = new CFileReader			(fname);
 		else							_src = new CVirtualFileReader	(fname);
 		IWriter*	_dst	= new CFileWriter			(fname_in_cache,false);
 		_dst->w				(_src->pointer(),_src->length());
 		xr_delete			(_dst);
 		xr_delete			(_src);
 		set_file_age		(fname_in_cache,desc.modif);
-		RegisterFile(*this, fname_in_cache, 0xffffffff, 0, 0, desc.full_size, desc.full_size, desc.modif);
+		Register			(fname_in_cache,0xffffffff,0,0,desc.size_real,desc.size_real,desc.modif);
 	}
 
 	// Use
@@ -1101,7 +1088,7 @@ void CLocatorAPI::check_cached_files	(LPSTR fname, const u32 &fname_size, const 
 void CLocatorAPI::file_from_cache_impl(IReader*& R, LPSTR fname, const file& desc)
 {
 	const char* RealFileName = desc.wrap == nullptr ? fname : desc.wrap;
-	if (desc.full_size < 16 * 1024)
+	if (desc.size_real < 16 * 1024)
 	{
 		R = new CFileReader(RealFileName);
 		return;
@@ -1395,33 +1382,20 @@ IWriter* CLocatorAPI::w_open_ex	(LPCSTR path, LPCSTR _fname)
 
 void CLocatorAPI::w_close(IWriter*& S)
 {
-	if (!S)
-		return;
+	if (S)
+		{
+		R_ASSERT(S->fName.size());
+		string_path	fname;
+		xr_strcpy(fname, sizeof(fname), *S->fName);
+		bool bReg = S->valid();
+		xr_delete(S);
 
-	R_ASSERT(S->fName.size());
-	string_path fname;
-	xr_strcpy(fname, sizeof(fname), *S->fName);
-	const bool canRegister = S->valid();
-	xr_delete(S);
-	if (!canRegister)
-		return;
-
-	u64 size;
-	time_t modificationTime;
-	if (Platform::Stat(fname, size, modificationTime))
-	{
-		RegisterFile(*this, fname, 0xffffffff, 0, 0, size, size, modificationTime);
-		return;
-	}
-
-	// A failed stat does not describe an empty file. Drop any stale loose entry.
-	Msg("! Can't register written file '%s' (errno %d)", fname, errno);
-	const auto stale = file_find_it(fname);
-	if (stale != m_files.end() && stale->vfs == 0xffffffff && !stale->wrap)
-	{
-		char* name = const_cast<char*>(stale->name);
-		m_files.erase(stale);
-		xr_free(name);
+		if (bReg)
+		{
+			time_t Time = 0;
+			size_t StSize = Platform::Stat(fname, Time);
+			Register(fname, 0xffffffff, 0, 0, StSize, StSize, Time);
+		}
 	}
 }
 
@@ -1468,7 +1442,7 @@ bool CLocatorAPI::TryLoad(const xr_string& File)
 		{
 			size_t FileSize = std::filesystem::file_size(File.c_str());
 			size_t FileModif = xr_chrono_to_time_t(std::filesystem::last_write_time(File.c_str()));
-			RegisterFile(FS, File.c_str(), 0xffffffff, 0, 0, FileSize, FileSize, FileModif);
+			FS.Register(File.c_str(), 0xffffffff, 0, 0, FileSize, FileSize, FileModif);
 		}
 	}
 

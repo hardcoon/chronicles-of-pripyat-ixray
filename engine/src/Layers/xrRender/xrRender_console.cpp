@@ -13,6 +13,15 @@
 #include <cstring>
 #ifdef USE_DX11
 #include "../xrRenderDX10/PFOnlineTv.h"
+#include "../xrRenderDX10/PFMiniOS.h"
+// COP_ENGINE_PATCH: COP-ENG-315 - transient VM commands, never saved to user.ltx.
+class CCC_MiniOS : public IConsole_Command {
+public:
+    explicit CCC_MiniOS(LPCSTR name):IConsole_Command(name) { bLowerCaseArgs=false; bEmptyArgsHandled=true; }
+    void Save(IWriter*) override {}
+    void Execute(LPCSTR args) override { PFMiniOS::Command(args); }
+    void Status(TStatus& status) override { PFMiniOS::Status(status, sizeof(status)); }
+};
 // COP_ENGINE_PATCH: COP-ENG-194 - transient commands never enter user.ltx.
 class CCC_OnlineTv : public IConsole_Command {
 public:
@@ -920,6 +929,7 @@ void		xrRender_initconsole	()
 {
 #ifdef USE_DX11
     CMD1(CCC_OnlineTv, "pf_tv"); // COP_ENGINE_PATCH: COP-ENG-194
+    CMD1(CCC_MiniOS, "pf_minios"); // COP_ENGINE_PATCH: COP-ENG-315
 #endif
 	CMD3(CCC_Preset,	"_preset",				&ps_Preset,	qpreset_token	);
 

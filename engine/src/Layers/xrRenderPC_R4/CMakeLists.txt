@@ -48,6 +48,12 @@ list(APPEND XRR4_SRC_FILES ${XRR4_SOURCE_INCL_FILES})
 
 # xrRender_R4 project
 add_library(xrRender_R4 SHARED ${XRR4_SRC_FILES})
+# COP_ENGINE_PATCH: COP-ENG-315 - keep Win32 VM transport independent of renderer PCH/unity.
+foreach(MINIOS_SOURCE MiniOSHost MiniOSRfb MiniOSAudio MiniOSBootDisplay MiniOSDiskGrow)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../xrRenderDX10/${MINIOS_SOURCE}.cpp"
+        PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON
+        COMPILE_DEFINITIONS "PF_MINIOS_STANDALONE;WIN32_LEAN_AND_MEAN;NOMINMAX")
+endforeach()
 if (MSVC)
     target_sources(xrRender_R4 PRIVATE "xrRender_R4.def")
 endif()

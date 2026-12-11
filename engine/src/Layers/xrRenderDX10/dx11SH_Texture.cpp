@@ -1,5 +1,10 @@
 #include "stdafx.h"
 #include "PFOnlineTv.h" // COP_ENGINE_PATCH: COP-ENG-194
+#include "PFMiniOS.h" // COP_ENGINE_PATCH: COP-ENG-315
+namespace {
+    ID3DTexture2D* miniosUploadedSurface = nullptr;
+    std::uint64_t miniosUploadedSerial = ~std::uint64_t(0);
+}
 
 
 #include "../xrRender/ResourceManager.h"
@@ -134,7 +139,7 @@ ID3DBaseTexture*	CTexture::surface_get	()
 void CTexture::PostLoad	()
 {
 	// COP_ENGINE_PATCH: COP-ENG-194 - retain the online updater after resource reload.
-	if (PFOnlineTv::IsTexture(*cName)) { bind = xr_make_delegate(this, &CTexture::apply_online); return; }
+	if (PFOnlineTv::IsTexture(*cName) || PFMiniOS::IsTexture(*cName)) { bind = xr_make_delegate(this, &CTexture::apply_online); return; }
 	if (pTheora)				bind		= xr_make_delegate(this,&CTexture::apply_theora);
 	else if (pAVI)				bind		= xr_make_delegate(this,&CTexture::apply_avi);
 	else if (!seqDATA.empty())	bind		= xr_make_delegate(this,&CTexture::apply_seq);
@@ -341,6 +346,51 @@ void CTexture::apply_seq	(u32 dwStage)	{
 // COP_ENGINE_PATCH: COP-ENG-194 - upload the latest decoded frame to a world material.
 void CTexture::apply_online(u32 stage)
 {
+    // COP_ENGINE_PATCH: COP-ENG-315 - the same dynamic surface path, a separate frame provider.
+    if (PFMiniOS::IsTexture(*cName))
+    {
+        const auto frame = PFMiniOS::CurrentFrame();
+        const unsigned width = frame ? frame->width : 1024;
+        const unsigned height = frame ? frame->height : 768;
+        const std::uint64_t serial = frame ? frame->serial : 0;
+        auto* texture = static_cast<ID3DTexture2D*>(pSurface);
+        D3D_TEXTURE2D_DESC info{};
+        if (texture) texture->GetDesc(&info);
+        if (!texture || info.Width != width || info.Height != height)
+        {
+            info = {};
+            info.Width = width; info.Height = height; info.MipLevels = 1; info.ArraySize = 1;
+            info.Format = DXGI_FORMAT_B8G8R8A8_UNORM; info.SampleDesc.Count = 1;
+            info.Usage = D3D11_USAGE_DYNAMIC; info.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            info.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            ID3DTexture2D* replacement = nullptr;
+            if (FAILED(RDevice->CreateTexture2D(&info, nullptr, &replacement))) { Apply(stage); return; }
+            surface_set(replacement); replacement->Release();
+            flags.MemoryUsage = width * height * 4;
+            desc_update(); texture = static_cast<ID3DTexture2D*>(pSurface);
+            miniosUploadedSurface = nullptr;
+        }
+        if (miniosUploadedSurface != texture || miniosUploadedSerial != serial)
+        {
+            D3D_MAPPED_TEXTURE2D mapped{};
+            if (SUCCEEDED(RContext->Map(texture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            {
+                for (unsigned row = 0; row < height; ++row)
+                {
+                    auto* destination = static_cast<unsigned char*>(mapped.pData) + row * mapped.RowPitch;
+                    if (frame) memcpy(destination, frame->pixels.data() + size_t(row) * width * 4, width * 4);
+                    else
+                    {
+                        memset(destination, 0, width * 4);
+                        for (unsigned x = 3; x < width * 4; x += 4) destination[x] = 255;
+                    }
+                }
+                RContext->Unmap(texture, 0);
+                miniosUploadedSurface = texture; miniosUploadedSerial = serial;
+            }
+        }
+        Apply(stage); return;
+    }
     PFOnlineTv::Tick();
     if (pSurface)
     {
@@ -382,10 +432,17 @@ void CTexture::Load		()
 	}
 
     // COP_ENGINE_PATCH: COP-ENG-194 - reserved runtime video texture, no file download.
-    if (PFOnlineTv::IsTexture(*cName))
+    if (PFOnlineTv::IsTexture(*cName) || PFMiniOS::IsTexture(*cName))
     {
         D3D_TEXTURE2D_DESC info{};
         info.Width = PFOnlineTv::Width; info.Height = PFOnlineTv::Height;
+        if (PFMiniOS::IsTexture(*cName))
+        {
+            const auto frame = PFMiniOS::CurrentFrame();
+            info.Width = frame ? frame->width : 1024;
+            info.Height = frame ? frame->height : 768;
+            miniosUploadedSurface = nullptr;
+        }
         info.MipLevels = 1; info.ArraySize = 1;
         info.Format = DXGI_FORMAT_B8G8R8A8_UNORM; info.SampleDesc.Count = 1;
         info.Usage = D3D11_USAGE_DYNAMIC; info.BindFlags = D3D11_BIND_SHADER_RESOURCE;

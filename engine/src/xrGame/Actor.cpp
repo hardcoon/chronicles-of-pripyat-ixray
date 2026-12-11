@@ -1,5 +1,9 @@
 #include "StdAfx.h"
 #include "pch_script.h"
+#include <atomic>
+// COP_ENGINE_PATCH: COP-ENG-315 - read-only hit stamp; existing Lua callback owners stay intact.
+static std::atomic<u32> miniosActorHitStamp{0};
+u32 MiniOSActorHitSerial() { return miniosActorHitStamp.load(std::memory_order_relaxed); }
 #include "Actor_Flags.h"
 #include "HUDManager.h"
 #ifdef DEBUG
@@ -785,6 +789,7 @@ void	CActor::Hit(SHit* pHDS)
 			}
 
 			/* AVO: send script callback*/
+			if (HDS.damage() > 0.f) miniosActorHitStamp.fetch_add(1, std::memory_order_relaxed);
 			callback(GameObject::eHit)(lua_game_object(), HDS.damage(), HDS.direction(), HDS.who != nullptr ? HDS.who->cast_game_object()->lua_game_object() : nullptr, HDS.boneID);
 
 			HitArtefactsCondition(HDS);

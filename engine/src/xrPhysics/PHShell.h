@@ -14,6 +14,7 @@ class CPHShellSplitterHolder;
 
 
 class CPhysicsShellAnimator;
+struct dxGeomUserData;
 
 
 class CPHShell: 
@@ -28,6 +29,7 @@ class CPHShell:
 		flActive									=	1<<0,
 		flActivating								=	1<<1,
 		flRemoveCharacterCollisionAfterDisable		=	1<<2,
+		flStaticActorContact = 1 << 3,
 	};
 	s16						m_active_count;
 	Flags8					m_flags;					
@@ -48,6 +50,7 @@ private:
 protected:
 	dSpaceID			    m_space;
 public:
+	static bool UsesStaticActorContact(const dxGeomUserData* geometry);
 	Fmatrix					m_object_in_root;
 	CPHShell								();							
 	virtual ~CPHShell						();

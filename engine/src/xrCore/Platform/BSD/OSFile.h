@@ -1,7 +1,5 @@
 #pragma once
 
-#include <cstdint>
-
 using errno_t = int;
 
 #define _MAX_PATH PATH_MAX + 1
@@ -272,7 +270,7 @@ namespace Platform
         return result;
     }
 
-    bool Stat(const char* path, std::uint64_t& size, time_t& time);
+    size_t Stat(const char* path, time_t& Time);
 }
 
 inline int _rmdir(const char *path)

@@ -22,6 +22,8 @@ extern CPHWorld *ph_world;
 ///////////////////////////////////////////////////////////////////
 
 #include "ExtendedGeom.h"
+#include "PHCharacter.h"
+#include "PHShell.h"
 
 const float 		default_w_limit									= 9.8174770f;//(M_PI/16.f/(fixed_step=0.02f));
 const float 		default_l_limit									= 150.f;//(3.f/fixed_step=0.02f);
@@ -71,6 +73,13 @@ IC void add_contact_body_effector(dBodyID body,const dContact& c,SGameMtl* mater
 		effector->Init(body,c,material);
 		dBodySetData(body,(void*)effector);
 	}
+}
+
+static bool IsActorGeometry(const dxGeomUserData* geometry)
+{
+	auto* object = geometry ? geometry->ph_object : nullptr;
+	return object && object->CastType() == CPHObject::tpCharacter &&
+		static_cast<CPHCharacter*>(object)->CastActorCharacter();
 }
 
 IC static int CollideIntoGroup(dGeomID o1, dGeomID o2,dJointGroupID jointGroup,CPHIsland* world,const int &MAX_CONTACTS)
@@ -251,7 +260,17 @@ IC static int CollideIntoGroup(dGeomID o1, dGeomID o2,dJointGroupID jointGroup,C
 			#endif
 			dJointID contact_joint	= dJointCreateContact(0, jointGroup, &c);
 			world->ConnectJoint(contact_joint);
-			dJointAttach			(contact_joint, dGeomGetBody(g1), dGeomGetBody(g2));
+			dBodyID body1 = dGeomGetBody(g1);
+			dBodyID body2 = dGeomGetBody(g2);
+			if (body1 && body2)
+			{
+				// COP_ENGINE_PATCH: COP-ENG-280 - attach the actor to a stationary contact surface.
+				if (IsActorGeometry(usr_data_1) && CPHShell::UsesStaticActorContact(usr_data_2))
+					body2 = nullptr;
+				else if (IsActorGeometry(usr_data_2) && CPHShell::UsesStaticActorContact(usr_data_1))
+					body1 = nullptr;
+			}
+			dJointAttach(contact_joint, body1, body2);
 		}
 	}
 	return collided_contacts;

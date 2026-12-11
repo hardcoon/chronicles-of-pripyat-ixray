@@ -253,6 +253,9 @@ struct AnchoredCameraState
 {
     bool active = true;
     Fvector position, direction, up;
+    // COP_ENGINE_PATCH: COP-ENG-315 - scoped lens zoom for small MiniOS panels.
+    float fov = 0.f, transitionMs = 1.f;
+    u32 startedAt = 0;
 };
 xr_map<int, std::shared_ptr<AnchoredCameraState>> anchoredCameras;
 class AnchoredCameraEffector final : public CAnimatorCamEffectorScriptCB
@@ -261,7 +264,9 @@ class AnchoredCameraEffector final : public CAnimatorCamEffectorScriptCB
 public:
     AnchoredCameraEffector(LPCSTR callback, std::shared_ptr<AnchoredCameraState> state)
         : CAnimatorCamEffectorScriptCB(callback), anchor(std::move(state)) {}
-    BOOL Valid() override { return anchor->active && CAnimatorCamEffectorScriptCB::Valid(); }
+    // COP_ENGINE_PATCH: COP-ENG-315 - retain the MiniOS camera/lens after its
+    // approach animation ends; other anchored cameras keep their old lifetime.
+    BOOL Valid() override { return anchor->active && (anchor->fov > 0.f || CAnimatorCamEffectorScriptCB::Valid()); }
     bool AbsolutePositioning() override { return anchor->active; }
     BOOL AllowProcessingIfInvalid() override { return FALSE; }
     BOOL ProcessCam(SCamEffectorInfo& info) override
@@ -272,7 +277,13 @@ public:
         info.n = anchor->up;
         // Process after ordinary actor effects, but compose the existing local
         // animation with this fixed frame (m_bAbsolutePositioning stays false).
-        return CAnimatorCamEffector::ProcessCam(info);
+        const BOOL result = CAnimatorCamEffector::Valid() ? CAnimatorCamEffector::ProcessCam(info) : FALSE;
+        if (anchor->fov > 0.f)
+        {
+            const float blend = std::min(1.f, float(Device.dwTimeGlobal - anchor->startedAt) / anchor->transitionMs);
+            info.fFov += (anchor->fov - info.fFov) * blend;
+        }
+        return anchor->fov > 0.f ? TRUE : result;
     }
 };
 void ClearAnchoredCameras()
@@ -309,9 +320,18 @@ float AddAnchoredCamera(LPCSTR filename, int id, bool cyclic, LPCSTR callback,
     effector->SetType((ECamEffectorType)id);
     effector->SetCyclic(cyclic);
     effector->Start(filename);
+    state->startedAt = Device.dwTimeGlobal;
+    state->transitionMs = std::max(1.f, effector->GetAnimatorLength() * 1000.f);
     anchoredCameras[id] = state;
     Actor()->Cameras().AddCamEffector(effector);
     return effector->GetAnimatorLength();
+}
+bool SetAnchoredCameraFov(int id, float fov)
+{
+    const auto found = anchoredCameras.find(id);
+    if (found == anchoredCameras.end() || !std::isfinite(fov) || fov < 10.f || fov > 150.f) return false;
+    found->second->fov = fov;
+    return true;
 }
 // End COP-ENG-HF-005.
 void EditorLine(const Fvector& a, const Fvector& b, u32 color)
@@ -455,6 +475,7 @@ void ScriptEditorSupport::Register(lua_State* state)
     [
         def("capture_editor_input", &EditorCapture), def("release_editor_input", &EditorReleaseCapture),
         def("editor_key_down", &EditorKeyDown), def("editor_input_owner", &EditorCaptureOwner),
-        def("add_cam_effector_at", &AddAnchoredCamera), def("remove_cam_effector_at", &RemoveAnchoredCamera)
+        def("add_cam_effector_at", &AddAnchoredCamera), def("remove_cam_effector_at", &RemoveAnchoredCamera),
+        def("set_cam_effector_fov", &SetAnchoredCameraFov)
     ];
 }
