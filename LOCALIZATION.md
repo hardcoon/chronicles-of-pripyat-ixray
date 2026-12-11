@@ -9,6 +9,13 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
+<summary>2026.12.11-dev.143</summary>
+
+No localization files changed. The MiniOS Start menu keeps the existing Russian and English labels.
+
+</details>
+
+<details>
 <summary>2026.12.11-dev.142</summary>
 
 Updated the MiniOS window status and control hints in English and Russian.
