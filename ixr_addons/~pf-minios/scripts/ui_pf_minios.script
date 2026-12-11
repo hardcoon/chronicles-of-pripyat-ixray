@@ -24,20 +24,24 @@ function computer_dialog:__init() super()
     xml:ParseFile("ui_pf_minios.xml")
     self.background = xml:InitStatic("background", self)
     self.screen = xml:InitStatic("screen", self)
+    self.status_hint = xml:InitTextWnd("status_hint", self)
     self.exit_hint = xml:InitTextWnd("exit_hint", self)
+    self.settings_hint = xml:InitTextWnd("settings_hint", self)
     self.tab_hint = xml:InitTextWnd("tab_hint", self)
     self.background:Enable(false); self.screen:Enable(false)
-    self.exit_hint:Enable(false); self.tab_hint:Enable(false)
+    self.status_hint:Enable(false); self.status_hint:Show(false)
+    self.exit_hint:Enable(false); self.settings_hint:Enable(false); self.tab_hint:Enable(false)
     self.background:Show(false); self.screen:Show(false)
     self.exit_hint:SetText(hold_hint("pf_minios_key_exit", "pf_minios_exit_hint"))
-    self.tab_hint:SetText(hold_hint("pf_minios_key_expand", "pf_minios_expand_hint"))
+    self.settings_hint:SetText(hold_hint("pf_minios_key_power", "pf_minios_manage"))
     self.x, self.y, self.buttons, self.held,self.keys = .5, .5, 0, {},{}
+    self.guest_focused = false
 end
 function computer_dialog:__finalize() end
 function computer_dialog:UpdateHints()
-    local visible=not self.hint_deadline or time_global()<self.hint_deadline
+    local visible=self.status_id~=nil or not self.hint_deadline or time_global()<self.hint_deadline
     if self.hints_visible~=visible then
-        self.exit_hint:Show(visible); self.tab_hint:Show(visible)
+        self.exit_hint:Show(visible); self.settings_hint:Show(visible); self.tab_hint:Show(visible)
         self.hints_visible=visible
     end
 end
@@ -48,22 +52,64 @@ function computer_dialog:SetView(fullscreen)
 end
 function computer_dialog:Layout()
     local info, render = pf_minios.status(), device()
+    self.frame_width, self.frame_height = info.width, info.height
     local aspect = render.width / math.max(1, render.height)
     local guest = info.width / math.max(1, info.height)
     local width, height = 1024, 768
     if guest < aspect then width = 1024 * guest / aspect else height = 768 * aspect / guest end
     self.screen:SetWndPos(vector2():set((1024 - width) / 2, (768 - height) / 2))
     self.screen:SetWndSize(vector2():set(width, height))
-    self.background:Show(self.fullscreen == true); self.screen:Show(self.fullscreen == true)
-    self.tab_hint:SetText(hold_hint("pf_minios_key_expand",
-        self.fullscreen and "pf_minios_restore_hint" or "pf_minios_expand_hint"))
+    self.background:Show(self.fullscreen == true)
+    self.screen:Show(self.fullscreen == true and self.guest_focused)
+    if self.status_id == "pf_minios_screen_off" then
+        self.tab_hint:SetText(pf_hf_furniture.key_hint("pf_minios_key_power", tr("pf_minios_power_on")))
+    else
+        self.tab_hint:SetText(hold_hint("pf_minios_key_expand",
+            self.fullscreen and "pf_minios_restore_hint" or "pf_minios_expand_hint"))
+    end
+end
+function computer_dialog:SetGuestFocus(focused)
+    if self.guest_focused == focused then return end
+    self.guest_focused = focused
+    if not focused then
+        self.buttons = 0
+        for key in pairs(self.keys) do self.keys[key] = nil end
+        for _, held in pairs(self.held) do held.to_guest = false end
+    end
+    send(focused and "focus 1" or "focus 0")
+end
+function computer_dialog:RefreshGuest()
+    local info = pf_minios.status()
+    local status_id
+    if not pf_minios.screen_on(self.id) then
+        status_id = "pf_minios_screen_off"
+    elseif info.power ~= 2 then
+        status_id = "pf_minios_os_" .. info.power
+    elseif info.guest_shutdown then
+        status_id = "pf_minios_os_shutdown"
+    elseif info.error then
+        status_id = "pf_minios_view_transport_error"
+    elseif (info.serial or 0) == 0 then
+        status_id = "pf_minios_view_wait_frame"
+    end
+
+    local ready = status_id == nil
+    local changed = self.status_id ~= status_id or self.guest_focused ~= ready
+    if self.status_id ~= status_id then
+        self.status_id = status_id
+        self.status_hint:Show(not ready)
+        if status_id then self.status_hint:SetText(tr(status_id)) end
+    end
+    self:SetGuestFocus(ready)
+    if changed or self.fullscreen and (self.frame_width ~= info.width or self.frame_height ~= info.height) then
+        self:Layout()
+    end
 end
 function computer_dialog:Open(id)
     local config=pf_minios_settings.reload()
     local object, actor = level.object_by_id(id), db.actor
-    if not object or not actor or not actor:alive() or actor:IsInCar() or
-        actor:position():distance_to(object:position()) > 3.25 or level.main_input_receiver() or
-        not pf_minios.screen_on(id) then return false end
+    if not object or not pf_minios.is_computer(object:section()) or not actor or not actor:alive() or actor:IsInCar() or
+        actor:position():distance_to(object:position()) > 3.25 or level.main_input_receiver() then return false end
     pf_hf_interaction.suspend()
     self.token = level.capture_editor_input(capture)
     if not self.token or self.token == 0 then return false end
@@ -72,6 +118,7 @@ function computer_dialog:Open(id)
     local origin = object:position()
     local profile = pf_minios_screens.profile(object:section())
     self.hold_ms=config.hold_ms
+    self.settings_hold_ms=config.settings_hold_ms
     self.repeat_delay_ms,self.repeat_interval_ms=config.repeat_delay_ms,config.repeat_interval_ms
     self.hint_ms=config.hint_ms
     local rotation = object:get_editor_rotation()
@@ -85,7 +132,7 @@ function computer_dialog:Open(id)
     center:add(origin)
     local render = device()
     local info=pf_minios.status()
-    local guest=(info.display_width or info.width)/math.max(1,info.display_height or info.height)
+    local guest=(info.display_width or config.player.width)/math.max(1,info.display_height or config.player.height)
     local console=get_console()
     local distance,view_fov = pf_minios_screens.view_distance(object:section(),
         console:get_float("fov"), render.width / math.max(1, render.height),guest,
@@ -102,7 +149,8 @@ function computer_dialog:Open(id)
     if self.saved_slot ~= 0 then actor:activate_slot(0) end
     local hud = get_hud(); if hud then hud:HideActorMenu() end
     self:SetView(config.player.view=="fullscreen"); self:ShowDialog(true); SetUICursorVisible(false)
-    send("focus 1")
+    self:RefreshGuest()
+    self:UpdateHints()
     return true
 end
 function computer_dialog:Close(restore)
@@ -125,9 +173,55 @@ end
 function computer_dialog:Pointer(wheel)
     send(string.format("pointer %.6f %.6f %d %d", self.x, self.y, self.buttons, wheel or 0))
 end
+function computer_dialog:HostHold(key)
+    if key == DIK_keys.DIK_ESCAPE or key == DIK_keys.DIK_R then
+        local id = self.id
+        self:Close(true)
+        if key == DIK_keys.DIK_ESCAPE then pf_minios.leave(id) else pf_minios.manage(id) end
+        return
+    end
+    if self.guest_focused then
+        self:SetGuestFocus(false)
+        self:SetGuestFocus(true)
+    end
+    self:SetView(not self.fullscreen)
+    if not pf_minios_settings.set_preference('view',self.fullscreen and 'fullscreen' or 'immersive') then
+        pf_hf_furniture.notify('pf_minios_settings_error')
+    end
+end
+function computer_dialog:HostKey(key, down)
+    local held = self.held[key]
+    if down then
+        if not held then
+            self.held[key] = {
+                deadline = time_global() + (key == DIK_keys.DIK_R and self.settings_hold_ms or self.hold_ms),
+                to_guest = self.guest_focused,
+                power_on = key == DIK_keys.DIK_R and self.status_id == "pf_minios_screen_off",
+            }
+        end
+        return
+    end
+    self.held[key] = nil
+    if not held or held.fired then return end
+
+    if time_global() >= held.deadline then
+        self:HostHold(key)
+    elseif held.power_on and not pf_minios.screen_on(self.id) then
+        pf_minios.toggle(self.id)
+    elseif held.to_guest and self.guest_focused then
+        send("key " .. key .. " 1")
+        send("key " .. key .. " 0")
+    end
+end
 function computer_dialog:Input(event, key, dx, dy)
     if not self.id or self.closing then return true end
     if not device():is_active() then self:Close(true); return true end
+    if (event == 0 or event == 2) and
+        (key == DIK_keys.DIK_ESCAPE or key == DIK_keys.DIK_TAB or key == DIK_keys.DIK_R) then
+        self:HostKey(key, event == 0)
+        return true
+    end
+    if not self.guest_focused then return true end
     if event == 3 then
         local info = pf_minios.status()
         -- Relative input keeps the guest usable in windowed mode and on a 3D panel.
@@ -143,23 +237,13 @@ function computer_dialog:Input(event, key, dx, dy)
             local pressed = math.floor(self.buttons / mask) % 2 == 1
             if down ~= pressed then self.buttons = self.buttons + (down and mask or -mask) end
             self:Pointer()
-        elseif key == DIK_keys.DIK_ESCAPE or key == DIK_keys.DIK_TAB then
-            if down then
-                if not self.held[key] then self.held[key] = {started = time_global()} end
-            else
-                local held = self.held[key]; self.held[key] = nil
-                if held and not held.fired then
-                    send("key " .. key .. " 1"); send("key " .. key .. " 0")
-                end
-            end
         else
-            self.keys=self.keys or {}
             if down then
                 if not self.keys[key] then
                     self.keys[key]={next=time_global()+(self.repeat_delay_ms or 300),repeat_allowed=repeats(key)}
                     send('key '..key..' 1')
                 end
-            else self.keys[key]=nil;send('key '..key..' 0') end
+            elseif self.keys[key] then self.keys[key]=nil;send('key '..key..' 0') end
         end
     end
     return true
@@ -171,27 +255,20 @@ end
 function computer_dialog:Tick()
     if not self.id or self.closing then return end
     local actor, object = db.actor, level.object_by_id(self.id)
-    if not self:IsShown() or not level.main_input_receiver() or
-        not actor or not actor:alive() or not object or level.name() ~= self.level_name or
-        pf_minios.hit_serial() ~= self.hit_serial or pf_minios.status().power ~= 2 or not pf_minios.screen_on(self.id) or
+    if not self:IsShown() or not level.main_input_receiver() or not device():is_active() or
+        not actor or not actor:alive() or actor:IsInCar() or not object or level.name() ~= self.level_name or
+        actor:position():distance_to(object:position()) > 3.25 or pf_minios.hit_serial() ~= self.hit_serial or
         level.editor_input_owner() ~= self.token then self:Close(true); return end
+    self:RefreshGuest()
+    local now = time_global()
     for key, held in pairs(self.held) do
-        if not held.fired and time_global() - held.started >= self.hold_ms then
+        if not held.fired and now >= held.deadline then
             held.fired = true
-            if key == DIK_keys.DIK_ESCAPE then
-                local id=self.id;self:Close(true);pf_minios.leave(id);return
-            end
-            send("focus 0"); send("focus 1"); self.buttons = 0
-            self:SetView(not self.fullscreen)
-            if not pf_minios_settings.set_preference('view',self.fullscreen and 'fullscreen' or 'immersive') then
-                pf_hf_furniture.notify('pf_minios_settings_error')
-            end
+            self:HostHold(key)
+            if self.closing then return end
         end
     end
-    -- A synthetic release on focus loss is handled by the raw input coordinator.
-    if not device():is_active() then self:Close(true); return end
-    if self.keys then
-        local now=time_global()
+    if self.guest_focused then
         for key,pressed in pairs(self.keys) do
             if pressed.repeat_allowed and now>=pressed.next then
                 send('key '..key..' 1');pressed.next=now+(self.repeat_interval_ms or 33)

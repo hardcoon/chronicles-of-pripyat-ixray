@@ -68,14 +68,13 @@ function untrack(binder)
     ui_pf_minios_control.object_removed(id)
 end
 function open(id)
-    local config=pf_minios_settings.reload()
-    if not screen_on(id) then
-        if not config.player.auto_power_on then pf_hf_furniture.notify("pf_minios_need_power");return false end
-        if not toggle(id) then return false end
+    if not ui_pf_minios.show(id) then return false end
+    if screen_on(id) then
+        request_power()
+    elseif pf_minios_settings.get().player.auto_power_on then
+        toggle(id)
     end
-    if state.info.power==2 then return ui_pf_minios.show(id) end
-    state.pending_open={id=id,location=level.name(),hit=hit_serial(),started=time_global(),until_time=time_global()+30000}
-    request_power();pf_hf_furniture.notify("pf_minios_starting");return true
+    return true
 end
 function leave(id)
     if pf_minios_settings.get().player.auto_power_off and screen_on(id) then toggle(id) end
@@ -154,16 +153,6 @@ function update()
     local previous = state.info
     state.info = read_status() or state.info
     pf_minios_shared.sync(state.info, pf_minios_settings.get().shared)
-    local pending=state.pending_open
-    if pending then
-        local object=level.object_by_id(pending.id)
-        if level.name()~=pending.location or not object or not db.actor or not db.actor:alive() or
-            hit_serial()~=pending.hit or db.actor:position():distance_to(object:position())>3.25 or
-            level.main_input_receiver() or not screen_on(pending.id) or now>pending.until_time or
-            state.info.power==4 and now-pending.started>1000 then
-            state.pending_open=nil
-        elseif state.info.power==2 then state.pending_open=nil;ui_pf_minios.show(pending.id) end
-    end
     if state.info.power == 4 and (previous.power ~= 4 or previous.error ~= state.info.error) then
         pf_hf_furniture.notify("pf_minios_runtime_error")
     end
@@ -219,7 +208,7 @@ function reset()
     ui_pf_minios.force_close(false)
     ui_pf_minios_control.force_close()
     command("focus 0"); command("video 0"); command("gain 0")
-    state.computers = {}; state.r_down = nil;state.r_hold=nil;state.pending_open=nil;state.due = 0; state.video = nil; state.gain = nil
+    state.computers = {}; state.r_down = nil;state.r_hold=nil;state.due = 0; state.video = nil; state.gain = nil
 end
 function on_game_start()
     if state.registered then return end
