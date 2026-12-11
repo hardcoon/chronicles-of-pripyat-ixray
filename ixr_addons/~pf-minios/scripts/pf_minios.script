@@ -152,6 +152,16 @@ function update()
     state.due = now + 250
     local previous = state.info
     state.info = read_status() or state.info
+    local guest_stopped = state.info.power == 2 and state.info.guest_shutdown
+    if guest_stopped and (previous.power ~= 2 or not previous.guest_shutdown) then
+        ui_pf_minios.force_close(true)
+        ui_pf_minios_control.force_close()
+        state.r_hold = nil
+        if not pf_minios_power.turn_off_all() then
+            pf_hf_furniture.notify("pf_minios_state_error")
+        end
+        state.requested = false
+    end
     pf_minios_shared.sync(state.info, pf_minios_settings.get().shared)
     if state.info.power == 4 and (previous.power ~= 4 or previous.error ~= state.info.error) then
         pf_hf_furniture.notify("pf_minios_runtime_error")
@@ -162,7 +172,8 @@ function update()
         command("resume " .. (pf_minios_power.any_enabled() and "1" or "0"))
         state.startup_checked = true
     end
-    if state.requested ~= nil and state.info.power ~= 1 and state.info.power ~= 3 then
+    if state.requested ~= nil and state.info.power ~= 1 and state.info.power ~= 3 and
+        not (state.requested and guest_stopped) then
         if state.info.power == 4 or state.requested ~= (state.info.power == 2) then
             command("power " .. (state.requested and "1" or "0"))
         end
