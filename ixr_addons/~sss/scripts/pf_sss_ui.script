@@ -27,7 +27,9 @@ function panel:InitControls(xml, rows)
             if item.kind == "check" then control = xml:InitCheck("check",row)
             elseif item.kind == "list" then
                 control = xml:InitComboBox("list",row)
-                for index,value in ipairs(item.values) do control:AddItem("pf_sss_value_" .. item.key .. "_" .. index,index) end
+                for index=1,item.visible_options or #item.values do
+                    control:AddItem("pf_sss_value_" .. item.key .. "_" .. index,index)
+                end
             else
                 control = xml:InitTrackBar("track_" .. item.key,row)
                 control:SetOptFBounds(item.min,item.max)
@@ -70,8 +72,10 @@ function panel:SetValues(values)
         elseif item.kind == "list" then
             for index,option in ipairs(item.values) do
                 if option == value then
-                    control:SetCurrentIdx(index-1)
-                    control:SetText(game.translate_string("pf_sss_value_" .. item.key .. "_" .. index))
+                    local shown = math.min(index,item.visible_options or #item.values)
+                    control:SetCurrentIdx(shown-1)
+                    control:SetText(game.translate_string("pf_sss_value_" .. item.key .. "_" .. shown))
+                    break
                 end
             end
         else control:SetFValue(value) end
@@ -90,8 +94,8 @@ function panel:UpdateEnabled()
         local master=key=="puddles_enabled" or key=="wind_enabled" or key=="grass_wind_enabled" or key=="grass_enabled"
         local enabled=true
         if key=="wind_min" then enabled=wind or grass_wind
-        elseif key=="height_angle" then enabled=height_mode==1
-        elseif key~="height_pattern" and key:match("^height_") then enabled=height_mode==1 or height_mode==2
+        elseif key=="height_angle" or key=="height_bend" then enabled=height_mode==1
+        elseif key~="height_pattern" and key:match("^height_") then enabled=height_mode>0
         elseif not master then
             if key:match("^puddles_") or key:match("^ssr_") or key=="wet_buildup" or key=="wet_drying" or key=="footsteps_enabled" then enabled=puddles
             elseif key=="footsteps_volume" then enabled=puddles and steps
@@ -120,7 +124,13 @@ function panel:GetValues()
             values[item.key] = previous
             if previous == nil then values[item.key] = item.default end
         elseif item.kind == "check" then values[item.key] = control:GetCheck() == true
-        elseif item.kind == "list" then values[item.key] = item.values[control:GetCurrentIdx()+1]
+        elseif item.kind == "list" then
+            local index = control:GetCurrentIdx()+1
+            values[item.key] = item.values[index]
+            local previous = self.values and self.values[item.key]
+            if index == item.visible_options and previous and previous > values[item.key] then
+                values[item.key] = previous
+            end
         else
             -- Native controls return float32; normalize rounded bounds for strict validation.
             local value=math.max(item.min,math.min(item.max,control:GetFValue()))

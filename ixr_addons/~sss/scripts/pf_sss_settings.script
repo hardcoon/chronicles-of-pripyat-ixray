@@ -270,12 +270,15 @@ local schema = {
 schema[#schema+1]={key="fog_scattering_enabled",default=false,kind="check"}
 schema[#schema+1]={key="grass_wind_enabled",default=true,kind="check"}
 local height_command = "r__detail_height_pattern"
+local extended_height_command = "r__detail_height_pattern_v2"
+local height_bend = {key="height_bend",default=65,min=0,max=100,integer=true}
 local height_schema = {
-    {key="height_pattern",default=0,kind="list",values={0,1,2}},
+    {key="height_pattern",default=0,kind="list",values={0,1,2,3}},
     {key="height_min",default=0.70,min=0.50,max=1.50},
     {key="height_max",default=1.00,min=0.50,max=1.50},
     {key="height_size",default=15,min=5,max=50,integer=true},
     {key="height_angle",default=0,min=0,max=355,integer=true},
+    height_bend,
 }
 local function height_available()
     return get_console():get_string(height_command) ~= nil
@@ -320,7 +323,11 @@ end
 for _, item in ipairs(schema) do if item.hidden then visible[#visible+1]=item end end
 function rows()
     local supported = height_available()
-    for _,item in ipairs(height_schema) do item.hidden=not supported end
+    local extended = supported and get_console():get_string(extended_height_command) ~= nil
+    height_schema[1].visible_options = not extended and 3 or nil
+    for _,item in ipairs(height_schema) do
+        item.hidden = not supported or (item == height_bend and not extended)
+    end
     return visible
 end
 function defaults()
@@ -392,6 +399,8 @@ function get()
                         if text == "true" then values[item.key] = true
                         elseif text == "false" then values[item.key] = false
                         else values[item.key] = nil end
+                    elseif item == height_bend and text == nil then
+                        values[item.key] = item.default
                     else values[item.key] = tonumber(text) end
                 end
                 -- Version 12 profiles written before grass height have no native tuple.
@@ -447,8 +456,13 @@ function apply(values)
     end
     console:execute("ssfx_enabled " .. (values.enabled and "1" or "0"))
     if height_available() then
-        console:execute(string.format("%s %d %.6f %.6f %d %d",height_command,
-            values.height_pattern,values.height_min,values.height_max,values.height_size,values.height_angle))
+        if console:get_string(extended_height_command) ~= nil then
+            console:execute(string.format("%s %d %.6f %.6f %d %d %d",extended_height_command,
+                values.height_pattern,values.height_min,values.height_max,values.height_size,values.height_angle,values.height_bend))
+        else
+            console:execute(string.format("%s %d %.6f %.6f %d %d",height_command,
+                math.min(values.height_pattern,2),values.height_min,values.height_max,values.height_size,values.height_angle))
+        end
     end
     if printf then printf("[SSS] applied master=%s AO=%s SSR=%s puddles=%s water=%s IL=%s",tostring(values.enabled),tostring(values.ao_enabled),tostring(values.ssr_enabled),tostring(values.puddles_enabled),tostring(values.water_enabled),tostring(values.il_enabled)) end
     return true
