@@ -269,6 +269,17 @@ local schema = {
 }
 schema[#schema+1]={key="fog_scattering_enabled",default=false,kind="check"}
 schema[#schema+1]={key="grass_wind_enabled",default=true,kind="check"}
+local height_command = "r__detail_height_pattern"
+local height_schema = {
+    {key="height_pattern",default=0,kind="list",values={0,1,2}},
+    {key="height_min",default=0.70,min=0.50,max=1.50},
+    {key="height_max",default=1.00,min=0.50,max=1.50},
+    {key="height_size",default=15,min=5,max=50,integer=true},
+    {key="height_angle",default=0,min=0,max=355,integer=true},
+}
+local function height_available()
+    return get_console():get_string(height_command) ~= nil
+end
 local visible = {}
 local tree_wind_keys = {wind_enabled=true,wind_min=true,wind_tree_speed=true,wind_tree_trunk=true,wind_tree_bend=true,wind_grass_speed=true,wind_grass_turbulence=true,wind_grass_push=true,wind_grass_wave=true}
 local grass_keys={grass_wind_enabled=true,grass_enabled=true,grass_player=true,grass_mutants=true,grass_entities=true,grass_distance=true,grass_radius=true,grass_horizontal=true,grass_vertical=true,grass_explosion_strength=true,grass_explosion_speed=true,grass_shooting_strength=true,grass_shooting_radius=true}
@@ -281,8 +292,12 @@ for _, item in ipairs(schema) do
     if key=="puddles_enabled" or key=="wind_enabled" then item.default=true end
     if (key:match("_enabled$") and key~="puddles_enabled" and key~="footsteps_enabled" and key~="wind_enabled" and key~="grass_enabled" and key~="grass_wind_enabled") or key=="shadow_sun" or key=="shadow_local" then item.default=false end
 end
+for _,item in ipairs(height_schema) do
+    item.native=true
+    schema[#schema+1]=item
+end
 -- Presentation order is independent of the renderer's fixed schema/uniform order.
-for _, group in ipairs({"puddles","ssr","footsteps","wind","grass"}) do
+for _, group in ipairs({"puddles","ssr","footsteps","wind","grass","height"}) do
     local first=true
     local group_rows=schema
     if group=="grass" then
@@ -303,7 +318,11 @@ for _, group in ipairs({"puddles","ssr","footsteps","wind","grass"}) do
     end
 end
 for _, item in ipairs(schema) do if item.hidden then visible[#visible+1]=item end end
-function rows() return visible end
+function rows()
+    local supported = height_available()
+    for _,item in ipairs(height_schema) do item.hidden=not supported end
+    return visible
+end
 function defaults()
     local values = {}
     for _, item in ipairs(schema) do values[item.key] = item.default end
@@ -314,19 +333,22 @@ function impl.copy(values)
     for _, item in ipairs(schema) do result[item.key] = values[item.key] end
     return result
 end
-function validate(values)
-    for _, item in ipairs(schema) do
-        local value = values[item.key]
-        if item.kind == "check" then
-            if type(value) ~= "boolean" then return false,"pf_sss_invalid" end
-        elseif type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
-            return false,"pf_sss_invalid"
-        elseif item.kind == "list" then
-            local found = false
-            for _, option in ipairs(item.values) do if option == value then found = true end end
-            if not found then return false,"pf_sss_invalid" end
-        elseif value < item.min or value > item.max then return false,"pf_sss_invalid" end
+local function value_valid(item, value)
+    if item.kind == "check" then return type(value) == "boolean" end
+    if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
+        return false
     end
+    if item.kind == "list" then
+        for _,option in ipairs(item.values) do if value == option then return true end end
+        return false
+    end
+    return value >= item.min and value <= item.max and (not item.integer or value % 1 == 0)
+end
+function validate(values)
+    for _,item in ipairs(schema) do
+        if not value_valid(item,values[item.key]) then return false,"pf_sss_invalid" end
+    end
+    if values.height_min > values.height_max then return false,"pf_sss_invalid" end
     return true
 end
 function impl.normalize(values)
@@ -372,6 +394,15 @@ function get()
                         else values[item.key] = nil end
                     else values[item.key] = tonumber(text) end
                 end
+                -- Version 12 profiles written before grass height have no native tuple.
+                -- Default only that optional tuple if an entry is absent or invalid.
+                local height_valid = true
+                for _,item in ipairs(height_schema) do
+                    if not value_valid(item,values[item.key]) then height_valid=false;break end
+                end
+                if not height_valid or values.height_min > values.height_max then
+                    for _,item in ipairs(height_schema) do values[item.key]=item.default end
+                end
                 local stored_valid = validate(values)
                 if not stored_valid then values = defaults();values.puddles_enabled=false;values.rain_enabled=false;values.parallax_enabled=false;values.wind_enabled=false;values.grass_wind_enabled=false;values.grass_enabled=false
                 elseif stored.settings_version ~= "12" then
@@ -402,7 +433,7 @@ function apply(values)
     local console = get_console()
     console:execute("ssfx_enabled 0")
     for _, item in ipairs(schema) do
-        if item.key ~= "enabled" and item.key ~= "fog_scattering_enabled" then
+        if not item.native and item.key ~= "enabled" and item.key ~= "fog_scattering_enabled" then
             local value = values[item.key]
             if item.key=="fog_scattering" and not values.fog_scattering_enabled then value=0 end
             if item.key == "footsteps_variation" or item.key == "footsteps_jump" or item.key == "footsteps_land" then
@@ -415,6 +446,10 @@ function apply(values)
         end
     end
     console:execute("ssfx_enabled " .. (values.enabled and "1" or "0"))
+    if height_available() then
+        console:execute(string.format("%s %d %.6f %.6f %d %d",height_command,
+            values.height_pattern,values.height_min,values.height_max,values.height_size,values.height_angle))
+    end
     if printf then printf("[SSS] applied master=%s AO=%s SSR=%s puddles=%s water=%s IL=%s",tostring(values.enabled),tostring(values.ao_enabled),tostring(values.ssr_enabled),tostring(values.puddles_enabled),tostring(values.water_enabled),tostring(values.il_enabled)) end
     return true
 end

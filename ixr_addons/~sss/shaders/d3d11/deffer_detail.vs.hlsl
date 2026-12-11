@@ -19,7 +19,7 @@ struct InstanceData
 	float scale;
 	float3 pos;
 	float hemi;
-    float4 grass; // COP_ENGINE_PATCH: COP-ENG-170: world bend XZ, vertical scale, reserved
+    float4 grass; // COP-ENG-170 / COP-ENG-316: world bend XZ, contact scale, height ratio
     float4 grass_old;
 };
 
@@ -71,21 +71,24 @@ void main(in v_detail I, out p_bumped_new O, uint instance_id : SV_InstanceID)
     float4 m1 = float4(mmhpb[1]*det.scale, det.pos.y);
     float4 m2 = float4(mmhpb[2]*det.scale, det.pos.z);
 
+    // Older renderers send zero in this lane. Current and previous poses share the static height.
+    const float height_ratio = det.grass.w > 0.0f ? det.grass.w : 1.0f;
+    const float4 local_pos = float4(I.pos.x, I.pos.y * height_ratio, I.pos.z, 1.0f);
     float4 pos, pos_old;
-    pos.x = dot(m0, float4(I.pos.xyz, 1.0));
-    pos.y = dot(m1, float4(I.pos.xyz, 1.0));
-    pos.z = dot(m2, float4(I.pos.xyz, 1.0));
+    pos.x = dot(m0, local_pos);
+    pos.y = dot(m1, local_pos);
+    pos.z = dot(m2, local_pos);
 
     pos.w = 1.0f;
     pos_old = pos;
     // COP_ENGINE_PATCH: COP-ENG-170 - rooted deformation in all colour/shadow passes.
-    const float rooted_height = max(I.pos.y, 0.0f) * det.scale;
+    const float rooted_height = max(local_pos.y, 0.0f) * det.scale;
     const float3 plant_up = float3(mmhpb[0].y, mmhpb[1].y, mmhpb[2].y);
     pos.xyz += vehicle_grass_offset(det.grass, plant_up, rooted_height);
     pos_old.xyz += vehicle_grass_offset(det.grass_old, plant_up, rooted_height);
 
 #ifdef USE_TREEWAVE
-    float H = I.pos.y * length(m1.xyz);
+    float H = local_pos.y * length(m1.xyz);
     if (PF_SSS_GRASS_WIND_ENABLED > 0.5)
     {
         pos.xyz += pf_sss_grass_wind(pos.xyz, H, false) * det.grass.z;
