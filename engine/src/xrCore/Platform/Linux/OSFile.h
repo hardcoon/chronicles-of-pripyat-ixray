@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 using errno_t = int;
 
 #define _MAX_PATH PATH_MAX + 1
@@ -276,7 +278,7 @@ namespace Platform
         return result;
     }
 
-    size_t Stat(const char* path, time_t& Time);
+    bool Stat(const char* path, std::uint64_t& size, time_t& time);
 
     static constexpr size_t INVALID_READ_SIZE = (size_t)-1;
     IC std::uint32_t SetFilePointer(FileHandle hFile, std::uint32_t lDistanceToMove, std::uint32_t dwMoveMethod)

@@ -1,10 +1,12 @@
 #include "stdafx.h"
 
-size_t Platform::Stat(const char* path, time_t& Time)
+bool Platform::Stat(const char* path, std::uint64_t& size, time_t& time)
 {
-    struct stat st;
-    stat(path, &st);
+    struct stat st = {};
+    if (stat(Platform::ValidPath(path), &st) != 0)
+        return false;
 
-    Time = st.st_mtime;
-    return st.st_size;
+    size = st.st_size;
+    time = st.st_mtime;
+    return true;
 }

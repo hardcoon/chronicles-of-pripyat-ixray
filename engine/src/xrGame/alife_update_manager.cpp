@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "automatic_save_user_name.h"
 #include "alife_update_manager.h"
 #include "alife_simulator_header.h"
 #include "alife_time_manager.h"
@@ -230,7 +231,7 @@ bool CALifeUpdateManager::change_level	(NET_Packet &net_packet)
 	}
 
 	string256						autosave_name;
-	xr_strconcat(autosave_name,Core.UserName," - ", g_pStringTable->translate("autosave").c_str());
+	xr_strconcat(autosave_name,automatic_save_user_name().c_str()," - ", g_pStringTable->translate("autosave").c_str());
 	LPCSTR							temp0 = strstr(**m_server_command_line,"/");
 	VERIFY							(temp0);
 	string256						temp;

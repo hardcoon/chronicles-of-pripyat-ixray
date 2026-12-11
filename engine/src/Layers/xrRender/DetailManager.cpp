@@ -12,6 +12,221 @@
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/Environment.h"
 
+#if defined(USE_DX11) && !defined(_EDITOR)
+#include <algorithm>
+#include <charconv>
+#include <string_view>
+
+DetailHeightPattern ps_r__detail_height_pattern;
+
+namespace
+{
+// COP_ENGINE_PATCH: COP-ENG-316 - never perturb the detail placement or game RNG.
+float height_noise_corner(int x, int z)
+{
+	u32 hash = u32(x) * 0x9e3779b1u + u32(z) * 0x85ebca77u + 0x9747b28cu;
+	hash ^= hash >> 16;
+	hash *= 0x7feb352du;
+	hash ^= hash >> 15;
+	hash *= 0x846ca68bu;
+	hash ^= hash >> 16;
+	return float(hash >> 8) * (1.f / 16777215.f);
+}
+
+float height_noise(float x, float z)
+{
+	const int ix = iFloor(x);
+	const int iz = iFloor(z);
+	const float fx = x - float(ix);
+	const float fz = z - float(iz);
+	const float u = fx * fx * (3.f - 2.f * fx);
+	const float v = fz * fz * (3.f - 2.f * fz);
+	const float a = std::lerp(height_noise_corner(ix, iz), height_noise_corner(ix + 1, iz), u);
+	const float b = std::lerp(height_noise_corner(ix, iz + 1), height_noise_corner(ix + 1, iz + 1), u);
+	return std::lerp(a, b, v);
+}
+
+// COP_ENGINE_PATCH: COP-ENG-318
+float height_wave_offset(float along, float across)
+{
+	const float broad = height_noise(along * 0.25f + 17.f, across * 0.60f - 29.f) - 0.5f;
+	const float fine = height_noise(along * 0.42f - 37.f, across * 1.18f + 11.f) - 0.5f;
+	return 1.2f * broad + 0.42f * fine;
+}
+
+// COP_ENGINE_PATCH: COP-ENG-320
+float height_wave_mask(float along, float across, float bend)
+{
+	float phase = along + (0.50f + 0.80f * bend) * height_wave_offset(along, across);
+	if (bend > 0.f)
+	{
+		// Each warp step preserves the order of the wave crests along the main axis.
+		const float step = 1.10f * bend;
+		phase += step * height_wave_offset(phase, across);
+		phase += step * height_wave_offset(phase, across);
+	}
+	return 0.5f + 0.5f * _cos(PI_MUL_2 * phase);
+}
+
+float height_natural_patch_mask(float x, float z)
+{
+	const float warpX = (height_noise(x * 0.53f + 19.f, z * 0.53f - 43.f) - 0.5f) * 1.15f;
+	const float warpZ = (height_noise(x * 0.53f - 31.f, z * 0.53f + 11.f) - 0.5f) * 1.15f;
+	const float u = 0.8660254f * x - 0.5f * z + warpX;
+	const float v = 0.5f * x + 0.8660254f * z + warpZ;
+	const float broad = height_noise(u + 13.f, v - 23.f);
+	const float medium = height_noise(u * 2.15f - 41.f, v * 2.15f + 17.f);
+	const float fine = height_noise(u * 4.3f + 29.f, v * 4.3f - 15.f);
+	const float field = 0.68f * broad + 0.25f * medium + 0.07f * fine;
+	const float mask = std::clamp((field - 0.16f) / 0.68f, 0.f, 1.f);
+	return mask * mask * (3.f - 2.f * mask);
+}
+}
+
+void CDetailManager::LoadHeightModels(const IReader& modelTable)
+{
+	m_height_models.reset();
+	string_path path;
+	if (!FS.exist(path, "$level$", "level.grass.ltx"))
+		return;
+
+	const CInifile ini(path);
+	constexpr LPCSTR section = "grass_height";
+	if (!ini.line_exist(section, "models_hash") || !ini.line_exist(section, "models"))
+		return;
+
+	// The fingerprint covers model order and geometry, but not individual slot placements.
+	u64 hash = 14695981039346656037ull;
+	const auto bytes = static_cast<const u8*>(modelTable.pointer());
+	const auto length = size_t(modelTable.length());
+	for (size_t i = 0; i < length; ++i)
+		hash = (hash ^ bytes[i]) * 1099511628211ull;
+	char fingerprint[17];
+	xr_sprintf(fingerprint, "%016llx", static_cast<unsigned long long>(hash));
+	const auto expected = ini.r_string(section, "models_hash");
+	if (!expected || xr_strcmp(fingerprint, expected) != 0)
+	{
+		Msg("* Grass height: detail model fingerprint differs (%s); using stock heights", fingerprint);
+		return;
+	}
+
+	decltype(m_height_models) models;
+	const auto modelList = ini.r_string(section, "models");
+	if (!modelList)
+		return;
+	std::string_view ids = modelList;
+	for (;;)
+	{
+		const auto comma = ids.find(',');
+		const auto token = ids.substr(0, comma);
+		unsigned id = 0;
+		const auto result = std::from_chars(token.data(), token.data() + token.size(), id);
+		if (result.ec != std::errc{} || result.ptr != token.data() + token.size() ||
+			id >= dtH.object_count || id >= models.size() || models.test(id))
+		{
+			Msg("! Grass height: invalid model list in %s", path);
+			return;
+		}
+		models.set(id);
+		if (comma == std::string_view::npos)
+			break;
+		ids.remove_prefix(comma + 1);
+	}
+	m_height_models = models;
+	Msg("* Grass height: %u eligible detail models (%s)", u32(models.count()), fingerprint);
+}
+
+void CDetailManager::ReadHeightPattern()
+{
+	m_height_pattern = ps_r__detail_height_pattern;
+	const float angle = float(m_height_pattern.angle) * (PI / 180.f);
+	m_height_direction.set(_cos(angle), _sin(angle));
+}
+
+void CDetailManager::UpdateSlotHeights(Slot& slot)
+{
+	const auto& pattern = m_height_pattern;
+	const bool active = pattern.mode != DetailHeightPattern::Mode::Stock;
+	const float bend = float(pattern.bend) / 100.f;
+	Fbox bounds = slot.stock_bounds;
+	bool updated = false;
+
+	for (auto& part : slot.G)
+	{
+		if (part.id >= m_height_models.size() || !m_height_models.test(part.id) || part.items.empty())
+			continue;
+		updated = true;
+		const auto& model = objects[part.id];
+		const float referenceScale = (model.m_fMinScale * 0.5f + model.m_fMaxScale * 0.9f) * 0.5f;
+		for (auto& instance : part.items)
+		{
+			auto& item = *instance;
+			item.height_ratio = 1.f;
+			if (!active || !(item.scale > EPS) || !(referenceScale > EPS))
+				continue;
+
+			float scaleY = pattern.minimum;
+			if (pattern.minimum != pattern.maximum)
+			{
+				const float x = item.pos.x / pattern.size;
+				const float z = item.pos.z / pattern.size;
+				float mask;
+				if (pattern.mode == DetailHeightPattern::Mode::Waves)
+				{
+					const float along = x * m_height_direction.x + z * m_height_direction.y;
+					const float across = z * m_height_direction.x - x * m_height_direction.y;
+					mask = height_wave_mask(along, across, bend);
+				}
+				else if (pattern.mode == DetailHeightPattern::Mode::NaturalPatches)
+					mask = height_natural_patch_mask(x, z);
+				else
+					mask = height_noise(x, z);
+				scaleY = std::lerp(pattern.minimum, pattern.maximum, mask);
+			}
+			scaleY *= referenceScale;
+			item.height_ratio = scaleY / item.scale;
+
+			// Cover both the terrain-aligned mesh and the upright SSS terrain variant.
+			Fmatrix scale, rotation, transform;
+			Fbox box;
+			scale.scale(item.scale, scaleY, item.scale);
+			rotation.setHPB(item.hpb.x, item.hpb.y, item.hpb.z);
+			rotation.translate_over(item.pos);
+			transform.mul_43(rotation, scale);
+			box.xform(model.bv_bb, transform);
+			bounds.merge(box);
+			rotation.setHPB(item.hpb.x, 0.f, 0.f);
+			rotation.translate_over(item.pos);
+			transform.mul_43(rotation, scale);
+			box.xform(model.bv_bb, transform);
+			bounds.merge(box);
+		}
+	}
+
+	if (updated)
+	{
+		slot.vis.clear();
+		slot.vis.box = bounds;
+		bounds.getsphere(slot.vis.sphere.P, slot.vis.sphere.R);
+		m_height_bounds_dirty = true;
+	}
+}
+
+void CDetailManager::RefreshHeightPattern()
+{
+	if (!dtFS || m_height_models.none())
+		return;
+
+	Device.details_task.wait();
+	ReadHeightPattern();
+	// Rebuild the cached height and bounds in place. Placement and bend history are retained.
+	for (auto& slot : cache_pool)
+		if (slot.type == stReady && !slot.empty)
+			UpdateSlotHeights(slot);
+	Msg("* Grass height: detail cache updated (mode %d)", int(m_height_pattern.mode));
+}
+#endif
+
 const float dbgOffset			= 0.f;
 const int	dbgItems			= 128;
 
@@ -132,6 +347,10 @@ void CDetailManager::Load()
 
 	// Models
 	IReader* m_fs		= dtFS->open_chunk(1);
+#ifdef USE_DX11
+	LoadHeightModels(*m_fs);
+	ReadHeightPattern();
+#endif
 	for (u32 m_id = 0; m_id < m_count; m_id++)
 	{
 		IReader* S = m_fs->open_chunk(m_id);
@@ -310,6 +529,10 @@ void CDetailManager::UpdateVisibleM()
                         Item.grass[calc_key] = Item.grass[Item.grass_last_key];
 					float scale = Item.scale_calculated = Item.scale*alpha_i;
 					float ssa = scale*scale*Rq_drcp;
+#if defined(USE_DX11) && !defined(_EDITOR)
+					const float heightExtent = std::max(1.f, Item.height_ratio);
+					ssa *= heightExtent * heightExtent;
+#endif
 
 					if (ssa < r_ssaDISCARD)
 						continue;

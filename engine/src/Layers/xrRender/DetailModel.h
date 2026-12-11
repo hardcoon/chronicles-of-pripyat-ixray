@@ -22,6 +22,9 @@ public:
         u8 grass_last_key = 0;
         bool grass_keep = false;
         VehicleGrass::Deformation grass_target; // COP_ENGINE_PATCH: COP-ENG-171 - worker-only contact state.
+#if defined(USE_DX11) && !defined(_EDITOR)
+		float height_ratio = 1.f; // COP_ENGINE_PATCH: COP-ENG-316
+#endif
 		float						scale;
 		u8							vis_ID;				// индекс в visibility списке он же тип [не качается, качается1, качается2]
 	};

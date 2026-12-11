@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 using FileHandle = HANDLE;
 class FS_Path;
 
@@ -156,7 +158,7 @@ namespace Platform
         return _wunlink(Platform::ANSI_TO_TCHAR_U8(path));
     }
 
-    size_t Stat(const char* path, time_t& Time);
+    bool Stat(const char* path, std::uint64_t& size, time_t& time);
 
     static constexpr size_t INVALID_READ_SIZE = (size_t)-1;
 

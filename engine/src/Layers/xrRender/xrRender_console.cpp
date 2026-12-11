@@ -11,6 +11,9 @@
 #include "../../xrEngine/xr_ioc_cmd.h"
 #include <cmath>
 #include <cstring>
+#if defined(USE_DX11) && !defined(_EDITOR)
+#include <sstream>
+#endif
 #ifdef USE_DX11
 #include "../xrRenderDX10/PFOnlineTv.h"
 #include "../xrRenderDX10/PFMiniOS.h"
@@ -924,12 +927,80 @@ public:
 	}
 };
 
+#if defined(USE_DX11) && !defined(_EDITOR)
+// COP_ENGINE_PATCH: COP-ENG-316 - apply the full validated tuple in one operation.
+class CCC_DetailHeightPattern : public IConsole_Command
+{
+	const bool m_extended;
+
+public:
+	CCC_DetailHeightPattern(LPCSTR name, bool extended)
+		: IConsole_Command(name), m_extended(extended)
+	{}
+	void Save(IWriter*) override {}
+
+	void Info(TInfo& info) override
+	{
+		xr_strcpy(info, "<0 stock|1 waves|2 spots|3 natural> <min 0.50-1.50> <max 0.50-1.50> <size 5-50 m> <angle 0-355> [bend 0-100%]");
+	}
+
+	void Status(TStatus& status) override
+	{
+		const auto& pattern = ps_r__detail_height_pattern;
+		if (m_extended)
+			xr_sprintf(status, "%d %.6f %.6f %.6f %d %d", int(pattern.mode), pattern.minimum,
+				pattern.maximum, pattern.size, pattern.angle, pattern.bend);
+		else
+			xr_sprintf(status, "%d %.6f %.6f %.6f %d", int(pattern.mode), pattern.minimum,
+				pattern.maximum, pattern.size, pattern.angle);
+	}
+
+	void Execute(LPCSTR args) override
+	{
+		DetailHeightPattern next;
+		int mode;
+		std::istringstream input(args);
+		input.imbue(std::locale::classic());
+		if (!(input >> mode >> next.minimum >> next.maximum >> next.size >> next.angle) ||
+			(!(input >> std::ws).eof() && (!(input >> next.bend) || !(input >> std::ws).eof())))
+		{
+			InvalidSyntax();
+			return;
+		}
+
+		if (mode < 0 || mode > int(DetailHeightPattern::Mode::NaturalPatches) ||
+			!std::isfinite(next.minimum) || !std::isfinite(next.maximum) || !std::isfinite(next.size) ||
+			next.minimum < 0.50f || next.maximum > 1.50f || next.minimum > next.maximum ||
+			next.size < 5.f || next.size > 50.f || next.angle < 0 || next.angle > 355 ||
+			next.bend < 0 || next.bend > 100)
+		{
+			InvalidSyntax();
+			return;
+		}
+
+		next.mode = static_cast<DetailHeightPattern::Mode>(mode);
+		const auto previous = ps_r__detail_height_pattern;
+		if (next == previous)
+			return;
+		ps_r__detail_height_pattern = next;
+		const bool active = next.mode != DetailHeightPattern::Mode::Stock ||
+			previous.mode != DetailHeightPattern::Mode::Stock;
+		if (active && RImplementation.b_loaded && RImplementation.Details)
+			RImplementation.Details->RefreshHeightPattern();
+	}
+};
+#endif
+
 //-----------------------------------------------------------------------
 void		xrRender_initconsole	()
 {
 #ifdef USE_DX11
     CMD1(CCC_OnlineTv, "pf_tv"); // COP_ENGINE_PATCH: COP-ENG-194
     CMD1(CCC_MiniOS, "pf_minios"); // COP_ENGINE_PATCH: COP-ENG-315
+#ifndef _EDITOR
+	CMD2(CCC_DetailHeightPattern, "r__detail_height_pattern", false);
+	CMD2(CCC_DetailHeightPattern, "r__detail_height_pattern_v2", true); // COP_ENGINE_PATCH: COP-ENG-318
+#endif
 #endif
 	CMD3(CCC_Preset,	"_preset",				&ps_Preset,	qpreset_token	);
 

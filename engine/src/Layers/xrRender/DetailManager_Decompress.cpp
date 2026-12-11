@@ -304,4 +304,9 @@ RDEVICE.Statistic->TEST0.End		();
 	D.vis.clear			();
 	D.vis.box.set		(Bounds);
 	D.vis.box.getsphere	(D.vis.sphere.P,D.vis.sphere.R);
+#if defined(USE_DX11) && !defined(_EDITOR)
+	D.stock_bounds = Bounds;
+	if (m_height_pattern.mode != DetailHeightPattern::Mode::Stock && m_height_models.any())
+		UpdateSlotHeights(D);
+#endif
 }

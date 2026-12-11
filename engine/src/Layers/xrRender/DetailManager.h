@@ -8,6 +8,25 @@
 #include "DetailModel.h"
 #include "light.h"
 
+#if defined(USE_DX11) && !defined(_EDITOR)
+#include <bitset>
+
+// COP_ENGINE_PATCH: COP-ENG-316 - persistent ownership belongs to the SSS profile.
+struct DetailHeightPattern
+{
+	enum class Mode { Stock, Waves, Spots, NaturalPatches };
+	Mode mode = Mode::Stock;
+	float minimum = 0.70f;
+	float maximum = 1.00f;
+	float size = 15.f;
+	int angle = 0;
+	int bend = 65;
+
+	bool operator==(const DetailHeightPattern&) const = default;
+};
+extern DetailHeightPattern ps_r__detail_height_pattern;
+#endif
+
 #ifdef _EDITOR
 //.	#include	"ESceneClassList.h"
 	const int	dm_max_decompress	= 14;
@@ -65,6 +84,9 @@ public:
 		int							sx,sz;				// координаты слота X x Y
 		vis_data					vis;				// 
 		SlotPart					G[dm_obj_in_slot];	// 
+#if defined(USE_DX11) && !defined(_EDITOR)
+		Fbox                        stock_bounds;
+#endif
 
 									Slot()				{ frame=0;empty=1; type=stReady; sx=sz=0; vis.clear(); }
 	};
@@ -116,6 +138,20 @@ public:
     xr_vector<xr_vector<Slot*>>		cache;
     xr_vector<Slot*>				cache_task;
     xr_vector<Slot>					cache_pool;
+
+#if defined(USE_DX11) && !defined(_EDITOR)
+private:
+	std::bitset<DetailSlot::ID_Empty> m_height_models;
+	DetailHeightPattern m_height_pattern;
+	Fvector2 m_height_direction;
+	bool m_height_bounds_dirty = false;
+
+	void LoadHeightModels(const IReader& modelTable);
+	void ReadHeightPattern();
+	void UpdateSlotHeights(Slot& slot);
+public:
+	void RefreshHeightPattern();
+#endif
 
 	int								cache_cx;
 	int								cache_cz;

@@ -1,12 +1,13 @@
 # Исходники движка Chronicles of Pripyat
 
-Версия игры **2026.12.11-dev.140** · версия движка **IX-Ray Modified [eng-315]**.
+Снимок исходников **IX-Ray Modified [eng-321]** для следующего обновления.
+Игровой патч с этой сборкой ещё не выпущен. В [Releases](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases) остаётся **2026.12.11-dev.140** с движком **eng-315**.
 
-В каталоге [`engine/`](engine/) находится снимок движка, из которого собрана публичная версия игры. В нём сохранены исходники игровых модулей и редакторов, рендереров, шейдеров, заголовки SDK и файлы CMake. Архивы игры, лаунчер и обновления для игроков доступны в [Releases](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases).
+В каталоге [`engine/`](engine/) находятся исходники следующей сборки движка. В этот снимок вошли настройки размера и изгиба травы в SSS и восстановленные исправления кириллических имён автосохранений и кэша коллизий больше 2 ГиБ. В нём сохранены исходники игровых модулей и редакторов, рендереров, шейдеров, заголовки SDK и файлы CMake. Архивы игры, лаунчер и обновления для игроков доступны в [Releases](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases).
 
 ### Сборка для Windows x64
 
-Для публичной сборки использовались MSVC 14.44.35207, Windows SDK 10.0.26100.0 и CMake 3.31.6. Установите Visual Studio 2022 с компонентами для разработки на C++, Git и CMake. Команды ниже выполняются в PowerShell из корня этого снимка. При первом конфигурировании CMake загружает зависимости из NuGet и GitHub.
+Для сборки используйте MSVC 14.44.35207, Windows SDK 10.0.26100.0 и CMake 3.31.6. Установите Visual Studio 2022 с компонентами для разработки на C++, Git и CMake. Команды ниже выполняются в PowerShell из корня этого снимка. При первом конфигурировании CMake загружает зависимости из NuGet и GitHub.
 
 ```powershell
 Set-Location engine
@@ -24,8 +25,8 @@ cmake --build --preset Engine-x64-Windows-RelWithDebInfo --target xrEngine xrCor
 
 ### Происхождение кода
 
-За основу взята [ревизия IX-Ray 1.6 STCoP](https://github.com/ixray-team/ixray-1.6-stcop/tree/955cc805fd8e5609389598b57dff765fbc205b29). Снимок соответствует публичной сборке eng-315 выпуска dev.140. Шейдеры движка находятся в [`engine/gamedata/shaders/`](engine/gamedata/shaders/). Дополнительные игровые настройки, аддоны и их переопределения поставляются с самой игрой.
+За основу взята [ревизия IX-Ray 1.6 STCoP](https://github.com/ixray-team/ixray-1.6-stcop/tree/955cc805fd8e5609389598b57dff765fbc205b29). Снимок eng-321 опубликован отдельно от игровых пакетов. Шейдеры движка находятся в [`engine/gamedata/shaders/`](engine/gamedata/shaders/). Дополнительные игровые настройки, аддоны и их переопределения поставляются с самой игрой.
 
 Авторские уведомления IX-Ray и сторонних библиотек сохранены в исходных файлах. [Лицензия IX-Ray](engine/doc/LICENSE.rus.md) · [Участники проекта](engine/doc/CONTRIBUTORS.rus.md)
 
-Build source: `345fae5d1778ffe1a3aff02fb9b10969fa90c311`.
+Build source: `48733af7817b74ad81eb62737b0bcb635bfcfa98`.

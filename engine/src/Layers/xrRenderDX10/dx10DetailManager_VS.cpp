@@ -197,6 +197,11 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 				c_storage = reinterpret_cast<InstanceData*>(pSubRes.pData);
 			}
 			c_storage[instanceCount] = {ownAngles, ownScale, Instance.pos, Instance.c_hemi, Instance.grass[render_key].current, Instance.grass[render_key].previous};
+#if defined(USE_DX11) && !defined(_EDITOR)
+			// COP_ENGINE_PATCH: COP-ENG-316 - retain the existing 64-byte instance ABI.
+			c_storage[instanceCount].grass.padding = Instance.height_ratio;
+			c_storage[instanceCount].grass_old.padding = Instance.height_ratio;
+#endif
 
 			//Increment
 			instanceCount++;

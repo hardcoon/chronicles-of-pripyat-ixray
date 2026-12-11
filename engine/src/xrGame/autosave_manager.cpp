@@ -8,6 +8,7 @@
 
 #include "StdAfx.h"
 #include "autosave_manager.h"
+#include "automatic_save_user_name.h"
 #include "../xrEngine/date_time.h"
 #include "ai_space.h"
 #include "Level.h"
@@ -24,7 +25,7 @@ extern LPCSTR alife_section;
 
 CAutosaveManager::CAutosaveManager			()
 {
-	save_str.printf("save %s - %s", Core.UserName, g_pStringTable->translate("autosave").c_str());
+	save_str.printf("save %s - %s", automatic_save_user_name().c_str(), g_pStringTable->translate("autosave").c_str());
 
 	u32							hours,minutes,seconds;
 	LPCSTR						section = alife_section;
