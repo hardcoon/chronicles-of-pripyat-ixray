@@ -5,4 +5,5 @@ function normal(shader, t_base, t_second, t_detail)
         :sorting(2, true):distort(false)
     shader:dx10texture("s_base", t_base)
     shader:dx10sampler("smp_base")
+    shader:dx10sampler("smp_rtlinear")
 end

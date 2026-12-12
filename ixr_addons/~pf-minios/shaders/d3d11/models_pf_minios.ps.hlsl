@@ -20,8 +20,30 @@ float4 main(vf I) : SV_Target
     float2 uv = I.tc0;
     if (aspect > PF_MINIOS_PANEL_ASPECT) uv.y = (uv.y - 0.5) * aspect / PF_MINIOS_PANEL_ASPECT + 0.5;
     else uv.x = (uv.x - 0.5) * PF_MINIOS_PANEL_ASPECT / aspect + 0.5;
+#ifdef PF_MINIOS_SHARP_MAGNIFICATION
+    float2 dimensions = float2(width, height);
+    float2 uvDx = ddx(uv);
+    float2 uvDy = ddy(uv);
+    float2 footprint = (abs(uvDx) + abs(uvDy)) * dimensions;
+#endif
     float3 rgb = 0;
-    if (all(uv >= 0) && all(uv <= 1)) rgb = s_base.Sample(smp_base, uv).rgb;
+    if (all(uv >= 0) && all(uv <= 1))
+    {
+#ifdef PF_MINIOS_SHARP_MAGNIFICATION
+        if (all(footprint < 1.0))
+        {
+            // Blend only where a screen pixel crosses a guest texel edge.
+            float2 texel = uv * dimensions;
+            float2 edge = floor(texel + 0.5);
+            float2 sampleTexel = edge + clamp((texel - edge) / max(footprint, 0.0001), -0.5, 0.5);
+            rgb = s_base.SampleLevel(smp_rtlinear, sampleTexel / dimensions, 0).rgb;
+        }
+        else
+            rgb = s_base.SampleGrad(smp_base, uv, uvDx, uvDy).rgb;
+#else
+        rgb = s_base.Sample(smp_base, uv).rgb;
+#endif
+    }
     float fog = saturate(length(I.P - eye_position) * fog_params.w + fog_params.x);
     return float4(lerp(rgb, fog_color.xyz, fog), 1);
 }

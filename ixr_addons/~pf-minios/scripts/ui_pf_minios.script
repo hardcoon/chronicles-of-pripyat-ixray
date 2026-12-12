@@ -3,6 +3,9 @@ local CAMERA_ID = 197315
 local CAMERA_EFFECT = "camera_effects\\pf_minios_view.anm"
 local function tr(id) return game.translate_string(id) end
 local function clamp(value) return math.max(0, math.min(1, value)) end
+local function hint_alpha(deadline, now)
+    return deadline and math.floor(255 * clamp((deadline + 600 - now) / 600) + .5) or 255
+end
 local modifier_names={'DIK_LSHIFT','DIK_RSHIFT','DIK_LCONTROL','DIK_RCONTROL','DIK_LALT','DIK_RALT','DIK_LMENU','DIK_RMENU','DIK_CAPITAL','DIK_NUMLOCK','DIK_SCROLL'}
 local function repeats(key)
     for _,name in ipairs(modifier_names) do if key==DIK_keys[name] then return false end end
@@ -28,37 +31,63 @@ function computer_dialog:__init() super()
     self.exit_hint = xml:InitTextWnd("exit_hint", self)
     self.settings_hint = xml:InitTextWnd("settings_hint", self)
     self.tab_hint = xml:InitTextWnd("tab_hint", self)
+    self.exit_reminder = xml:InitTextWnd("exit_reminder", self)
     self.background:Enable(false); self.screen:Enable(false)
     self.status_hint:Enable(false); self.status_hint:Show(false)
     self.exit_hint:Enable(false); self.settings_hint:Enable(false); self.tab_hint:Enable(false)
+    self.exit_reminder:Enable(false); self.exit_reminder:Show(false)
     self.background:Show(false); self.screen:Show(false)
-    self.exit_hint:SetText(hold_hint("pf_minios_key_exit", "pf_minios_exit_hint"))
+    local exit_text = hold_hint("pf_minios_key_exit", "pf_minios_exit_hint")
+    self.exit_hint:SetText(exit_text); self.exit_reminder:SetText(exit_text)
     self.settings_hint:SetText(hold_hint("pf_minios_key_power", "pf_minios_manage"))
     self.x, self.y, self.buttons, self.held,self.keys = .5, .5, 0, {},{}
     self.guest_focused = false
 end
 function computer_dialog:__finalize() end
+function computer_dialog:ShowExitReminder()
+    local now = time_global()
+    if not self.hint_deadline or now < self.hint_deadline + 600 or
+        now < (self.exit_reminder_after or 0) then return end
+    self.exit_reminder_until = now + 2000
+    self:UpdateHints()
+end
 function computer_dialog:UpdateHints()
-    local visible=self.status_id~=nil or not self.hint_deadline or time_global()<self.hint_deadline
-    if self.hints_visible~=visible then
+    local now = time_global()
+    local alpha = hint_alpha(self.hint_deadline, now)
+    local reminder_alpha = self.exit_reminder_until and hint_alpha(self.exit_reminder_until, now) or 0
+    local visible = alpha > 0
+    if self.hints_alpha ~= alpha or self.hints_visible ~= visible then
+        local color = GetARGB(alpha,203,202,187)
+        self.exit_hint:SetTextColor(color); self.settings_hint:SetTextColor(color); self.tab_hint:SetTextColor(color)
         self.exit_hint:Show(visible); self.settings_hint:Show(visible); self.tab_hint:Show(visible)
-        self.hints_visible=visible
+        self.hints_alpha, self.hints_visible = alpha, visible
+    end
+    if self.exit_reminder_until then
+        self.exit_reminder:SetTextColor(GetARGB(reminder_alpha,203,202,187))
+        self.exit_reminder:Show(reminder_alpha > 0)
+        if reminder_alpha == 0 then self.exit_reminder_until = nil end
     end
 end
 function computer_dialog:SetView(fullscreen)
     self.fullscreen=fullscreen==true
-    self.hint_deadline=self.hint_ms>0 and time_global()+self.hint_ms or nil
+    local now = time_global()
+    self.hint_deadline=self.hint_ms>0 and now+self.hint_ms or nil
+    self.exit_reminder_after=now+7000
+    self.exit_reminder_until=nil; self.exit_reminder:Show(false)
     self:Layout(); self:UpdateHints()
 end
 function computer_dialog:Layout()
     local info, render = pf_minios.status(), device()
     self.frame_width, self.frame_height = info.width, info.height
+    self.render_width, self.render_height = render.width, render.height
     local aspect = render.width / math.max(1, render.height)
     local guest = info.width / math.max(1, info.height)
     local width, height = 1024, 768
     if guest < aspect then width = 1024 * guest / aspect else height = 768 * aspect / guest end
     self.screen:SetWndPos(vector2():set((1024 - width) / 2, (768 - height) / 2))
     self.screen:SetWndSize(vector2():set(width, height))
+    -- Boot and guest mode changes resize the live texture; discard its cached source rectangle.
+    self.screen:ResetOriginalRect()
     self.background:Show(self.fullscreen == true)
     self.screen:Show(self.fullscreen == true and self.guest_focused)
     if self.status_id == "pf_minios_screen_off" then
@@ -79,7 +108,7 @@ function computer_dialog:SetGuestFocus(focused)
     send(focused and "focus 1" or "focus 0")
 end
 function computer_dialog:RefreshGuest()
-    local info = pf_minios.status()
+    local info, render = pf_minios.status(), device()
     local status_id
     if not pf_minios.screen_on(self.id) then
         status_id = "pf_minios_screen_off"
@@ -101,7 +130,8 @@ function computer_dialog:RefreshGuest()
         if status_id then self.status_hint:SetText(tr(status_id)) end
     end
     self:SetGuestFocus(ready)
-    if changed or self.fullscreen and (self.frame_width ~= info.width or self.frame_height ~= info.height) then
+    if changed or self.fullscreen and (self.frame_width ~= info.width or self.frame_height ~= info.height or
+        self.render_width ~= render.width or self.render_height ~= render.height) then
         self:Layout()
     end
 end
@@ -193,6 +223,7 @@ function computer_dialog:HostKey(key, down)
     local held = self.held[key]
     if down then
         if not held then
+            if key == DIK_keys.DIK_ESCAPE then self:ShowExitReminder() end
             self.held[key] = {
                 deadline = time_global() + (key == DIK_keys.DIK_R and self.settings_hold_ms or self.hold_ms),
                 to_guest = self.guest_focused,
