@@ -9,6 +9,23 @@ This log starts after the [dev.126 translation inventory](#translation-files-in-
 Starting with `2026.11.29-dev.132`, the consolidated base tables live under `ixr_addons/zz_main/configs/text/`. Yanov radio has its own `zz_radio_yanov` addon. Use those paths for current patches; the older paths in the release history describe the builds that shipped them. French, Simplified Chinese, and the active IRC addon remain separate.
 
 <details>
+<summary>2026.12.13-dev.145</summary>
+
+- Added: ixr_addons/~HideoutFurniture/configs/text/chs/st_pf_hf_speaker.xml
+- Added: ixr_addons/~HideoutFurniture/configs/text/cze/st_pf_hf_speaker.xml
+- Modified: ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_online_tv.xml
+- Added: ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_speaker.xml
+- Added: ixr_addons/~HideoutFurniture/configs/text/fra/st_pf_hf_speaker.xml
+- Added: ixr_addons/~HideoutFurniture/configs/text/ger/st_pf_hf_speaker.xml
+- Added: ixr_addons/~HideoutFurniture/configs/text/ita/st_pf_hf_speaker.xml
+- Added: ixr_addons/~HideoutFurniture/configs/text/pol/st_pf_hf_speaker.xml
+- Modified: ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_online_tv.xml
+- Added: ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_speaker.xml
+- Added: ixr_addons/~HideoutFurniture/configs/text/spa/st_pf_hf_speaker.xml
+
+</details>
+
+<details>
 <summary>2026.12.12-dev.144</summary>
 
 No localization files changed. MiniOS reuses its existing localized hints.
