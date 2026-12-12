@@ -1,10 +1,19 @@
 -- Furniture/engine facade. One shared programme, client-owned playlist.
-local state={tvs={},running=false,due=0,registered=false,finished=false,snapshot={status=0,position=0,duration=0},range=20,video_range=80}
+local state={devices={},running=false,due=0,registered=false,finished=false,snapshot={status=0,position=0,duration=0},range=20,video_range=80}
 local playlist=pf_hf_tv_playlist
 local function command(text) get_console():execute('pf_tv '..text) end
 function is_tv(section)
     return section=='pf_hfe_tv' or section=='pf_hfm_tv_box' or pf_hf_tv_screen_catalog.by_object[section]~=nil
 end
+local function is_speaker(section)
+    local entry = pf_hf_furniture_catalog.by_object[section]
+    return entry ~= nil and entry.kind == 'speaker'
+end
+
+function is_player(section)
+    return is_tv(section) or is_speaker(section)
+end
+
 local function start(id)
     local track=playlist.current();if not track then return false end
     if state.running then command('stop') end
@@ -29,7 +38,7 @@ function set_power(id,enabled)
     if not own then return false end
     enabled=enabled==true
     if own.is_on~=enabled then toggle(own) end
-    local record=state.tvs[id]
+    local record=state.devices[id]
     if record then
         local distance=db.actor and object:position():distance_to(db.actor:position()) or math.huge
         present(record,object,enabled and distance<state.video_range)
@@ -37,21 +46,28 @@ function set_power(id,enabled)
     return true
 end
 function track(binder,own)
-    if not binder.entry or not is_tv(binder.entry.object) then return end
-    local id=binder.object:id();local record=state.tvs[id]
-    if record and record.binder==binder then record.own=own
-    else
-        record={binder=binder,own=own};state.tvs[id]=record
-        present(record,binder.object,false);state.due=0
+    local entry = binder.entry
+    if not entry then return end
+    local id = binder.object:id()
+    local record = state.devices[id]
+    if record and record.binder == binder then
+        record.own = own
+        return
     end
+    local screen = is_tv(entry.object)
+    if not screen and not is_speaker(entry.object) then return end
+    record = {binder = binder, own = own, screen = screen}
+    state.devices[id] = record
+    if screen then present(record, binder.object, false) end
+    state.due = 0
 end
 function untrack(binder)
-    local id=binder.object:id();local record=state.tvs[id]
-    if record and record.binder==binder then state.tvs[id]=nil;state.due=0 end
+    local id=binder.object:id();local record=state.devices[id]
+    if record and record.binder==binder then state.devices[id]=nil;state.due=0 end
 end
 function has_powered_tv_nearby(position, radius_sq)
-    for id, record in pairs(state.tvs) do
-        if record.own and record.own.is_on then
+    for id, record in pairs(state.devices) do
+        if record.screen and record.own and record.own.is_on then
             local object = level.object_by_id(id)
             local entry = record.binder.entry
             if object and object:section() == entry.object then
@@ -69,24 +85,31 @@ function toggle(own)
 end
 local function available(id)
     local object=level.object_by_id(id)
-    return object and db.actor and db.actor:alive() and is_tv(object:section()) and
+    return object and db.actor and db.actor:alive() and is_player(object:section()) and
         not pf_runtime_editor.is_active() and pf_hf_furniture.in_interaction_range(object)
 end
 function reset()
     command('stop');command('ready');ui_pf_hf_tv.force_close()
-    state.running=false;state.tvs={};state.due=0;state.finished=false;state.paused=false;state.handled=nil;state.playing_id=nil
+    state.running=false;state.devices={};state.due=0;state.finished=false;state.paused=false;state.handled=nil;state.playing_id=nil
     state.snapshot={status=0,position=0,duration=0}
 end
-local function control(id,action,a,b)
+local function control(id,action,a,b,speaker)
     local data=playlist.data()
     if action=='play' then
         if state.running and not state.finished and data.current==state.playing_id then
+            -- Power up a silent speaker before toggling the shared transport.
+            local own = speaker and pf_hf_furniture.state(id)
+            if own and not own.is_on then
+                own.is_on = true
+                state.due = 0
+                if not state.paused then return true end
+            end
             state.paused=not state.paused;command('pause '..(state.paused and '1' or '0'));state.snapshot.status=state.paused and 3 or 2;return true
         end
         return start(id)
     elseif action=='stop' then
         command('stop');state.running=false;state.finished=false;state.paused=false;state.playing_id=nil
-        for _,record in pairs(state.tvs) do if record.own then record.own.is_on=false end end
+        for _,record in pairs(state.devices) do if record.own then record.own.is_on=false end end
         local own=pf_hf_furniture.state(id);if own then own.is_on=false end
         state.snapshot={status=0,position=0,duration=0}
     elseif action=='next' or action=='previous' then
@@ -114,9 +137,11 @@ local function control(id,action,a,b)
 end
 function show(id,key)
     if not available(id) or level.main_input_receiver() then return false end
+    local speaker = is_speaker(level.object_by_id(id):section())
     return ui_pf_hf_tv.show({key=key,data=playlist.data,current=playlist.current,version=playlist.version,
+        audio_only=speaker,
         status=function() state.snapshot.track_id=state.playing_id;return state.snapshot end,available=function() return available(id) end,
-        action=function(action,a,b) return control(id,action,a,b) end})
+        action=function(action,a,b) return control(id,action,a,b,speaker) end})
 end
 local function snapshot()
     local raw=get_console():get_string('pf_tv') or ''
@@ -140,14 +165,14 @@ function update()
     if state.save_due and now>=state.save_due then playlist.save();state.save_due=nil end
     local nearest=nil
     local position=db.actor and db.actor:alive() and db.actor:position() or nil
-    for id,record in pairs(state.tvs) do
+    for id,record in pairs(state.devices) do
         local object=level.object_by_id(id)
-        if object and record.binder.object:id()==id and is_tv(object:section()) then
+        if object and record.binder.object:id()==id and object:section()==record.binder.entry.object then
             local distance=position and object:position():distance_to(position) or math.huge
             local powered=record.own~=nil and record.own.is_on==true
-            present(record,object,powered and distance<state.video_range)
+            if record.screen then present(record,object,powered and distance<state.video_range) end
             if powered and (not nearest or distance<nearest) then nearest=distance end
-        else state.tvs[id]=nil end
+        else state.devices[id]=nil end
     end
     local enabled=nearest and nearest<state.video_range
     if not enabled and state.running then command('stop');state.running=false;state.snapshot={status=0,position=0,duration=0}
