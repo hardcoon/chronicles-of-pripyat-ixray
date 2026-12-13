@@ -21,6 +21,7 @@ struct RuntimeSettings
     std::string cpu = "max";
     std::string audioDevice = "hda";
     unsigned audioQueueMs=300,audioPrebufferMs=100,audioOutputMs=100;
+    unsigned sharedPort = 17695;
     bool resumeOnExit = true;
     bool systemOnHdd = false;
     unsigned diskMiB = 512;
@@ -60,14 +61,17 @@ inline RuntimeSettings LoadSettings(const std::filesystem::path& path,const std:
             if(found!=preferences.end())values[key]=found->second;
         }
     }
-    auto number = [&](const char* key, unsigned fallback, unsigned low, unsigned high) {
+    auto number = [&](const char* key, unsigned fallback, unsigned low, unsigned high, bool strict = true) {
         const auto found = values.find(key);
         if (found == values.end()) return fallback;
         try { size_t end = 0; const auto value = std::stoul(found->second, &end);
             if (end == found->second.size() && value >= low && value <= high) return unsigned(value); }
         catch (...) {}
+        if (!strict) return fallback;
         throw std::runtime_error(std::string("Invalid MiniOS config value: ") + key);
     };
+    // The optional HTTP bridge is configured by Lua. A bad value must not prevent boot.
+    result.sharedPort = number("shared.port", result.sharedPort, 1024, 65535, false);
     result.memoryMiB = number("vm.memory_mb", 256, 64, 1024);
     result.translationCacheMiB = number("vm.tcg_cache_mb", 128, 16, 1024);
     result.diskMiB=number("storage.disk_mb",512,128,4096);

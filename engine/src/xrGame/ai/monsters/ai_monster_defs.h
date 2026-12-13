@@ -510,6 +510,7 @@ struct SMonsterHit {
 	TTime		time;
 	EHitSide	side;
 	Fvector		position;
+	u16			object_id;
 
 	bool	operator==(const CObject *obj) {
 		return (object == obj);

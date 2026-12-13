@@ -259,19 +259,53 @@ void WriteJson(const fs::path& path, const Json& value)
     if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         throw std::runtime_error("Cannot commit MiniOS session metadata");
 }
-unsigned FreePort()
+// COP_ENGINE_PATCH: COP-ENG-324 - let Winsock skip excluded TCP ranges.
+unsigned LoopbackPort(unsigned requested = 0)
 {
     SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == INVALID_SOCKET) throw std::runtime_error("Socket creation failed");
     sockaddr_in address{}; address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<u_short>(requested));
     if (bind(sock, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
-    { closesocket(sock); throw std::runtime_error("Local socket bind failed"); }
+    {
+        closesocket(sock);
+        if (requested) return 0;
+        throw std::runtime_error("Local socket bind failed");
+    }
     int size = sizeof(address);
-    getsockname(sock, reinterpret_cast<sockaddr*>(&address), &size);
+    if (getsockname(sock, reinterpret_cast<sockaddr*>(&address), &size) != 0)
+    { closesocket(sock); throw std::runtime_error("Cannot query local socket port"); }
     const unsigned port = ntohs(address.sin_port);
     closesocket(sock);
     return port;
+}
+unsigned FreePort(unsigned sharedPort, unsigned first = 1, unsigned reserved = 0)
+{
+    const unsigned port = LoopbackPort();
+    if (port >= first && port != reserved && port != sharedPort) return port;
+
+    // A custom dynamic range can return a long sequence of ports below 5900.
+    // Probe one port per 256-port block in the private range to skip exclusions.
+    for (unsigned block = 49152; block < 65536; block += 256)
+    {
+        const unsigned candidate = block + port % 256;
+        if (candidate != reserved && candidate != sharedPort && LoopbackPort(candidate))
+            return candidate;
+    }
+    throw std::runtime_error("Cannot allocate a distinct MiniOS loopback port");
+}
+std::string VncEndpoint(unsigned controlPort, unsigned sharedPort)
+{
+    // QEMU takes display numbers, not TCP ports. Its own retry only covers
+    // EADDRINUSE, not Windows exclusions. Allow a short retry range if another
+    // process takes our port before launch, without crossing QMP or HTTP.
+    constexpr unsigned base = 5900;
+    const unsigned port = FreePort(sharedPort, base, controlPort);
+    unsigned last = (std::min)(65535u, port + 15);
+    if (controlPort > port) last = (std::min)(last, controlPort - 1);
+    if (sharedPort > port) last = (std::min)(last, sharedPort - 1);
+    return "vnc=127.0.0.1:" + std::to_string(port - base) + ",to=" + std::to_string(last - base);
 }
 struct Qmp
 {
@@ -701,7 +735,7 @@ struct Host::Impl
                 storage.games.push_back({name,CheckedAsset(addon/L"data"/Wide(asset),file.at("sha256").get<std::string>())});
             }
         }
-        const unsigned controlPort = FreePort();
+        const unsigned controlPort = FreePort(settings.sharedPort);
         const std::string name = "PF-MiniOS-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(controlPort);
         // The child's working directory is user. A relative filename avoids
         // repeating userdata and keeps non-ASCII installation paths out of the
@@ -728,7 +762,7 @@ struct Host::Impl
             L"-vga", L"vmware", L"-usb", L"-device", L"usb-tablet",
             L"-nic", L"user,model=rtl8139", L"-audiodev", L"none,id=minios_audio",
             L"-rtc", L"base=localtime",
-            L"-display", Wide(std::string("vnc=127.0.0.1:0,to=199,audiodev=minios_audio")+
+            L"-display", Wide(VncEndpoint(controlPort, settings.sharedPort) + ",audiodev=minios_audio" +
                 (manifest.value("displayFpsOption",false) ? ",fps="+std::to_string(settings.targetFps) : "")),
             L"-qmp", Wide("tcp:127.0.0.1:" + std::to_string(controlPort) + ",server=on,wait=off"),
             L"-blockdev", Wide(node.dump()), L"-device", Wide(std::string("ide-hd,drive=minios,bootindex=0,share-rw=on")+
@@ -749,7 +783,7 @@ struct Host::Impl
         {
             // This temporary export exists only while the vCPU is paused.
             // Remove it before the guest can access its FAT filesystem.
-            const auto port = FreePort();
+            const auto port = FreePort(settings.sharedPort);
             qmp.Command("nbd-server-start", {{"addr", {{"type", "inet"}, {"data", {{"host", "127.0.0.1"}, {"port", std::to_string(port)}}}}}});
             qmp.Command("block-export-add", {{"type", "nbd"}, {"id", "minios-display"}, {"node-name", "minios"}, {"name", "minios"}, {"writable", true}});
             ConfigureBootDisplay(port, mode.width, mode.height, storage);

@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "monster_hit_memory.h"
+#include "../../Level.h"
 #include "basemonster/base_monster.h"
 
 CMonsterHitMemory::CMonsterHitMemory()
@@ -32,7 +33,11 @@ bool CMonsterHitMemory::is_hit(CObject *pO)
 
 void CMonsterHitMemory::add_hit(CObject *who, EHitSide side)
 {
+	if (who && who->getDestroy())
+		return;
+
 	SMonsterHit			new_hit_info;
+	new_hit_info.object_id	= who ? who->ID() : u16(-1);
 	new_hit_info.object		= who;
 	new_hit_info.time		= Device.dwTimeGlobal;
 	new_hit_info.side		= side;
@@ -42,6 +47,12 @@ void CMonsterHitMemory::add_hit(CObject *who, EHitSide side)
 
 	if (it == m_hits.end()) m_hits.push_back(new_hit_info);
 	else *it = new_hit_info;
+}
+
+// COP_ENGINE_PATCH: COP-ENG-322 Check the level registry before touching a remembered object.
+static bool valid_hit_source(const SMonsterHit& hit)
+{
+	return hit.object && Level().Objects.net_Find(hit.object_id) == hit.object && !hit.object->getDestroy();
 }
 
 struct predicate_old_hit {
@@ -55,13 +66,11 @@ struct predicate_old_hit {
 
 	IC bool	operator() (const SMonsterHit &hit_info) {
 		if ((mem_time + hit_info.time) < cur_time) return true;
-		if (hit_info.object != nullptr && !hit_info.object->getDestroy())
-		{
-			CEntityAlive* entity = hit_info.object->cast_entity_alive();
-			if (entity != nullptr && !entity->getDestroy() && !entity->g_Alive())
-				return true;
-		}
-		return false;
+		if (!hit_info.object) return false;
+		if (!valid_hit_source(hit_info)) return true;
+
+		CEntityAlive* entity = hit_info.object->cast_entity_alive();
+		return entity && !entity->g_Alive();
 	}
 
 };
@@ -141,7 +150,7 @@ CObject	*CMonsterHitMemory::get_last_hit_object()
 		if (m_hits[i].time > last_hit.time)	last_hit = m_hits[i];
 	}
 
-	return last_hit.object;
+	return valid_hit_source(last_hit) ? last_hit.object : nullptr;
 }
 
 Fvector CMonsterHitMemory::get_last_hit_position()

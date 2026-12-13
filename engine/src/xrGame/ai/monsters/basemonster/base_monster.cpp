@@ -806,14 +806,15 @@ void CBaseMonster::net_Relcase(CObject *O)
 		com_man().remove_links(O);
 	}
 	 
-	// TODO: do not clear, remove only object O
+	// COP_ENGINE_PATCH: COP-ENG-322 Hits and sounds can originate from any CObject.
+	HitMemory.remove_hit_info(O);
+	SoundMemory.remove_links(O);
+
 	if (g_Alive() && OnServer()) 
 	{
 		if (O->cast_entity_alive())
 		{
 			EnemyMemory.remove_links(O);
-			SoundMemory.remove_links(O);
-			HitMemory.remove_hit_info(O);
  			EnemyMan.remove_links(O);
 			CorpseMan.remove_links(O);
  			monster_squad().remove_links(O);

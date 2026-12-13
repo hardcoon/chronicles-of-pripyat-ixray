@@ -66,18 +66,31 @@ u32 calc_texture_size(int lod, u32 mip_cnt, u32 orig_size)
 	return iFloor(res);
 }
 
-IC void	Reduce(size_t& w, size_t& h, size_t& l, int& skip)
+// COP_ENGINE_PATCH: COP-ENG-323 - Use the actual DDS mip, never enlarge a small image's descriptor.
+static size_t SelectTextureMip(const ScratchImage& source, TexMetadata& info, int requested)
 {
-	while ((l > 1) && (w > 4) && (h > 4) && skip)
-	{
-		w /= 2;
-		h /= 2;
-		l -= 1;
+	// An array cannot drop a prefix from every slice with a single pointer offset.
+	if (info.arraySize != 1)
+		return 0;
 
-		skip--;
+	size_t first = 0;
+	while (requested > 0 && info.mipLevels > 1 && info.width > 4 && info.height > 4)
+	{
+		const auto* next = source.GetImage(first + 1, 0, 0);
+		if (!next)
+			break;
+
+		// A top-level BC surface must be block-aligned in D3D11.
+		if (IsCompressed(info.format) && (next->width % 4 || next->height % 4))
+			break;
+
+		info.width = next->width;
+		info.height = next->height;
+		--info.mipLevels;
+		++first;
+		--requested;
 	}
-	if (w < 4) w = 4;
-	if (h < 4) h = 4;
+	return first;
 }
 
 IC void PrintLoadTextureError(HRESULT hr, TexMetadata& imageInfo, const char* fname, int img_loaded_lod, D3D11_USAGE usage)
@@ -316,15 +329,26 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStag
 
 				return nullptr;
 			}
-			int mip_lod = 0;
-			if (img_loaded_lod)
+			// A sub-block BC image (e.g. a 1x1 DXT5 DDS) cannot be a D3D11 top level.
+			// Decode its actual pixels rather than exposing the unused block padding.
+			if (IsCompressed(imageInfo.format) && (imageInfo.width < 4 || imageInfo.height < 4))
 			{
-				const int oldMipmapCnt = imageInfo.mipLevels;
-				Reduce(imageInfo.width, imageInfo.height, imageInfo.mipLevels, img_loaded_lod);
-				mip_lod = oldMipmapCnt - imageInfo.mipLevels;
+				ScratchImage decoded;
+				hr = Decompress(scratchImage.GetImages(), scratchImage.GetImageCount(), imageInfo,
+					DXGI_FORMAT_UNKNOWN, decoded);
+				if (FAILED(hr))
+				{
+					FS.r_close(reader);
+					PrintLoadTextureError(hr, imageInfo, fname, img_loaded_lod, usage);
+					return nullptr;
+				}
+				scratchImage = std::move(decoded);
+				imageInfo = scratchImage.GetMetadata();
 			}
 
-			hr = CreateTextureEx(RDevice, scratchImage.GetImages() + mip_lod, scratchImage.GetImageCount(), imageInfo,
+			const size_t first = SelectTextureMip(scratchImage, imageInfo, img_loaded_lod);
+			img_loaded_lod = static_cast<int>(first);
+			hr = CreateTextureEx(RDevice, scratchImage.GetImages() + first, scratchImage.GetImageCount() - first, imageInfo,
 				usage, bindFlags, cpuAccessFlags, miscFlags, CREATETEX_FLAGS::CREATETEX_DEFAULT, &pTexture2D);
 			FS.r_close(reader);
 			scratchImage.Release();
