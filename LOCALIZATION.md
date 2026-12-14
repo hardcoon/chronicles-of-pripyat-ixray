@@ -754,17 +754,17 @@ Updated existing in-game IRC translations:
 | `configs/ui/textures_descr/ui_pf_french_flag.xml` and `textures/ui/ui_pf_french_flag.dds` | Assets for the French shortcut in the main menu. |
 | `ATTRIBUTION.txt` | Translation credits. |
 
-[Browse the French addon](ixr_addons/~pf-french)
+[Browse the French addon in the dev.147 archive](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/333e15f81b546f74ff4e02c9c7ed21b18c2a5f55/ixr_addons/~pf-french)
 
 ## Bundled Simplified Chinese addon
 
 [ALittleHuman's Simplified Chinese addon](https://github.com/ALittleHuman/STALKER-Localization-Toolkit-2.x/releases/tag/chop_chs_localization) was prepared against `2026.11.26-dev.126`. It uses `ixr_addons/~pf-chs`, locale ID `chs`, UTF-8 XML tables, and locale-specific fonts. Later game builds can add or change strings; a missing translation falls back to the English entry with the same ID when it exists.
 
-Starting with `2026.11.29-dev.131`, the full game and the delta bundle `~pf-chs`, its DLTX registrations, Chinese text, and locale-specific Pripyat Han TTFs made from [Noto Sans CJK SC](https://github.com/notofonts/noto-cjk/tree/Sans2.004). The [SIL Open Font License](ixr_addons/~pf-chs/OFL-Noto-CJK.txt) is included. No separate download or Windows font is required. In the main menu, click the Chinese flag to select `chs`. The default language is unchanged. The flag appears only if the game can see `configs/mod_system_pf_chs.ltx`. Keep the current game's scripts and layouts if you also maintain an external translation.
+Starting with `2026.11.29-dev.131`, the full game and the delta bundle `~pf-chs`, its DLTX registrations, Chinese text, and locale-specific Pripyat Han TTFs made from [Noto Sans CJK SC](https://github.com/notofonts/noto-cjk/tree/Sans2.004). The [SIL Open Font License](https://github.com/hardcoon/chronicles-of-pripyat-ixray/blob/333e15f81b546f74ff4e02c9c7ed21b18c2a5f55/ixr_addons/~pf-chs/OFL-Noto-CJK.txt) is included. No separate download or Windows font is required. In the main menu, click the Chinese flag to select `chs`. The default language is unchanged. The flag appears only if the game can see `configs/mod_system_pf_chs.ltx`. Keep the current game's scripts and layouts if you also maintain an external translation.
 
 ### Patch the original dev.126 addon
 
-The [CHS corrections patch](localization-patches/chs-dev126.patch) targets the original dev.126 `ixr_addons.7z` with SHA-256 `a540b26f0ed9a04d3ace899dd5945a016c1bff07d0c68f6540aa0f8466b45f87`. It corrects Lua format strings, XMLOverride targets, and binding labels in the external addon's XML. It does not include fonts, register another locale, or add a second copy of the game's menu string table.
+The [CHS corrections patch](https://github.com/hardcoon/chronicles-of-pripyat-ixray/blob/333e15f81b546f74ff4e02c9c7ed21b18c2a5f55/localization-patches/chs-dev126.patch) targets the original dev.126 `ixr_addons.7z` with SHA-256 `a540b26f0ed9a04d3ace899dd5945a016c1bff07d0c68f6540aa0f8466b45f87`. It corrects Lua format strings, XMLOverride targets, and binding labels in the external addon's XML. It does not include fonts, register another locale, or add a second copy of the game's menu string table.
 
 Start with a clean extraction. From the extracted directory containing `ixr_addons`, check and apply the patch before installing the addon. Replace the quoted path with the path to your copy of the patch.
 

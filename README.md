@@ -11,9 +11,9 @@ A standalone S.T.A.L.K.E.R. project about exploring Greater Pripyat, finding wha
 | Engine | Modified IX-Ray |
 | Installation | Standalone |
 | Original release | August 27, 2026 |
-| Current game build | `2026.12.03-dev.135` |
-| Launcher | `1.6.4` (GitHub), `1.6.3` (Gitea) |
-| Optional Winter addon | `1.72` — installed separately through the launcher |
+| Current game build on GitHub | `2026.12.14-dev.148` |
+| Current launcher on GitHub | `1.7.3` |
+| Optional Winter addon | `1.80` — installed separately through the launcher |
 
 [Download the launcher](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases/download/dev-2026.08.26.1/ChroniclesLauncher.exe) · [Official AP-PRO thread](https://ap-pro.ru/forums/topic/15193-chronicles-of-pripyat/) · [Screenshots](https://disk.yandex.ru/d/tP9oWk9lmLc-Wg)
 
@@ -73,7 +73,7 @@ The following is the project's baseline configuration for **1920 × 1080 at low 
 | RAM | 16 GB |
 | GPU | NVIDIA GeForce GTX 1060 6 GB / AMD Radeon RX 580 8 GB |
 | Space for the base game | Allow at least 25 GB, plus room for downloads, temporary files, saves, and caches |
-| Optional Winter addon | Approximately 8.35 GB of installed files, plus download and temporary space |
+| Optional Winter addon | Approximately 10 GB of installed files, plus download and temporary space |
 | System-drive headroom | The project guide recommends keeping approximately 64 GB free for Windows, paging, and temporary files |
 | Page file | Enabled and system-managed |
 
@@ -93,21 +93,25 @@ For memory-related crashes, see [Troubleshooting](#troubleshooting).
 
 1. Download [ChroniclesLauncher.exe](https://github.com/hardcoon/chronicles-of-pripyat-ixray/releases/download/dev-2026.08.26.1/ChroniclesLauncher.exe).
 2. Run it from a folder you can write to.
-3. Use **Game folder** to choose the installation location, then press **INSTALL GAME**.
+3. Use **Game folder** to choose the installation location, then press **INSTALL GAME**. For the current build, select **GitHub** under **Download source**.
 
 The launcher creates a separate `Chronicles of Pripyat 4.26 IX-Ray` folder. After installation, it copies itself into that folder and creates a **Chronicles of Pripyat** desktop shortcut.
 
-It installs the complete base game; you do not need to apply earlier patches first. **Code → Download ZIP** on GitHub is not a complete game download: this repository tracks the project's files, while the full installation is delivered through release packages.
+On the first install, the launcher downloads the base game archives from GitHub Releases and then fetches the files needed for your chosen build. The base is installed once per installation; ordinary updates download only the files that changed. You do not need to install older patches in sequence.
+
+**Code → Download ZIP** and the files in the repository's `main` branch are not a playable installation. Use the launcher instead.
 
 **PLAY** starts your installed game and works without an internet connection. It does not require a file scan before every launch.
 
 ### Updates and file verification are separate
 
-- **Check for updates** checks whether a new game build is available. It does not perform a full hash scan just because you are already up to date.
+- **Check for updates** shows the target build and download size before you approve an update. One window shows the plan, progress, and result.
 - The optional startup update notification can be configured in **About**. It checks update metadata, not the contents of your game files.
-- **Verify files**, in the left sidebar, checks the installed game's hashes and managed addons. It reports mismatches and can offer a repair. Downloading and applying the repair still requires confirmation.
+- **Verify files**, in the left sidebar, checks the hashes of the installed game against the manifest for that exact version. It can repair missing or changed files after you confirm, without upgrading the game. Managed addons have their own checks in **Addons**.
 
-The launcher can download from **GitHub** or **Gitea**. Select the source from **Download source** in the left sidebar. Availability depends on your connection and provider. If you cannot reach the servers, use the fallback download below; receiving subsequent patches still requires access to a working download source. I cannot upload every new build to Yandex Disk immediately.
+Under **Download source**, you can choose a server and a **Game version**. **Latest** is the default. To install an older listed build alongside an existing game, select it, click **Check for updates**, and choose a separate folder. Your current installation is not overwritten.
+
+**GitHub** carries the current build and addon catalog. The **Gitea** mirror can lag behind. If you cannot reach the update servers, use the fallback below; you will still need a working download source for later updates. I cannot upload every new build to Yandex Disk immediately.
 
 **Fallback:** [prebuilt game on Yandex Disk — `2026.10.31-dev.106`](https://disk.yandex.ru/d/Pyh2GZiydupJKw). This is an older, ready-to-play build, not the current release.
 
@@ -121,11 +125,17 @@ For current text paths and lists of changed files by version, see the [localizat
 
 ### Winter is a separate addon
 
-The Winter addon is **not included in the base game or ordinary game patches**. It is available separately in the launcher's **Addons** section; use launcher **1.5.2 or newer** for the current update behavior.
+The Winter addon is **not included in the base game or ordinary game patches**. Install it separately in the launcher's **Addons** section.
 
-Selecting the addon installs and enables it. Clearing its checkbox keeps the files and disables it by renaming `addon.init` to `addon.init_off`. Enabled, launcher-managed addons receive their own updates.
+Selecting the addon installs and enables it. Clearing its checkbox disables it without removing its files. Managed addons receive their own updates, independently of the game.
 
-With saved version metadata, launcher 1.5.2 compares manifests and downloads changed files without rehashing or copying the entire addon. It does not create a full addon backup. Older installations without reference metadata may need a one-time scan; manual verification remains separate.
+### Where the downloads come from
+
+- [`game-files`](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/game-files) holds the game files, build history, and launcher update metadata.
+- [`addons`](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/addons) holds the optional addon catalog. Its packages are separate Release downloads.
+- [`engine-source`](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/engine-source) holds the published engine source. Players do not need to download it.
+
+`main` contains the project documentation and the compatibility catalog used by older launchers. The former game tree is still available in the [dev.147 archive](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/333e15f81b546f74ff4e02c9c7ed21b18c2a5f55). `ixr_addons` is still part of the installed game; do not remove it from your installation.
 
 </details>
 
