@@ -1,0 +1,112 @@
+-- Low-cost runtime for the Polarity artefact.
+-- bind_artefact owns the online-object lifecycle; the stable mechanics facade
+-- calls update() once per actor frame.
+
+local config = {
+	section = "af_polarity",
+	radius_sqr = 36.0,
+	stop_distance_sqr = 1.44,
+	belt_check_interval = 1000,
+	target_height = 0.65,
+	base_force = 12.0,
+	distance_force = 18.0,
+	velocity_damping = 4.0
+}
+local state = {
+	artifact_ids = {},
+	detached_ids = {},
+	next_belt_check = 0,
+	active = false,
+	velocity = vector():set(0, 0, 0),
+	zero_force = vector():set(0, 0, 0)
+}
+local impl = {}
+
+function register_artifact(object)
+	if object then state.artifact_ids[object:id()] = true end
+end
+
+function unregister_artifact(object)
+	if not object then return end
+	local id = object:id()
+	state.artifact_ids[id] = nil
+	state.detached_ids[id] = nil
+end
+
+function register_debug_spawn()
+	if not god_tbl or not god_tbl.god_artefacts_table then return end
+	local items = god_tbl.god_artefacts_table
+	for index = 1, #items do
+		if items[index] == config.section then return end
+	end
+	table.insert(items, config.section)
+end
+
+function impl.polarity_on_belt(actor)
+	local count = actor:belt_count()
+	for index = 0, count - 1 do
+		local item = actor:item_on_belt(index)
+		if item and item:section() == config.section then return true end
+	end
+	return false
+end
+
+function impl.refresh_belt_state(actor, now)
+	if now < state.next_belt_check then return end
+	state.next_belt_check = now + config.belt_check_interval
+	state.active = impl.polarity_on_belt(actor)
+end
+
+function impl.detach_from_anomaly_path(object, id)
+	if state.detached_ids[id] then return end
+	local artefact = object:get_artefact()
+	if artefact then
+		artefact:FollowByPath("NULL", 0, state.zero_force)
+		state.detached_ids[id] = true
+	end
+end
+
+function impl.attract(object, id, distance_sqr, dx, dy, dz)
+	local shell = object:get_physics_shell()
+	if not shell then return end
+
+	impl.detach_from_anomaly_path(object, id)
+	local distance = math.sqrt(distance_sqr)
+	local force = config.base_force + config.distance_force * distance / 10.0
+	local target_dy = dy + config.target_height
+	local target_distance = math.sqrt(dx * dx + target_dy * target_dy + dz * dz)
+	local inv_target_distance = 1.0 / target_distance
+	shell:get_linear_vel(state.velocity)
+	shell:apply_force(
+		dx * inv_target_distance * force - state.velocity.x * config.velocity_damping,
+		target_dy * inv_target_distance * force -
+			state.velocity.y * config.velocity_damping,
+		dz * inv_target_distance * force - state.velocity.z * config.velocity_damping
+	)
+end
+
+function update(now)
+	local actor = db.actor
+	if not actor then return end
+	impl.refresh_belt_state(actor, now)
+	if not state.active then return end
+
+	local actor_position = actor:position()
+	for id in pairs(state.artifact_ids) do
+		local object = level.object_by_id(id)
+		if not object then
+			state.artifact_ids[id] = nil
+			state.detached_ids[id] = nil
+		elseif object:parent() == nil then
+			local position = object:position()
+			local dx = actor_position.x - position.x
+			local dy = actor_position.y - position.y
+			local dz = actor_position.z - position.z
+			local distance_sqr = dx * dx + dy * dy + dz * dz
+			if distance_sqr <= config.radius_sqr and
+				distance_sqr > config.stop_distance_sqr then
+				impl.attract(object, id, distance_sqr, dx, dy, dz)
+			end
+		end
+	end
+end
