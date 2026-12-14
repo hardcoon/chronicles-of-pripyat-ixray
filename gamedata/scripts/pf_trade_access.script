@@ -1,0 +1,175 @@
+local update_interval = 1000
+
+local service_roles = {
+    trader = true,
+    mechanic = true,
+    medic = true,
+}
+
+local service_map_spots = {
+    "ui_pda2_trader_location",
+    "ui_pda2_mechanic_location",
+    "ui_pda2_medic_location",
+}
+
+local explicit_service_sections = {
+    pf_bunker_hermann = true,
+    pf_bunker_novikov = true,
+    pf_yanov_hawaiian = true,
+}
+
+local forced_trade_condition = {}
+local original_trade_condition = {}
+local service_status = {}
+local classified_logic = {}
+local classified_active = {}
+local next_update = 0
+
+local function resolved_level_spot(object, storage)
+    if storage == nil or storage.ini == nil then
+        return nil
+    end
+
+    local section = storage.section_logic
+    local value = section ~= nil and utils.cfg_get_string(
+        storage.ini, section, "level_spot", object, false, "", nil) or nil
+    if value == nil and storage.active_section ~= nil and
+            storage.active_section ~= "nil" then
+        section = storage.active_section
+        value = utils.cfg_get_string(
+            storage.ini, section, "level_spot", object, false, "", nil)
+    end
+    if value == nil or value == "" then
+        return nil
+    end
+
+    local condlist = xr_logic.parse_condlist(
+        object, section or "pf_trade_access", "level_spot", value)
+    return xr_logic.pick_section_from_condlist(db.actor, object, condlist)
+end
+
+local function has_explicit_trade_config(storage)
+    if storage == nil or storage.ini == nil or storage.section_logic == nil then
+        return false
+    end
+    return storage.ini:line_exist(storage.section_logic, "trade")
+end
+
+local function has_service_map_spot(id)
+    for _, spot in ipairs(service_map_spots) do
+        if level.map_has_object_spot(id, spot) ~= 0 then
+            return true
+        end
+    end
+    return false
+end
+
+local function is_service_npc(object, storage)
+    if explicit_service_sections[object:section()] then
+        return true
+    end
+    local role = resolved_level_spot(object, storage)
+    if service_roles[role] then
+        return true
+    end
+    if has_explicit_trade_config(storage) then
+        return true
+    end
+    return has_service_map_spot(object:id())
+end
+
+local function restore_configured_trade(object, storage)
+    local id = object:id()
+    local forced = forced_trade_condition[id]
+    local meet = storage and storage.meet
+    if forced ~= nil and meet ~= nil and meet.trade_enable == forced then
+        meet.trade_enable = original_trade_condition[id]
+        if meet.meet_manager ~= nil then
+            meet.meet_manager.trade_enable = nil
+        end
+    end
+    forced_trade_condition[id] = nil
+    original_trade_condition[id] = nil
+end
+
+local function force_trade_disabled(object, storage)
+    local id = object:id()
+    local meet = storage and storage.meet
+    if meet ~= nil then
+        local forced = forced_trade_condition[id]
+        if forced == nil or meet.trade_enable ~= forced then
+            original_trade_condition[id] = meet.trade_enable
+            forced = xr_logic.parse_condlist(
+                object, "pf_trade_access", "trade_enable", "false")
+            forced_trade_condition[id] = forced
+            meet.trade_enable = forced
+        end
+        if meet.meet_manager ~= nil then
+            meet.meet_manager.trade_enable = "false"
+        end
+    end
+    object:disable_trade()
+end
+
+local function apply_to_object(object)
+    if object == nil or db.actor == nil or object:id() == db.actor:id() or
+            object:clsid() ~= clsid.script_stalker then
+        return
+    end
+    local storage = db.storage[object:id()]
+    local id = object:id()
+    local logic = storage and storage.section_logic
+    local active = storage and storage.active_section
+    -- ini_file is an engine userdata without an equality operator. Comparing
+    -- two instances with ==/~= raises a fatal Lua binding error, so cache only
+    -- the scalar logic section names that determine this classification.
+    if service_status[id] == nil or classified_logic[id] ~= logic or
+            classified_active[id] ~= active then
+        service_status[id] = is_service_npc(object, storage)
+        classified_logic[id] = logic
+        classified_active[id] = active
+    end
+    if service_status[id] then
+        restore_configured_trade(object, storage)
+    else
+        force_trade_disabled(object, storage)
+    end
+end
+
+function before_npc_bind(object)
+    local id = object:id()
+    forced_trade_condition[id] = nil
+    original_trade_condition[id] = nil
+    service_status[id] = nil
+    classified_logic[id] = nil
+    classified_active[id] = nil
+    object:disable_trade()
+end
+
+function after_npc_bind(object)
+    apply_to_object(object)
+end
+
+function update()
+    if db.actor == nil then
+        return
+    end
+    local now = time_global()
+    if now < next_update then
+        return
+    end
+    next_update = now + update_interval
+
+    for id, _ in pairs(db.storage) do
+        apply_to_object(level.object_by_id(id))
+    end
+end
+
+function reset()
+    forced_trade_condition = {}
+    original_trade_condition = {}
+    service_status = {}
+    classified_logic = {}
+    classified_active = {}
+    next_update = 0
+end

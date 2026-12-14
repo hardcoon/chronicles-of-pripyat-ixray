@@ -1,0 +1,190 @@
+-- First persistent interior stash placement test for Pripyat Full.
+-- Points were selected from the level collision geometry, not guessed from
+-- the outdoor AI mesh. Temporary map hints are enabled immediately.
+
+local LEVEL_NAME = "pripyat_full"
+local CHECK_INTERVAL_MS = 1000
+local SPOT_HINT = "pf_dynamic_stash_name"
+local FIND_DISTANCE_SQR = 1.0
+local COLOR_PREVIEW_INTERVAL_MS = 8000
+
+-- Temporary colour preview. The last entry is the original green marker.
+local spot_types = {
+	"pf_stash_cyan",
+	"pf_stash_purple",
+	"pf_stash_red",
+	"pf_stash_orange",
+	"treasure"
+}
+
+local obsolete_stashes = {
+	{ section = "pf_stash_backpack", position = { 185.75, 1.58, -1198.45 } },
+	{ section = "pf_stash_box_1c", position = { 200.45, 1.58, -1185.85 } }
+}
+
+local stashes = {
+	{
+		flag = "pf_interior_stash_01_v2_spawned",
+		section = "pf_stash_backpack",
+		position = { 197.45, 19.10, -1196.15 },
+		level_vertex_id = 8011485,
+		game_vertex_id = 312,
+		items = {
+			{ "bread", 1 },
+			{ "bandage", 1 },
+			{ "conserva", 1 }
+		}
+	},
+	{
+		flag = "pf_interior_stash_02_v2_spawned",
+		section = "pf_stash_box_1c",
+		position = { 199.55, 19.10, -1194.75 },
+		level_vertex_id = 8025529,
+		game_vertex_id = 312,
+		items = {
+			{ "ammo_12x70_buck", 2 },
+			{ "medkit", 1 }
+		}
+	}
+}
+
+local next_check = 0
+local cleanup_done = false
+local active_spot_index = 1
+local next_color_change = 0
+
+local function position_distance_sqr(object, entry)
+	local pos = object.position
+	local dx = pos.x - entry.position[1]
+	local dy = pos.y - entry.position[2]
+	local dz = pos.z - entry.position[3]
+	return dx * dx + dy * dy + dz * dz
+end
+
+local function cleanup_obsolete_stashes()
+	if cleanup_done then
+		return
+	end
+
+	local remove_ids = {}
+	for _, object in alife():objects() do
+		for _, obsolete in ipairs(obsolete_stashes) do
+			if object:section_name() == obsolete.section and
+				position_distance_sqr(object, obsolete) <= FIND_DISTANCE_SQR then
+				table.insert(remove_ids, object.id)
+				break
+			end
+		end
+	end
+
+	for _, id in ipairs(remove_ids) do
+		for _, spot_type in ipairs(spot_types) do
+			if level.map_has_object_spot(id, spot_type) ~= 0 then
+				level.map_remove_object_spot(id, spot_type)
+			end
+		end
+		local object = alife():object(id, true)
+		if object then
+			alife():release(object, true)
+		end
+	end
+	cleanup_done = true
+end
+
+local function distance_sqr(object, stash)
+	return position_distance_sqr(object, stash)
+end
+
+local function find_existing_stashes()
+	for _, object in alife():objects() do
+		for _, stash in ipairs(stashes) do
+			if not stash.id and object:section_name() == stash.section and
+				distance_sqr(object, stash) <= FIND_DISTANCE_SQR then
+				stash.id = object.id
+				break
+			end
+		end
+	end
+end
+
+local function spawn_item(section, parent)
+	return alife():create(section, vector(), 0, 0, parent.id) ~= nil
+end
+
+local function spawn_stash(stash)
+	local pos = vector():set(stash.position[1], stash.position[2], stash.position[3])
+	local box = alife():create(
+		stash.section,
+		pos,
+		stash.level_vertex_id,
+		stash.game_vertex_id
+	)
+	if not box then
+		return false
+	end
+
+	box.angle = vector():set(0, math.rad(math.random(0, 359)), 0)
+	for _, entry in ipairs(stash.items) do
+		for _ = 1, entry[2] do
+			spawn_item(entry[1], box)
+		end
+	end
+	stash.id = box.id
+	return true
+end
+
+local function add_default_hint(stash)
+	if not stash.id then
+		return
+	end
+
+	local active_spot_type = spot_types[active_spot_index]
+	for _, spot_type in ipairs(spot_types) do
+		if spot_type ~= active_spot_type and
+			level.map_has_object_spot(stash.id, spot_type) ~= 0 then
+			level.map_remove_object_spot(stash.id, spot_type)
+		end
+	end
+	if level.map_has_object_spot(stash.id, active_spot_type) == 0 then
+		level.map_add_object_spot_ser(stash.id, active_spot_type, SPOT_HINT)
+	end
+end
+
+function update()
+	if not db.actor or level.name() ~= LEVEL_NAME then
+		return
+	end
+
+	local now = time_global()
+	if now < next_check then
+		return
+	end
+	next_check = now + CHECK_INTERVAL_MS
+	if next_color_change == 0 then
+		next_color_change = now + COLOR_PREVIEW_INTERVAL_MS
+	elseif now >= next_color_change then
+		active_spot_index = active_spot_index % #spot_types + 1
+		next_color_change = now + COLOR_PREVIEW_INTERVAL_MS
+	end
+
+	cleanup_obsolete_stashes()
+	find_existing_stashes()
+	for _, stash in ipairs(stashes) do
+		if not stash.id and not xr_logic.pstor_retrieve(db.actor, stash.flag, false) then
+			if spawn_stash(stash) then
+				xr_logic.pstor_store(db.actor, stash.flag, true)
+			end
+		end
+		add_default_hint(stash)
+	end
+end
+
+function reset()
+	next_check = 0
+	cleanup_done = false
+	active_spot_index = 1
+	next_color_change = 0
+	for _, stash in ipairs(stashes) do
+		stash.id = nil
+	end
+end

@@ -1,0 +1,387 @@
+-- Random streamed environmental corpses for Pripyat Full.
+-- The 400 metre cells only guarantee map coverage; one hundred actual points
+-- are scattered irregularly across those playable cells.
+
+local LEVEL_NAME = "pripyat_full"
+local EXTERNAL_STATE_KEY = "pf_dynamic_corpses"
+local STATE_VERSION = 4
+local GRID_STEP = 400
+local CELL_MARGIN = 35
+local TARGET_COUNT = 100
+local MIN_CORPSE_SPACING_SQR = 70 * 70
+local MAX_CELL_ATTEMPTS = 160
+local MAX_DISTRIBUTION_ATTEMPTS = 5000
+local CHECK_INTERVAL_MS = 2000
+local MATERIALIZE_DISTANCE_SQR = 100 * 100
+local DEMATERIALIZE_DISTANCE_SQR = 140 * 140
+local RETIRE_DISTANCE_SQR = 120 * 120
+local MAX_MATERIALIZATIONS_PER_UPDATE = 4
+local MAX_RETIREMENTS_PER_UPDATE = 12
+
+local corpse_profiles = {
+	{ sections = { "sim_default_stalker_0", "sim_default_stalker_1", "sim_default_stalker_2" } },
+	{ sections = { "sim_default_bandit_0", "sim_default_bandit_1", "sim_default_bandit_2" } },
+	{ sections = { "sim_default_monolith_0", "sim_default_monolith_1", "sim_default_monolith_2" } }
+}
+
+local broken_weapons = {
+	wpn_pm = true, wpn_pb = true, wpn_fort = true, wpn_hpsa = true,
+	wpn_walther = true, wpn_bm16 = true, wpn_knife = true
+}
+local ruined_gear = { helm_respirator = true, helm_hardhat = true }
+local ruined_outfits = {
+	novice_outfit = true,
+	bandit_outfit = true,
+	bandit_brownrain_outfit = true,
+	bandit_blackrain_outfit = true
+}
+
+local persistent_state = nil
+local slots = {}
+local slot_by_object_id = {}
+local next_check = 0
+
+local function release_server_object(id)
+	local object = id and alife():object(id, true) or nil
+	if object then alife():release(object, true) end
+end
+
+local function get_persistent_state()
+	if persistent_state then return persistent_state end
+	local root = alife_storage_manager.get_state()
+	local state = root[EXTERNAL_STATE_KEY]
+	if type(state) ~= "table" or tonumber(state.version) ~= STATE_VERSION then
+		-- Remove bodies left by the former stash-catalogue implementation before
+		-- discarding its ID table.
+		if type(state) == "table" and type(state.objects) == "table" then
+			for _, id in pairs(state.objects) do release_server_object(tonumber(id)) end
+		end
+		state = { version = STATE_VERSION, slots = {} }
+		root[EXTERNAL_STATE_KEY] = state
+	else
+		state.slots = type(state.slots) == "table" and state.slots or {}
+	end
+	persistent_state = state
+	return state
+end
+
+local function planar_distance_sqr(a, b)
+	local dx = a[1] - b[1]
+	local dz = a[3] - b[3]
+	return dx * dx + dz * dz
+end
+
+local function position_far_from_slots(position, minimum_sqr)
+	for _, slot in ipairs(slots) do
+		if planar_distance_sqr(position, slot.position) < minimum_sqr then
+			return false
+		end
+	end
+	return true
+end
+
+local function build_playable_cells()
+	local candidates = {}
+	local function append(pool)
+		for _, point in ipairs(pool) do
+			if not point.east_group then table.insert(candidates, point) end
+		end
+	end
+	append(pf_stash_candidates.get())
+	append(pf_stash_interior_candidates.get())
+
+	local min_x = math.huge
+	local min_z = math.huge
+	local former_stash_vertices = {}
+	for _, point in ipairs(candidates) do
+		if point.position[1] < min_x then min_x = point.position[1] end
+		if point.position[3] < min_z then min_z = point.position[3] end
+		former_stash_vertices[point.level_vertex_id] = true
+	end
+
+	local cells_by_key = {}
+	for _, point in ipairs(candidates) do
+		local cell_x = math.floor((point.position[1] - min_x) / GRID_STEP)
+		local cell_z = math.floor((point.position[3] - min_z) / GRID_STEP)
+		local key = tostring(cell_x) .. ":" .. tostring(cell_z)
+		local cell = cells_by_key[key]
+		if not cell then
+			cell = { x = cell_x, z = cell_z, height_sum = 0, height_count = 0 }
+			cells_by_key[key] = cell
+		end
+		cell.height_sum = cell.height_sum + point.position[2]
+		cell.height_count = cell.height_count + 1
+	end
+
+	local cells = {}
+	for _, cell in pairs(cells_by_key) do
+		cell.min_x = min_x + cell.x * GRID_STEP
+		cell.min_z = min_z + cell.z * GRID_STEP
+		cell.height = cell.height_sum / cell.height_count
+		table.insert(cells, cell)
+	end
+	table.sort(cells, function(a, b)
+		if a.z == b.z then return a.x < b.x end
+		return a.z < b.z
+	end)
+	return cells, former_stash_vertices
+end
+
+local function random_cell_position(cell, former_stash_vertices, ignore_spacing)
+	local span = GRID_STEP - CELL_MARGIN * 2
+	local desired = vector():set(
+		cell.min_x + CELL_MARGIN + math.random() * span,
+		cell.height,
+		cell.min_z + CELL_MARGIN + math.random() * span)
+	local level_vertex_id = level.vertex_id(desired)
+	if not level_vertex_id or level_vertex_id == 4294967295 then return nil end
+	if former_stash_vertices[level_vertex_id] then return nil end
+	local snapped = level.vertex_position(level_vertex_id)
+	local position = { snapped.x, snapped.y, snapped.z }
+	if snapped.x < cell.min_x or snapped.x >= cell.min_x + GRID_STEP or
+		snapped.z < cell.min_z or snapped.z >= cell.min_z + GRID_STEP or
+		not position_far_from_slots(position,
+			ignore_spacing and 10 * 10 or MIN_CORPSE_SPACING_SQR) then
+		return nil
+	end
+	return position, level_vertex_id
+end
+
+local function choose_profile(index)
+	local profile = corpse_profiles[(index - 1) % #corpse_profiles + 1]
+	return profile.sections[math.random(1, #profile.sections)]
+end
+
+local function append_random_slot(state, cell, former_stash_vertices)
+	local position = nil
+	local level_vertex_id = nil
+	for attempt = 1, MAX_CELL_ATTEMPTS do
+		position, level_vertex_id = random_cell_position(
+			cell, former_stash_vertices, attempt > MAX_CELL_ATTEMPTS * 0.75)
+		if position then break end
+	end
+	if not position then return false end
+
+	local index = #slots + 1
+	local slot = {
+		index = index,
+		position = position,
+		level_vertex_id = level_vertex_id,
+		game_vertex_id = nil,
+		section = choose_profile(index),
+		id = nil,
+		depleted = false,
+		touched = false
+	}
+	table.insert(slots, slot)
+	table.insert(state.slots, {
+		position = position,
+		level_vertex_id = slot.level_vertex_id,
+		game_vertex_id = slot.game_vertex_id,
+		section = slot.section,
+		depleted = false,
+		touched = false,
+		object_id = nil
+	})
+	return true
+end
+
+local function initialize_slots()
+	local state = get_persistent_state()
+	if #state.slots > 0 then
+		for index, saved in ipairs(state.slots) do
+			if type(saved) == "table" and type(saved.position) == "table" then
+				table.insert(slots, {
+					index = index,
+					position = saved.position,
+					level_vertex_id = tonumber(saved.level_vertex_id),
+					game_vertex_id = tonumber(saved.game_vertex_id),
+					section = saved.section,
+					id = nil,
+					depleted = saved.depleted == true,
+					touched = saved.touched == true
+				})
+			end
+		end
+		return
+	end
+
+	local cells, former_stash_vertices = build_playable_cells()
+	-- First pass: every playable region receives at least one body.
+	for _, cell in ipairs(cells) do
+		append_random_slot(state, cell, former_stash_vertices)
+	end
+
+	-- Second pass: distribute the remaining bodies among random playable cells.
+	-- The result is deliberately irregular instead of one marker every 400 m.
+	local distribution_attempts = 0
+	while #slots < TARGET_COUNT and distribution_attempts < MAX_DISTRIBUTION_ATTEMPTS do
+		distribution_attempts = distribution_attempts + 1
+		local cell = cells[math.random(1, #cells)]
+		append_random_slot(state, cell, former_stash_vertices)
+	end
+	printf("[PF CORPSE] generated %d/%d irregular corpses across %d playable cells",
+		#slots, TARGET_COUNT, #cells)
+end
+
+local function release_inventory(parent)
+	local children = {}
+	for child_id in alife():get_children(parent) do table.insert(children, child_id) end
+	for _, child_id in ipairs(children) do release_server_object(child_id) end
+end
+
+local function release_slot(slot)
+	if slot.id then
+		slot_by_object_id[slot.id] = nil
+		release_server_object(slot.id)
+	end
+	local saved = get_persistent_state().slots[slot.index]
+	if saved then saved.object_id = nil end
+	slot.id = nil
+end
+
+local function mark_depleted(slot)
+	slot.depleted = true
+	slot.touched = false
+	local saved = get_persistent_state().slots[slot.index]
+	if saved then
+		saved.depleted = true
+		saved.touched = false
+	end
+end
+
+local function spawn_slot(slot)
+	if not slot.section or not system_ini():section_exist(slot.section) then
+		printf("[PF CORPSE] missing NPC section: %s", tostring(slot.section))
+		return false
+	end
+	local position = vector():set(slot.position[1], slot.position[2], slot.position[3])
+	-- Materialization only happens when the actor is within 100 metres, so the
+	-- actor's current graph vertex is a safe local graph anchor for this body.
+	local game_vertex_id = db.actor:game_vertex_id()
+	local corpse = alife():create(slot.section, position,
+		slot.level_vertex_id, game_vertex_id)
+	if not corpse then return false end
+	corpse.angle = vector():set(0, math.rad(math.random(0, 359)), 0)
+	corpse:kill()
+	release_inventory(corpse)
+	pf_dynamic_stashes.spawn_green_corpse_loot(corpse.id)
+	slot.id = corpse.id
+	slot.game_vertex_id = game_vertex_id
+	slot_by_object_id[corpse.id] = slot
+	local saved = get_persistent_state().slots[slot.index]
+	saved.object_id = corpse.id
+	saved.game_vertex_id = game_vertex_id
+	return true
+end
+
+local function restore_saved_objects()
+	local state = get_persistent_state()
+	for _, slot in ipairs(slots) do
+		local saved = state.slots[slot.index]
+		local id = saved and tonumber(saved.object_id) or nil
+		local corpse = id and alife():object(id, true) or nil
+		if corpse and corpse:section_name() == slot.section then
+			slot.id = id
+			slot_by_object_id[id] = slot
+		elseif saved then
+			saved.object_id = nil
+			if slot.touched then mark_depleted(slot) end
+		end
+	end
+end
+
+local function actor_distance_sqr(actor_position, slot)
+	local dx = actor_position.x - slot.position[1]
+	local dy = actor_position.y - slot.position[2]
+	local dz = actor_position.z - slot.position[3]
+	return dx * dx + dy * dy + dz * dz
+end
+
+local function has_inventory(corpse)
+	for _ in alife():get_children(corpse) do return true end
+	return false
+end
+
+local function apply_item_condition(item)
+	if not item then return end
+	local section = item:section()
+	if broken_weapons[section] and item:condition() > 0.12 then
+		item:set_condition(math.random(1, 12) / 100)
+	elseif ruined_outfits[section] and item:condition() > 0.12 then
+		item:set_condition(math.random(1, 12) / 100)
+	elseif ruined_gear[section] and item:condition() > 0.08 then
+		item:set_condition(math.random(1, 8) / 100)
+	end
+end
+
+local function apply_inventory_conditions(corpse)
+	local client_corpse = corpse and level.object_by_id(corpse.id) or nil
+	if not client_corpse then return end
+	for child_id in alife():get_children(corpse) do
+		apply_item_condition(level.object_by_id(child_id))
+	end
+end
+
+-- Marks managed bodies as searched and applies their low-condition loot rules.
+-- These bodies already carry their own physical consumable-PDA roll.
+function on_actor_item_take(item, previous_owner_id)
+	if not previous_owner_id or previous_owner_id == 65535 then return false end
+	local slot = slot_by_object_id[previous_owner_id]
+	if not slot then return false end
+	apply_item_condition(item)
+	slot.touched = true
+	local saved = get_persistent_state().slots[slot.index]
+	if saved then saved.touched = true end
+	return true
+end
+
+function update()
+	if not db.actor or level.name() ~= LEVEL_NAME then return end
+	local now = time_global()
+	if now < next_check then return end
+	next_check = now + CHECK_INTERVAL_MS
+	if #slots == 0 then
+		initialize_slots()
+		restore_saved_objects()
+	end
+
+	local actor_position = db.actor:position()
+	local spawned = 0
+	local retired = 0
+	for _, slot in ipairs(slots) do
+		local distance_sqr = actor_distance_sqr(actor_position, slot)
+		if slot.id then
+			local corpse = alife():object(slot.id, true)
+			if not corpse then
+				slot_by_object_id[slot.id] = nil
+				slot.id = nil
+				local saved = get_persistent_state().slots[slot.index]
+				if saved then saved.object_id = nil end
+				if slot.touched then mark_depleted(slot) end
+			elseif slot.depleted then
+				if distance_sqr > RETIRE_DISTANCE_SQR then release_slot(slot) end
+			else
+				apply_inventory_conditions(corpse)
+				if slot.touched and not has_inventory(corpse) then
+					mark_depleted(slot)
+				elseif distance_sqr > DEMATERIALIZE_DISTANCE_SQR and
+					retired < MAX_RETIREMENTS_PER_UPDATE then
+					if slot.touched then mark_depleted(slot) end
+					release_slot(slot)
+					retired = retired + 1
+				end
+			end
+		elseif not slot.depleted and distance_sqr <= MATERIALIZE_DISTANCE_SQR and
+			spawned < MAX_MATERIALIZATIONS_PER_UPDATE then
+			if spawn_slot(slot) then spawned = spawned + 1 end
+		end
+	end
+end
+
+function reset()
+	persistent_state = nil
+	slots = {}
+	slot_by_object_id = {}
+	next_check = 0
+end

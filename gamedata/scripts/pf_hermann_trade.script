@@ -1,0 +1,114 @@
+-- Deterministic daily supply refresh for the Pripyat Full Hermann.
+-- The actor pstor day marker and calendar rotation make the result immune to
+-- save/load rerolls, including saves made before the first visit of the day.
+
+local TRADE_CONFIG = "misc\\trade\\trade_pf_bunker_hermann.ltx"
+local PSTOR_KEY = "pf_hermann_trade_state"
+local STATE_VERSION = 1
+local ROTATION_COUNT = 20
+local UPDATE_INTERVAL_MS = 1000
+local month_offsets = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 }
+local state = {
+	initialized_id = nil,
+	next_update_ms = 0,
+	trade_ini = nil,
+}
+local impl = {}
+
+function impl.is_leap_year(year)
+	return year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)
+end
+
+function impl.gregorian_ordinal(year, month, day)
+	local previous_year = year - 1
+	local ordinal = previous_year * 365
+		+ math.floor(previous_year / 4)
+		- math.floor(previous_year / 100)
+		+ math.floor(previous_year / 400)
+		+ month_offsets[month]
+		+ day
+	if month > 2 and impl.is_leap_year(year) then ordinal = ordinal + 1 end
+	return ordinal
+end
+
+function impl.current_date()
+	if not game or not game.get_game_time then return nil end
+	local year, month, day, hour, minute, second, millisecond = 0, 0, 0, 0, 0, 0, 0
+	year, month, day, hour, minute, second, millisecond = game.get_game_time():get(
+		year, month, day, hour, minute, second, millisecond
+	)
+	if year < 1 or month < 1 or month > 12 or day < 1 then return nil end
+	return string.format("%04d-%02d-%02d", year, month, day),
+		impl.gregorian_ordinal(year, month, day)
+end
+
+function impl.read_refreshed_day()
+	if not db.actor then return nil end
+	local encoded = xr_logic.pstor_retrieve(db.actor, PSTOR_KEY, "")
+	if type(encoded) ~= "string" then return nil end
+	local version, day_key = string.match(encoded, "^(%d+)|(%d%d%d%d%-%d%d%-%d%d)$")
+	if tonumber(version) ~= STATE_VERSION then return nil end
+	return day_key
+end
+
+function impl.write_refreshed_day(day_key)
+	xr_logic.pstor_store(db.actor, PSTOR_KEY, string.format("%d|%s", STATE_VERSION, day_key))
+end
+
+function impl.actor_or_npc_is_talking(npc)
+	return (db.actor and db.actor:is_talking()) or npc:is_talking()
+end
+
+function impl.ensure_trade_profile(npc)
+	local npc_id = npc:id()
+	if state.initialized_id == npc_id then return true end
+	trade_manager.trade_init(npc, TRADE_CONFIG)
+	trade_manager.update(npc)
+	state.initialized_id = npc_id
+	return true
+end
+
+function impl.get_trade_ini()
+	if not state.trade_ini then state.trade_ini = ini_file(TRADE_CONFIG) end
+	return state.trade_ini
+end
+
+function impl.refresh(npc, day_key, ordinal)
+	local trade_ini = impl.get_trade_ini()
+	local rotation = ((ordinal - 1) % ROTATION_COUNT) + 1
+	local supply_section = string.format(
+		"supplies_pf_bunker_hermann_daily_%02d", rotation
+	)
+	if not trade_ini or not trade_ini:section_exist(supply_section) then
+		printf("[pf_hermann_trade] missing supply section [%s]", supply_section)
+		return false
+	end
+
+	-- CPurchaseList::process first removes the previous unsold/player-sold
+	-- remainder, then creates exactly one deterministic shelf for this date.
+	npc:buy_supplies(trade_ini, supply_section)
+	impl.write_refreshed_day(day_key)
+	printf("[pf_hermann_trade] refreshed day=%s rotation=%02d", day_key, rotation)
+	return true
+end
+
+function update(npc_id)
+	if not db.actor or not npc_id then return end
+	local now = time_global()
+	if now < state.next_update_ms then return end
+	state.next_update_ms = now + UPDATE_INTERVAL_MS
+
+	local npc = level.object_by_id(npc_id)
+	if not npc or impl.actor_or_npc_is_talking(npc) then return end
+	if not impl.ensure_trade_profile(npc) then return end
+
+	local day_key, ordinal = impl.current_date()
+	if not day_key or impl.read_refreshed_day() == day_key then return end
+	impl.refresh(npc, day_key, ordinal)
+end
+
+function reset()
+	state.initialized_id = nil
+	state.next_update_ms = 0
+	state.trade_ini = nil
+end

@@ -1,0 +1,424 @@
+local settings = {
+    level_name = "pripyat_full",
+    station_center = vector():set(-959.607440, 0.071490, -1344.736800),
+    activation_distance_sqr = 150 * 150,
+    update_interval = 1000,
+    cleanup_delay = 5000,
+    cleanup_interval = 1000,
+    position_tolerance_sqr = 0.25 * 0.25,
+    direction_dot_threshold = 0.995,
+    direction_retry_interval = 2000,
+    passive_sound_threshold = 1000000,
+    no_smart_terrain_id = 65535,
+}
+
+-- Authored with PF NPC Editor. The sleeper and sitter entries come from the
+-- portable export; the guard's missing Y/vertices were reconstructed from
+-- the exact level.cform surface and the active level.ai/game-graph cross table.
+local residents = {
+    {
+        section = "pf_yanov_freedom_sleeper",
+        fixed_name = "pf_yanov_freedom_sleeper_name",
+        position = vector():set(-976.731262, 0.151501, -1352.317993),
+        yaw = 1.885549248,
+        direction = vector():set(0.950872899, 0, -0.309581540),
+        look = vector():set(-967.222533, 1.651501, -1355.413808),
+        level_vertex_id = 2348380,
+        game_vertex_id = 377,
+        state = "sleep",
+        logic_section = "remark@pf_yanov_freedom_sleeper",
+    },
+    {
+        section = "pf_yanov_freedom_guard",
+        fixed_name = "pf_yanov_freedom_guard_name",
+        position = vector():set(-970.937805, -0.010049, -1369.654785),
+        yaw = -2.480880812,
+        direction = vector():set(-0.613679046, 0, -0.789555589),
+        look = vector():set(-977.074595, 1.489951, -1377.550341),
+        level_vertex_id = 2374404,
+        game_vertex_id = 378,
+        state = "guard_chasovoy",
+        logic_section = "remark@pf_yanov_freedom_guard",
+    },
+    {
+        section = "pf_yanov_freedom_sitter",
+        fixed_name = "pf_yanov_freedom_sitter_name",
+        position = vector():set(-959.744385, 0.584652, -1357.836792),
+        yaw = -2.951908193,
+        direction = vector():set(-0.188549025, 0, -0.982063779),
+        look = vector():set(-961.629875, 2.084652, -1367.657430),
+        level_vertex_id = 2427877,
+        game_vertex_id = 377,
+        state = "sit_knee",
+        logic_section = "remark@pf_yanov_freedom_sitter",
+    },
+}
+
+local resident_by_section = {}
+for _, resident in ipairs(residents) do
+    resident_by_section[resident.section] = resident
+end
+
+local runtime = {
+    resident_ids = {},
+    prepared_online = {},
+    pose_applied = {},
+    next_direction_retry = {},
+    cleanup_ids = {},
+    cleanup_due = nil,
+    scanned = false,
+    next_update = 0,
+    callbacks_registered = false,
+}
+local impl = {}
+
+function impl.copy_vector(value)
+    return vector():set(value.x, value.y, value.z)
+end
+
+function impl.horizontal_distance_sqr(left, right)
+    local x = left.x - right.x
+    local z = left.z - right.z
+    return x * x + z * z
+end
+
+function impl.actor_is_near()
+    local actor = db.actor
+    if actor == nil then
+        return false
+    end
+    local position = actor:position()
+    local x = position.x - settings.station_center.x
+    local z = position.z - settings.station_center.z
+    return x * x + z * z <= settings.activation_distance_sqr
+end
+
+function impl.ensure_fixed_name(server_object, resident)
+    if server_object == nil or resident.fixed_name == nil then
+        return
+    end
+    if server_object:character_name_str() ~= resident.fixed_name then
+        server_object:set_character_name(resident.fixed_name)
+    end
+end
+
+function impl.pin_server_object(server_object, resident)
+    if server_object == nil then
+        return
+    end
+    server_object.position = impl.copy_vector(resident.position)
+    server_object.angle = vector():set(0, resident.yaw, 0)
+    server_object.m_level_vertex_id = resident.level_vertex_id
+    server_object.m_game_vertex_id = resident.game_vertex_id
+    server_object.m_smart_terrain_id = settings.no_smart_terrain_id
+    server_object:visible_for_map(true)
+    impl.ensure_fixed_name(server_object, resident)
+end
+
+function impl.set_personal_neutrality(object)
+    if object == nil or db.actor == nil then
+        return
+    end
+    pcall(function() object:set_relation(game_object.neutral, db.actor) end)
+    pcall(function() object:force_set_goodwill(0, db.actor) end)
+    pcall(function() db.actor:set_relation(game_object.neutral, object) end)
+end
+
+function impl.disable_stationary_perception(object)
+    pcall(function() object:set_visual_memory_enabled(false) end)
+    pcall(function()
+        object:set_sound_threshold(settings.passive_sound_threshold)
+    end)
+    local enemy = object:best_enemy()
+    if enemy ~= nil then
+        pcall(function() object:enable_memory_object(enemy, false) end)
+    end
+end
+
+function impl.apply_state(object, resident)
+    local storage = db.storage[object:id()]
+    if storage == nil or storage.state_mgr == nil then
+        return false
+    end
+
+    object:set_desired_direction(impl.copy_vector(resident.direction))
+    storage.state_mgr:set_state(
+        resident.state,
+        nil,
+        nil,
+        { look_position = impl.copy_vector(resident.look) },
+        nil
+    )
+
+    local id = object:id()
+    runtime.pose_applied[id] = true
+    runtime.next_direction_retry[id] =
+        time_global() + settings.direction_retry_interval
+    return true
+end
+
+function impl.apply_online_object(object, resident, force_position)
+    if object == nil or not object:alive() then
+        return
+    end
+    local id = object:id()
+    local storage = db.storage[id]
+    if storage == nil or storage.state_mgr == nil or
+            storage.active_section ~= resident.logic_section then
+        return
+    end
+
+    local planner = object:motivation_action_manager()
+    if not planner:initialized() or planner:current_action_id() ~=
+            xr_actions_id.zmey_remark_base + 1 then
+        return
+    end
+
+    local position_drift = impl.horizontal_distance_sqr(
+        object:position(), resident.position) > settings.position_tolerance_sqr
+
+    -- A fresh-game spawn can settle after remark/state_mgr initialization and
+    -- shift sideways once. Re-anchor only after a real drift, so ordinary
+    -- animation never fights a per-frame teleport.
+    if force_position or position_drift then
+        object:set_npc_position(impl.copy_vector(resident.position))
+        runtime.pose_applied[id] = nil
+        runtime.next_direction_retry[id] = nil
+    end
+    if force_position then
+        impl.set_personal_neutrality(object)
+    end
+
+    impl.disable_stationary_perception(object)
+    runtime.prepared_online[id] = true
+
+    local current_state = state_mgr.get_state(object)
+    if not runtime.pose_applied[id] or current_state ~= resident.state then
+        if not impl.apply_state(object, resident) then
+            return
+        end
+    end
+
+    local current_direction = object:direction()
+    local dot = current_direction.x * resident.direction.x +
+        current_direction.z * resident.direction.z
+    if dot < settings.direction_dot_threshold then
+        local now = time_global()
+        local retry_due = runtime.next_direction_retry[id]
+        if retry_due == nil or now >= retry_due then
+            -- Refresh only the target of the same state. Do not clear or
+            -- restart the stock sleep/guard animation graph.
+            object:set_desired_direction(impl.copy_vector(resident.direction))
+            storage.state_mgr:set_state(
+                resident.state,
+                nil,
+                nil,
+                { look_position = impl.copy_vector(resident.look) },
+                nil
+            )
+            runtime.next_direction_retry[id] =
+                now + settings.direction_retry_interval
+        end
+    else
+        runtime.next_direction_retry[id] = nil
+    end
+end
+
+function impl.queue_cleanup(id, section)
+    runtime.cleanup_ids[id] = section
+    if runtime.cleanup_due == nil then
+        runtime.cleanup_due = time_global() + settings.cleanup_delay
+    end
+end
+
+function impl.scan_existing_objects()
+    local sim = alife()
+    if sim == nil then
+        return
+    end
+
+    runtime.resident_ids = {}
+    for _, server_object in sim:objects() do
+        local section = server_object:section_name()
+        local resident = resident_by_section[section]
+        if resident ~= nil then
+            if runtime.resident_ids[section] == nil then
+                runtime.resident_ids[section] = server_object.id
+                if level.object_by_id(server_object.id) == nil then
+                    impl.pin_server_object(server_object, resident)
+                else
+                    impl.ensure_fixed_name(server_object, resident)
+                end
+            else
+                impl.queue_cleanup(server_object.id, section)
+            end
+        end
+    end
+    runtime.scanned = true
+end
+
+function impl.spawn_missing_objects()
+    local sim = alife()
+    if sim == nil then
+        return
+    end
+
+    for _, resident in ipairs(residents) do
+        local id = runtime.resident_ids[resident.section]
+        local server_object = id ~= nil and sim:object(id) or nil
+        if server_object == nil then
+            server_object = sim:create(
+                resident.section,
+                impl.copy_vector(resident.position),
+                resident.level_vertex_id,
+                resident.game_vertex_id
+            )
+            if server_object ~= nil then
+                runtime.resident_ids[resident.section] = server_object.id
+                impl.pin_server_object(server_object, resident)
+                printf(
+                    "~ [pf_yanov_freedom_residents] spawned [%s], id [%s]",
+                    resident.section,
+                    tostring(server_object.id)
+                )
+            end
+        end
+    end
+end
+
+function impl.cleanup_one_object(now)
+    if runtime.cleanup_due == nil or now < runtime.cleanup_due then
+        return
+    end
+    local sim = alife()
+    if sim == nil then
+        runtime.cleanup_due = now + settings.cleanup_interval
+        return
+    end
+
+    for id, section in pairs(runtime.cleanup_ids) do
+        local server_object = sim:object(id)
+        if server_object == nil then
+            runtime.cleanup_ids[id] = nil
+        elseif level.object_by_id(id) ~= nil then
+            -- Never release a live client object while generic schemes can
+            -- still reference its storage in this frame.
+            runtime.cleanup_due = now + settings.cleanup_interval
+            return
+        else
+            runtime.cleanup_ids[id] = nil
+            runtime.prepared_online[id] = nil
+            runtime.pose_applied[id] = nil
+            runtime.next_direction_retry[id] = nil
+            sim:release(server_object, true)
+            printf(
+                "~ [pf_yanov_freedom_residents] removed duplicate [%s], id [%s]",
+                section,
+                tostring(id)
+            )
+            runtime.cleanup_due = now + settings.cleanup_interval
+            return
+        end
+    end
+    runtime.cleanup_due = nil
+end
+
+function impl.reset_runtime()
+    runtime.resident_ids = {}
+    runtime.prepared_online = {}
+    runtime.pose_applied = {}
+    runtime.next_direction_retry = {}
+    runtime.cleanup_ids = {}
+    runtime.cleanup_due = nil
+    runtime.scanned = false
+    runtime.next_update = 0
+end
+
+function impl.update()
+    if db.actor == nil or level.name() ~= settings.level_name then
+        return
+    end
+
+    local now = time_global()
+    if not runtime.scanned then
+        impl.scan_existing_objects()
+    end
+
+    impl.cleanup_one_object(now)
+    if now < runtime.next_update then
+        return
+    end
+    runtime.next_update = now + settings.update_interval
+
+    if impl.actor_is_near() then
+        impl.spawn_missing_objects()
+    end
+
+    local sim = alife()
+    if sim == nil then
+        return
+    end
+    for _, resident in ipairs(residents) do
+        local id = runtime.resident_ids[resident.section]
+        local server_object = id ~= nil and sim:object(id) or nil
+        if server_object ~= nil then
+            local object = level.object_by_id(id)
+            if object ~= nil then
+                impl.apply_online_object(
+                    object,
+                    resident,
+                    not runtime.prepared_online[id]
+                )
+            else
+                impl.pin_server_object(server_object, resident)
+                runtime.prepared_online[id] = nil
+                runtime.pose_applied[id] = nil
+                runtime.next_direction_retry[id] = nil
+            end
+        end
+    end
+end
+
+function diagnostics()
+    local sim = alife()
+    for _, resident in ipairs(residents) do
+        local id = runtime.resident_ids[resident.section]
+        local object = id ~= nil and level.object_by_id(id) or nil
+        local current_state = object ~= nil and state_mgr.get_state(object) or nil
+        local dot = nil
+        if object ~= nil then
+            local direction = object:direction()
+            dot = direction.x * resident.direction.x +
+                direction.z * resident.direction.z
+        end
+        printf(
+            "~ [pf_yanov_freedom_residents] section=%s id=%s server=%s online=%s state=%s target=%s dot=%s enemy=%s danger=%s",
+            resident.section,
+            tostring(id),
+            tostring(sim ~= nil and id ~= nil and sim:object(id) ~= nil),
+            tostring(object ~= nil),
+            tostring(current_state),
+            resident.state,
+            dot ~= nil and string.format("%.5f", dot) or "nil",
+            tostring(object ~= nil and object:best_enemy() or nil),
+            tostring(object ~= nil and object:best_danger() or nil)
+        )
+    end
+end
+
+function on_game_start()
+    if runtime.callbacks_registered then
+        return true
+    end
+    if type(RegisterScriptCallback) ~= "function" then
+        printf("! [pf_yanov_freedom_residents] RegisterScriptCallback unavailable")
+        return false
+    end
+    RegisterScriptCallback("update", impl.update)
+    RegisterScriptCallback("load", impl.reset_runtime)
+    runtime.callbacks_registered = true
+    impl.reset_runtime()
+    return true
+end
+
+on_game_start()

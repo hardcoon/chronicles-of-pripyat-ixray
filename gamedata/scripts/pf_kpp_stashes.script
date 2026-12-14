@@ -1,0 +1,140 @@
+-- Two small persistent loot stashes in the room beside the Pripyat Full guide.
+-- The flags are stored on the actor so this also works with saves made before
+-- the stashes were added and never duplicates containers after saving.
+
+local LEVEL_NAME = "pripyat_full"
+local SECTION = "pf_kpp_loot_backpack"
+local GAME_VERTEX_ID = 355
+local LEVEL_VERTEX_ID = 7585362
+local CHECK_INTERVAL_MS = 1000
+local SPOT_TYPE = "treasure"
+local FIND_DISTANCE_SQR = 4
+
+local stashes = {
+	{
+		flag = "pf_kpp_weapon_stash_spawned",
+		cleared_flag = "pf_kpp_weapon_stash_cleared",
+		hint = "pf_kpp_weapon_stash_name",
+		position = { 111.90, 0.05, -1234.80 },
+		items = {
+			{ "wpn_bm16", 1 },
+			{ "ammo_12x70_buck", 2 }
+		}
+	},
+	{
+		flag = "pf_kpp_food_stash_spawned",
+		cleared_flag = "pf_kpp_food_stash_cleared",
+		hint = "pf_kpp_food_stash_name",
+		position = { 115.00, 0.05, -1233.80 },
+		items = {
+			{ "bread", 1 },
+			{ "kolbasa", 1 },
+			{ "conserva", 1 }
+		}
+	}
+}
+
+local next_check = 0
+local function spawn_item(section, parent)
+	return alife():create(section, vector(), 0, 0, parent.id) ~= nil
+end
+
+local function distance_sqr(object, stash)
+	local pos = object.position
+	local dx = pos.x - stash.position[1]
+	local dy = pos.y - stash.position[2]
+	local dz = pos.z - stash.position[3]
+	return dx * dx + dy * dy + dz * dz
+end
+
+local function find_existing_stashes()
+	for _, object in alife():objects() do
+		if object:section_name() == SECTION then
+			for _, stash in ipairs(stashes) do
+				if not stash.id and distance_sqr(object, stash) <= FIND_DISTANCE_SQR then
+					stash.id = object.id
+					break
+				end
+			end
+		end
+	end
+end
+
+local function spawn_stash(stash)
+	local pos = vector():set(stash.position[1], stash.position[2], stash.position[3])
+	local box = alife():create(SECTION, pos, LEVEL_VERTEX_ID, GAME_VERTEX_ID)
+	if not box then
+		return false
+	end
+
+	for _, entry in ipairs(stash.items) do
+		for _ = 1, entry[2] do
+			spawn_item(entry[1], box)
+		end
+	end
+	stash.id = box.id
+	return true
+end
+
+local function update_map_spot(stash)
+	if not stash.id then
+		return
+	end
+
+	local box = alife():object(stash.id, true)
+	if not box then
+		stash.id = nil
+		return
+	end
+
+	if xr_logic.pstor_retrieve(db.actor, stash.cleared_flag, false) then
+		if level.map_has_object_spot(stash.id, SPOT_TYPE) ~= 0 then
+			level.map_remove_object_spot(stash.id, SPOT_TYPE)
+		end
+		return
+	end
+
+	local has_items = false
+	for _ in alife():get_children(box) do
+		has_items = true
+		break
+	end
+
+	if not has_items then
+		xr_logic.pstor_store(db.actor, stash.cleared_flag, true)
+		if level.map_has_object_spot(stash.id, SPOT_TYPE) ~= 0 then
+			level.map_remove_object_spot(stash.id, SPOT_TYPE)
+		end
+	elseif level.map_has_object_spot(stash.id, SPOT_TYPE) == 0 then
+		level.map_add_object_spot_ser(stash.id, SPOT_TYPE, stash.hint)
+	end
+end
+
+function update()
+	if not db.actor or level.name() ~= LEVEL_NAME then
+		return
+	end
+
+	local now = time_global()
+	if now < next_check then
+		return
+	end
+	next_check = now + CHECK_INTERVAL_MS
+
+	find_existing_stashes()
+	for _, stash in ipairs(stashes) do
+		if not stash.id and not xr_logic.pstor_retrieve(db.actor, stash.flag, false) then
+			if spawn_stash(stash) then
+				xr_logic.pstor_store(db.actor, stash.flag, true)
+			end
+		end
+		update_map_spot(stash)
+	end
+end
+
+function reset()
+	next_check = 0
+	for _, stash in ipairs(stashes) do
+		stash.id = nil
+	end
+end

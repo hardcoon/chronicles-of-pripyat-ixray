@@ -1,0 +1,196 @@
+-- Manual placement recorder for the Pripyat Full scientist-bunker residents.
+-- QA inventory items record an NPC point at the actor's feet or a future
+-- lamp/light-source candidate under the crosshair.
+
+local MAX_LIGHT_RAY_DISTANCE = 250
+local NPC_LOG_FILENAME = "pf_bunker_qa_npc_points.log"
+local LIGHT_LOG_FILENAME = "pf_bunker_qa_light_points.log"
+local NPC_LOG_HEADER = "# session\tnpc_point\tlevel\tx\ty\tz\tyaw_rad\tyaw_deg\tdir_x\tdir_y\tdir_z\tlook_x\tlook_y\tlook_z\tlevel_vertex_id\tgame_vertex_id\tgame_time"
+local LIGHT_LOG_HEADER = "# session\tlight_point\tlevel\thit_x\thit_y\thit_z\tsource_x\tsource_y\tsource_z\tray_dx\tray_dy\tray_dz\tdistance\thit_kind\thit_element\thit_material\thit_object_id\thit_object_section\thit_object_model\tobject_x\tobject_y\tobject_z\tlevel_vertex_id\tgame_vertex_id\tgame_time"
+
+local session_id = nil
+local npc_point_index = 0
+local light_point_index = 0
+
+local function game_timestamp(compact)
+    local year, month, day, hour, minute, second, millisecond = 0, 0, 0, 0, 0, 0, 0
+    year, month, day, hour, minute, second, millisecond = game.get_game_time():get(
+        year, month, day, hour, minute, second, millisecond
+    )
+    if compact then
+        return string.format("%04d%02d%02d-%02d%02d%02d", year, month, day, hour, minute, second)
+    end
+    return string.format("%04d-%02d-%02d %02d:%02d:%02d", year, month, day, hour, minute, second)
+end
+
+local function current_session_id()
+    if session_id == nil then
+        session_id = string.format("%s@%s-%d", level.name(), game_timestamp(true), time_global())
+    end
+    return session_id
+end
+
+local function qa_log_path(filename)
+    return getFS():update_path("$logs$", filename)
+end
+
+local function append_row(filename, header, row)
+    local path = qa_log_path(filename)
+    local needs_header = true
+    local existing = io.open(path, "r")
+    if existing then
+        needs_header = existing:read("*l") == nil
+        existing:close()
+    end
+
+    local file = io.open(path, "a")
+    if not file then
+        return false, path
+    end
+    if needs_header then
+        file:write(header .. "\n")
+    end
+    file:write(row .. "\n")
+    file:close()
+    return true, path
+end
+
+local function report(message)
+    printf("[PF BUNKER QA] %s", message)
+    if db.actor then
+        db.actor:give_game_news("Bunker QA", message, "pf_news_stash", 0, 3000)
+    end
+end
+
+local function configured_model(section)
+    local ini = system_ini()
+    if ini:section_exist(section) and ini:line_exist(section, "visual") then
+        return ini:r_string(section, "visual")
+    end
+    return "<unknown>"
+end
+
+local function light_crosshair_hit()
+    if db.actor == nil then
+        return nil
+    end
+    local camera_position = vector():set(device().cam_pos)
+    local camera_direction = vector():set(device().cam_dir):normalize()
+    local ray = ray_pick()
+    ray:set_flags(3)
+    ray:set_range(MAX_LIGHT_RAY_DISTANCE)
+    ray:set_ignore_object(db.actor)
+    ray:set_position(camera_position)
+    ray:set_direction(camera_direction)
+    if not ray:query() then
+        return nil
+    end
+    local hit_position = vector():set(camera_position)
+    hit_position:mad(camera_position, camera_direction, ray:get_distance())
+    return ray, hit_position, camera_direction
+end
+
+local function horizontal_camera_direction()
+    local direction = vector():set(device().cam_dir)
+    local length = math.sqrt(direction.x * direction.x + direction.z * direction.z)
+    if length < 0.001 then
+        direction = vector():set(db.actor:direction())
+        length = math.sqrt(direction.x * direction.x + direction.z * direction.z)
+    end
+    if length < 0.001 then
+        return vector():set(0, 0, 1)
+    end
+    return vector():set(direction.x / length, 0, direction.z / length)
+end
+
+local function placement_data()
+    local position = vector():set(db.actor:position())
+    local direction = horizontal_camera_direction()
+    local yaw = math.atan2(direction.x, direction.z)
+    local level_vertex_id = level.vertex_id(position)
+    local sim = alife()
+    local actor_server = sim and sim:actor() or nil
+    local game_vertex_id = actor_server and actor_server.m_game_vertex_id or -1
+    return position, direction, yaw, level_vertex_id, game_vertex_id
+end
+
+function record_npc_point()
+    if db.actor == nil then
+        return false
+    end
+
+	npc_point_index = npc_point_index + 1
+
+	local position, direction, yaw, level_vertex_id, game_vertex_id = placement_data()
+    local look_x = position.x + direction.x * 10
+    local look_y = position.y + 1.5
+    local look_z = position.z + direction.z * 10
+    local row = string.format(
+        "%s\t%d\t%s\t%.6f\t%.6f\t%.6f\t%.9f\t%.3f\t%.9f\t%.9f\t%.9f\t%.6f\t%.6f\t%.6f\t%s\t%s\t%s",
+		current_session_id(), npc_point_index, level.name(),
+        position.x, position.y, position.z, yaw, math.deg(yaw),
+        direction.x, direction.y, direction.z, look_x, look_y, look_z,
+        tostring(level_vertex_id), tostring(game_vertex_id), game_timestamp(false)
+    )
+    local ok, path = append_row(NPC_LOG_FILENAME, NPC_LOG_HEADER, row)
+    if not ok then
+		report("NPC point: failed to write " .. tostring(path))
+        return false
+    end
+
+    report(string.format(
+		"NPC point %d saved: %.3f, %.3f, %.3f; yaw %.3f deg",
+		npc_point_index, position.x, position.y, position.z, math.deg(yaw)
+    ))
+    return true
+end
+
+function record_light_point()
+    local ray, hit_position, camera_direction = light_crosshair_hit()
+    if ray == nil then
+		report("Light point: no lamp or geometry under the crosshair")
+        return false
+    end
+
+    light_point_index = light_point_index + 1
+    -- Keep a ready-to-use source candidate eight centimetres in front of the
+    -- hit surface so a future light is not buried inside compiled geometry.
+    local source_position = vector():set(
+        hit_position.x - camera_direction.x * 0.08,
+        hit_position.y - camera_direction.y * 0.08,
+        hit_position.z - camera_direction.z * 0.08
+    )
+    local hit_object = ray:get_object()
+    local hit_server = hit_object and alife():object(hit_object:id(), true) or nil
+    local hit_kind = hit_server and "object" or "static"
+    local object_id = hit_server and tostring(hit_server.id) or "-1"
+    local object_section = hit_server and hit_server:section_name() or "<static>"
+    local object_model = hit_server and configured_model(object_section) or "<compiled>"
+    local object_position = hit_server and hit_server.position or vector():set(0, 0, 0)
+    local level_vertex_id = level.vertex_id(hit_position)
+    local sim = alife()
+    local actor_server = sim and sim:actor() or nil
+    local game_vertex_id = actor_server and actor_server.m_game_vertex_id or -1
+    local row = string.format(
+        "%s\t%d\t%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.9f\t%.9f\t%.9f\t%.6f\t%s\t%s\t%s\t%s\t%s\t%s\t%.6f\t%.6f\t%.6f\t%s\t%s\t%s",
+        current_session_id(), light_point_index, level.name(),
+        hit_position.x, hit_position.y, hit_position.z,
+        source_position.x, source_position.y, source_position.z,
+        camera_direction.x, camera_direction.y, camera_direction.z,
+        ray:get_distance(), hit_kind, tostring(ray:get_element()),
+        tostring(ray:get_material()), object_id, object_section, object_model,
+        object_position.x, object_position.y, object_position.z,
+        tostring(level_vertex_id), tostring(game_vertex_id), game_timestamp(false)
+    )
+    local ok, path = append_row(LIGHT_LOG_FILENAME, LIGHT_LOG_HEADER, row)
+    if not ok then
+		report("Light point: failed to write " .. tostring(path))
+        return false
+    end
+
+    report(string.format(
+		"Light point %d saved: %.3f, %.3f, %.3f (%s)",
+		light_point_index, source_position.x, source_position.y, source_position.z, hit_kind
+	))
+	return true
+end

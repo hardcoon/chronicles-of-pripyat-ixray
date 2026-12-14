@@ -1,0 +1,88 @@
+-- Common Apply path used by the base options dialog and the pseudo-A-Life overlay.
+local PREVIEW = "pf_opts_before"
+local DRAFT = "pf_opts_next"
+local GAMEPLAY_SAVERS = {
+    "SaveSleepTimelapseValue", "SaveDisableMinimapValue",
+    "SaveDisableGreenStashSpawningValue", "SaveSpawnDiscoverableVehiclesValue",
+    "SaveDeveloperAccessValue"
+}
+
+local function app_path(name)
+    return getFS():update_path("$app_data_root$", name)
+end
+
+-- Match the engine's cfg_save destination, including the optional -ltx argument.
+local function config_path()
+    local name = command_line():match("%-ltx ([^ ]+)") or "user.ltx"
+    if #name <= 2 or name:sub(2, 2) ~= ":" then name = app_path(name) end
+    return name:gsub("%.[^.]*$", "") .. ".ltx"
+end
+
+local function capture_config(name)
+    local path = app_path(name .. ".ltx")
+    -- Check writability and discard stale scratch contents before calling the console.
+    local scratch = io.open(path, "wb")
+    if not scratch then return nil end
+    if not scratch:close() then return nil end
+    get_console():execute("cfg_save " .. name)
+    local file = io.open(path, "rb")
+    if not file then return nil end
+    local bytes = file:read("*a")
+    file:close()
+    if bytes and #bytes > 0 then return bytes end
+    return nil
+end
+
+function begin_preview()
+    return capture_config(PREVIEW) ~= nil
+end
+
+function finish_preview()
+    os.remove(app_path(PREVIEW .. ".ltx"))
+end
+
+function restore_preview()
+    get_console():execute("cfg_load " .. PREVIEW)
+    finish_preview()
+end
+
+function show_error(dialog, message)
+    dialog.message_box:InitMessageBox("message_box_ok")
+    dialog.message_box:SetText(message or game.translate_string("pf_ui_options_save_failed"))
+    dialog.message_box:ShowDialog(true)
+end
+
+function save(dialog)
+    local batch = pf_settings_write.new()
+    local previous
+    if dialog.dlg_alife then
+        previous = pf_pa_options.get()
+        local ok, why = pf_pa_options.save(dialog.dlg_alife:GetValues(), batch)
+        if not ok then return false, dialog.dlg_alife:ValidationText(why) end
+    end
+
+    if not pf_copyright_music.set_pack(dialog.dlg_sound:GetMusicPackValue(), batch) then return false end
+    if dialog.dlg_mod_options and not dialog.dlg_mod_options:SaveValues(batch) then return false end
+
+    local gameplay = dialog.dlg_gameplay
+    for _, method in ipairs(GAMEPLAY_SAVERS) do
+        local save_value = gameplay[method]
+        if save_value and not save_value(gameplay, batch) then return false end
+    end
+    if dialog.dlg_interiors and not dialog.dlg_interiors:SaveFlickerValue(batch) then return false end
+
+    local config = capture_config(DRAFT)
+    os.remove(app_path(DRAFT .. ".ltx"))
+    if not config or not batch:add(config_path(), config) then return false end
+    if not batch:commit() then return false end
+
+    if previous and db.actor and alife() then
+        local applied = pf_pa_options.get()
+        if previous.corpse_limit ~= applied.corpse_limit
+            or previous.corpse_distance ~= applied.corpse_distance
+            or previous.corpse_delay ~= applied.corpse_delay then
+            release_body_manager.get_release_body_manager():try_to_release()
+        end
+    end
+    return true
+end
