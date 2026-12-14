@@ -1,0 +1,88 @@
+-- Important NPCs are living actors registered with a story ID on this map.
+local function important(server)
+    if not server then return false end
+    local class_id = server:clsid()
+    if not IsStalker(nil, class_id) and class_id ~= clsid.trader and class_id ~= clsid.script_trader then
+        return false
+    end
+    return not server.alive or server:alive()
+end
+
+local function neutralize(from, to, threshold)
+    local attitude = from:general_goodwill(to)
+    if attitude >= threshold then return false end
+    -- The registry's server-side getter excludes rank and reputation. Remove
+    -- their contribution so that the resulting full attitude is neutral.
+    local without_rank = relation_registry.get_general_goodwill_between(from:id(), to:id())
+    from:force_set_goodwill(without_rank - attitude, to)
+    return true
+end
+
+local function settle(npc, actor, threshold)
+    if not npc:alive() then return end
+    local cleared = neutralize(npc, actor, threshold)
+    neutralize(actor, npc, threshold)
+    if cleared and IsStalker(npc) then
+        local enemy = npc:best_enemy()
+        if enemy and enemy:id() == actor:id() then npc:enable_memory_object(actor, false) end
+    end
+end
+
+function reset(pending, actor, threshold)
+    local map = level.name()
+    local sim = alife()
+    local graph = game_graph()
+    local map_id = sim:level_id()
+    local actor_id = actor:id()
+    local waiting = {}
+    local registry = story_objects.get_story_objects_registry()
+    for story, id in pairs(registry.id_by_story_id) do
+        local server = id ~= actor_id and sim:object(id)
+        if important(server) and graph:valid_vertex_id(server.m_game_vertex_id) and
+            graph:vertex(server.m_game_vertex_id):level_id() == map_id then
+            local npc = level.object_by_id(id)
+            if npc then settle(npc, actor, threshold) else waiting[story] = id end
+        end
+    end
+    pending[map] = next(waiting) and waiting or nil
+end
+
+function process(pending, actor, threshold)
+    local map = level.name()
+    local waiting = pending[map]
+    if not waiting then return end
+    local sim = alife()
+    local registry = story_objects.get_story_objects_registry()
+    local graph = game_graph()
+    local map_id = sim:level_id()
+    for story, id in pairs(waiting) do
+        local server = registry:get(story) == id and sim:object(id)
+        if not important(server) or not graph:valid_vertex_id(server.m_game_vertex_id) or
+            graph:vertex(server.m_game_vertex_id):level_id() ~= map_id then
+            waiting[story] = nil
+        else
+            local npc = level.object_by_id(id)
+            if npc then
+                settle(npc, actor, threshold)
+                waiting[story] = nil
+            end
+        end
+    end
+    if not next(waiting) then pending[map] = nil end
+end
+
+function read_pending(value)
+    local result = {}
+    if type(value) ~= "table" then return result end
+    for map, entries in pairs(value) do
+        if type(map) == "string" and type(entries) == "table" then
+            local waiting = {}
+            for story, id in pairs(entries) do
+                if type(story) == "string" and type(id) == "number" and id >= 0 and
+                    id < 65535 and id == math.floor(id) then waiting[story] = id end
+            end
+            if next(waiting) then result[map] = waiting end
+        end
+    end
+    return result
+end

@@ -1,0 +1,239 @@
+-- UI leaf: the options owner supplies rows/values and handles validation/persistence.
+class "panel" (CUIWindow)
+function panel:__init() super()
+    self.controls = {}
+    self.headings, self.counter_cache = {}, {}
+    self.sections, self.section_by_id = {}, {}
+    self.presets = {}
+    self.preset_captions, self.preset_values, self.preset_positions, self.preset_labels = {}, {}, {}, {}
+end
+function panel:__finalize() end
+function panel:InitControls(xml, rows)
+    self:SetAutoDelete(true)
+    self.rows = rows
+    self.scroll = xml:InitScrollView("scroll", self)
+    for _, side in ipairs({"global","human","mutant","cleaner"}) do
+        local section = {id=side,button=xml:Init3tButton("category",nil),rows={},expanded=false}
+        self.sections[#self.sections+1] = section
+        self.section_by_id[side] = section
+        if side == "human" or side == "mutant" then
+            local row = xml:InitStatic("row",nil)
+            self.preset_captions[side] = xml:InitStatic("preset_caption",row)
+            local track = xml:InitTrackBar("preset",row)
+            track:SetOptIBounds(1,5)
+            self.presets[side] = track
+            section.rows[#section.rows+1] = row
+        end
+    end
+    local cleaner_note = xml:InitStatic("cleaner_note_row",nil)
+    xml:InitStatic("cleaner_note",cleaner_note)
+    self.section_by_id.cleaner.rows[1] = cleaner_note
+    for _, item in ipairs(rows) do
+        local section = self.section_by_id[item.side]
+        if item.heading then
+            local heading_row = xml:InitStatic("row",nil)
+            self.headings[item.heading] = xml:InitStatic("heading",heading_row)
+            section.rows[#section.rows+1] = heading_row
+        end
+        local row = xml:InitStatic("row",nil)
+        section.rows[#section.rows+1] = row
+        if item.side == "global" or item.side == "cleaner" then
+            xml:InitStatic("caption_" .. item.key, row)
+            if item.key == "debug_map" then self.debug_row = row end
+            if item.kind == "check" then self.controls[item.key] = xml:InitCheck("check_" .. item.key, row)
+            elseif item.kind == "track" then
+                self.controls[item.key] = xml:InitTrackBar("track_" .. item.key, row)
+                self.controls[item.key]:SetOptIBounds(item.min, item.max)
+            else self.controls[item.key] = xml:InitEditBox("edit_" .. item.key, row) end
+        else
+            xml:InitStatic("caption",row):TextControl():SetTextST("pf_pa_opt_" .. item.key)
+            self.controls[item.key] = xml:InitEditBox("integer",row)
+        end
+    end
+    local row = xml:InitStatic("footer_row",nil)
+    xml:InitStatic("footer_note",row):TextControl():SetTextST("pf_pa_opt_note_enabled")
+    local general = self.section_by_id.global.rows
+    general[#general+1] = row
+    self.reset = xml:Init3tButton("reset",self)
+    self:RefreshDeveloperAccess()
+end
+
+function panel:RebuildSections()
+    local position = self.scroll:GetCurrentScrollPos()
+    self.scroll:Clear()
+    for _, section in ipairs(self.sections) do
+        section.button:SetText((section.expanded and "[ - ] " or "[ + ] ") .. game.translate_string("pf_pa_opt_group_" .. section.id))
+        self.scroll:AddWindow(section.button,true);section.button:SetAutoDelete(false)
+        for _, row in ipairs(section.rows) do
+            local visible = section.expanded and (not rawequal(row,self.debug_row) or self.debug_available)
+            row:Show(visible)
+            if visible then self.scroll:AddWindow(row,true);row:SetAutoDelete(false) end
+        end
+    end
+    self.scroll:SetScrollPos(position)
+end
+
+function panel:ToggleSection(id)
+    local section = self.section_by_id[id]
+    if not section then return end
+    section.expanded = not section.expanded
+    self:RebuildSections()
+end
+
+-- Only population drafts change: globals (including unfinished text) remain intact.
+function panel:SetPopulation(values, side, position)
+    for _, item in ipairs(self.rows) do
+        if (item.side == "human" or item.side == "mutant") and (not side or item.side == side) then
+            self.controls[item.key]:SetText(tostring(values[item.key]))
+        end
+    end
+    for id in pairs(self.presets) do
+        if not side or id == side then
+            self.preset_values[id], self.preset_positions[id] = values, position or 2
+        end
+    end
+    self:RefreshCounters(true)
+end
+
+function panel:SetCleanerDefaults(values)
+    for _, item in ipairs(self.rows) do
+        if item.side == "cleaner" then self.controls[item.key]:SetIValue(values[item.key]) end
+    end
+end
+
+function panel:RefreshPresetLabels(values)
+    for side, caption in pairs(self.preset_captions) do
+        local expected, manual = self.preset_values[side], false
+        for _, item in ipairs(self.rows) do
+            if item.side == side and (not expected or values[item.key] ~= expected[item.key]) then manual = true;break end
+        end
+        local key = manual and "manual" or "preset_" .. (self.preset_positions[side] or 2)
+        if self.preset_labels[side] ~= key then
+            self.preset_labels[side] = key
+            caption:TextControl():SetTextST("pf_pa_opt_" .. key)
+        end
+    end
+end
+
+-- Use the same applied settings flag as the main-menu F1 spawner.
+-- Refresh only when opening settings, without a background/file polling loop.
+function panel:RefreshDeveloperAccess()
+    local ok, enabled = false, false
+    if pf_stash_qa and type(pf_stash_qa.is_developer_access_enabled) == "function" then
+        ok, enabled = pcall(pf_stash_qa.is_developer_access_enabled)
+    end
+    self.debug_available = ok and enabled == true
+    self.controls.debug_map:Enable(self.debug_available)
+    self:RebuildSections()
+end
+
+function panel:SetValues(values, defaults)
+    self.factor = values._factor
+    for _, item in ipairs(self.rows) do
+        local control,value = self.controls[item.key],values[item.key]
+        if item.kind == "check" then control:SetCheck(value)
+        elseif item.kind == "track" then control:SetIValue(value)
+        elseif item.kind == "float" then
+            control:SetText((string.format("%.6f",value):gsub("0+$",""):gsub("%.$","")))
+        else control:SetText(tostring(value)) end
+    end
+    self.setting_presets = true
+    for side, track in pairs(self.presets) do
+        track:SetIValue(2)
+        self.preset_values[side], self.preset_positions[side] = defaults, 2
+    end
+    self.setting_presets = false
+    self:RefreshDeveloperAccess()
+    self:RefreshCounters(true)
+end
+
+-- Draft counts only: no world/ALife calls, and no changes to the entered values.
+function panel:Counts()
+    local values = self:GetValues()
+    self:RefreshPresetLabels(values)
+    local counts = {sizes=0,factions=0,humans=0,mutant_groups=0,mutant_min=0,mutant_max=0,
+        human_limit=values.humans,mutant_limit=values.mutants}
+    local sizes_ok,factions_ok,mutants_ok = true,true,values.mutant_group_max ~= nil
+    for size=1,5 do
+        local n = values["human_size_" .. size]
+        if n then counts.sizes=counts.sizes+n;counts.humans=counts.humans+size*n else sizes_ok=false end
+    end
+    for _, name in ipairs({"stalker","bandit","dolg","freedom","monolith","killer","zombied"}) do
+        local n = values["faction_" .. name]
+        if n then counts.factions=counts.factions+n else factions_ok=false end
+    end
+    if values.faction_ecolog then
+        counts.escorts=values.faction_ecolog*2
+        counts.humans=counts.humans+values.faction_ecolog
+    end
+    if not sizes_ok then counts.sizes=nil end
+    if not sizes_ok or not values.faction_ecolog then counts.humans=nil end
+    if not factions_ok then counts.factions=nil end
+    for species, name in ipairs({"dog","boar","flesh","pseudodog","snork","bloodsucker","burer","controller","chimera","gigant","tushkano"}) do
+        local n = values["mutant_" .. name]
+        if n then
+            local hi=pf_pa_plan.mutant_group_limit(species,values.mutant_group_max or 1)
+            counts.mutant_groups=counts.mutant_groups+n
+            counts.mutant_min=counts.mutant_min+n
+            counts.mutant_max=counts.mutant_max+hi*n
+        else mutants_ok=false end
+    end
+    if mutants_ok and values.mutants then counts.mutant_target=math.min(values.mutants,counts.mutant_max)
+    else counts.mutant_groups,counts.mutant_min,counts.mutant_target=nil,nil,nil end
+    return counts
+end
+
+function panel:CounterLabel(key, control, text, error, heading)
+    local color = error and 0xffc46d64 or (heading and 0xffbe8934 or 0xffbeb8a9)
+    if self.counter_cache[key] == text .. ":" .. color then return end
+    self.counter_cache[key]=text .. ":" .. color
+    control:TextControl():SetText(text)
+    control:TextControl():SetTextColor(color)
+end
+
+function panel:RefreshCounters(force)
+    local now = time_global()
+    if not force and now < (self.next_counter_refresh or 0) then return end
+    self.next_counter_refresh=now+200
+    local counts = self:Counts()
+    local function number(value)return value and tostring(value) or "--" end
+    local mismatch = not counts.sizes or not counts.factions or counts.sizes ~= counts.factions
+    local mutant_error = not counts.mutant_min or not counts.mutant_limit or counts.mutant_min > counts.mutant_limit
+    for _, item in ipairs({{"sizes",counts.sizes,mismatch},{"factions",counts.factions,mismatch},{"species",counts.mutant_groups,mutant_error}}) do
+        local text = game.translate_string("pf_pa_opt_" .. item[1]) .. ": " .. number(item[2])
+        if item[1] == "factions" then
+            text=string.format(game.translate_string("pf_pa_opt_count_factions_heading"),number(counts.factions))
+        end
+        self:CounterLabel(item[1],self.headings[item[1]],
+            text,item[3],true)
+    end
+end
+
+function panel:ValidationText(reason)
+    self:RefreshCounters(true)
+    local counts = self:Counts()
+    if reason == "pf_pa_opt_group_totals" and counts.sizes and counts.factions then
+        return string.format(game.translate_string("pf_pa_opt_count_group_error"),counts.sizes,counts.factions,math.abs(counts.sizes-counts.factions))
+    elseif reason == "pf_pa_opt_human_limit" and counts.humans and counts.human_limit then
+        return string.format(game.translate_string("pf_pa_opt_count_human_error"),counts.humans,counts.human_limit)
+    elseif reason == "pf_pa_opt_mutant_limit" and counts.mutant_min and counts.mutant_limit then
+        return string.format(game.translate_string("pf_pa_opt_count_mutant_error"),counts.mutant_min,counts.mutant_limit)
+    end
+    return game.translate_string(reason)
+end
+function panel:GetValues()
+    local values = {_factor=self.factor}
+    for _, item in ipairs(self.rows) do
+        local control = self.controls[item.key]
+        if item.kind == "check" then values[item.key] = control:GetCheck() == true
+        elseif item.kind == "track" then values[item.key] = control:GetIValue()
+        else
+            local text = control:GetText():match("^%s*(.-)%s*$")
+            if item.kind == "float" then
+                text = text:gsub(",", ".")
+                if text:match("^%d+%.?%d*$") or text:match("^%.%d+$") then values[item.key] = tonumber(text) end
+            elseif text:match("^%d+$") then values[item.key] = tonumber(text) end
+        end
+    end
+    return values
+end
