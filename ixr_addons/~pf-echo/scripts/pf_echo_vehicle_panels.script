@@ -1,0 +1,42 @@
+local DISTANCE_METRES = 10
+local state = {attempts=0, toggles=0}
+
+function configure(chance)
+    state.chance = chance
+end
+
+function reset()
+    state.pending = nil
+end
+
+function pending()
+    return state.pending ~= nil
+end
+
+function arm(departure)
+    if departure.last_position:distance_to_sqr(departure.park) >= DISTANCE_METRES^2 then return end
+    state.pending = {id=departure.id, name=departure.name, section=departure.section,
+        level=departure.level, night=departure.night, park=departure.park,
+        last_position=departure.last_position}
+end
+
+function update(position, night)
+    local run = state.pending
+    if not run then return end
+    if night ~= run.night or level.name() ~= run.level then return reset() end
+    local object = level.object_by_id(run.id)
+    if not object or object:name() ~= run.name or object:section() ~= run.section
+        or object:position():distance_to_sqr(run.park) > 1 then return reset() end
+    local crossed, reason = pf_echo_cars_logic.departure_crossed(run,position,DISTANCE_METRES)
+    if reason then return reset() end
+    if not crossed then return end
+    reset()
+    state.attempts = state.attempts+1
+    if math.random(1,100) > state.chance then return end
+    local car = object:get_car()
+    if car and car:toggle_parked_panel() then state.toggles = state.toggles+1 end
+end
+
+function status()
+    return {attempts=state.attempts, toggles=state.toggles, chance=state.chance, pending=pending()}
+end

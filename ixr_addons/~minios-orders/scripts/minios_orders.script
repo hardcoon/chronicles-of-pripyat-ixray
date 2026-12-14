@@ -1,0 +1,78 @@
+-- Pripyat.net facade. Lifecycle is delegated by the existing MiniOS owner.
+-- No duplicate input callbacks, monkey-patches or bridge DLL changes.
+local state = {}
+local impl = {}
+function impl.ensure()
+    if state.service then return true end
+    if not db or not db.actor or state.failed then return false end
+    local ok, reason = pcall(function()
+        configure(minios_shop_world.adapter(), minios_shop_world.load())
+        minios_shop_world.attach(state.service:export())
+        minios_shop_world.reconcile(state.service:export())
+        state.due = state.service:next_due()
+    end)
+    if not ok then state.service = nil; state.failed = true; printf('! [Pripyat.net] purchase initialization: %s', tostring(reason)) end
+    return ok
+end
+function configure(world_adapter, saved)
+    assert(not state.service, 'MiniOS purchases already configured')
+    assert(type(world_adapter.message) == 'function', 'UTF-8 message provider is required')
+    state.service = minios_shop_core.new(world_adapter, saved)
+    state.world = world_adapter
+    return state.service
+end
+function bind_bridge(bridge)
+    if state.bridge == bridge then return end
+    assert(not state.bridge, 'Purchase bridge is already bound')
+    bridge.register('shop.snapshot', function(args) return snapshot(args) end)
+    bridge.register('shop.buy', function(args) return buy(args) end)
+    -- Intentionally no remote claim endpoint: collection requires world F interaction.
+    state.bridge = bridge
+end
+local function decorate(reply)
+    reply.message = state.world.message(reply.code, reply.data)
+    if reply.data and reply.data.products then for _, row in ipairs(reply.data.products) do row.reason_text = state.world.message(row.reason, row) end end
+    if reply.data and reply.data.deliveries then for _, row in ipairs(reply.data.deliveries) do row.status_text = state.world.message(row.status, row) end end
+    return reply
+end
+function snapshot(args)
+    if not impl.ensure() then return {ok = false, code = 'unavailable', message = 'Store unavailable.'} end
+    return decorate(state.service:snapshot(args))
+end
+function buy(args)
+    if not impl.ensure() then return {ok = false, code = 'unavailable'} end
+    local reply = state.service:buy(args)
+    if reply.ok then minios_shop_world.reconcile(state.service:export()); state.due = state.service:next_due() end
+    local snapshot_reply = state.service:snapshot({offset = type(args) == 'table' and args.offset or 0})
+    if snapshot_reply.ok then
+        local extra = reply.data; reply.data = snapshot_reply.data
+        for key, value in pairs(extra or {}) do if reply.data[key] == nil then reply.data[key] = value end end
+    end
+    return decorate(reply)
+end
+function use_dropbox(point_id)
+    if not impl.ensure() then return {ok = false, code = 'unavailable'} end
+    return decorate(state.service:claim_at(point_id))
+end
+function export() return state.service and state.service:export() or nil end
+function reset() state.service = nil; state.world = nil; state.failed = nil; state.due = nil; state.check = nil; state.no_history = nil end
+function update()
+    if not db or not db.actor or not db.actor:alive() then return end
+    if not state.service then
+        if state.no_history or not db.storage or not db.storage[db.actor:id()] then return end
+        if xr_logic.pstor_retrieve(db.actor, 'minios_shop_state_v1', '') == '' then state.no_history = true; return end
+    end
+    if not impl.ensure() then return end
+    if state.due and (not state.check or time_global() >= state.check) then
+        state.check = time_global() + 1000
+        if minios_shop_world.now() >= state.due then minios_shop_world.reconcile(state.service:export()); state.due = state.service:next_due() end
+    end
+end
+function pickup(point_id)
+    if not impl.ensure() then return true end
+    local reply = state.service:claim_at(point_id)
+    if reply.code == 'no_delivery' then return false end
+    minios_shop_world.notify(reply.code)
+    if reply.ok then minios_shop_world.reconcile(state.service:export()); state.due = state.service:next_due() end
+    return true
+end

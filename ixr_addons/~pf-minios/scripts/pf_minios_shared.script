@@ -1,0 +1,83 @@
+-- Optional, process-owned HTTP transport. All handlers run in game update.
+local state = {handlers = {}, retry = false, session_pending = true}
+local function load()
+    if state.native then return true end
+    if state.attempted then return false end
+    state.attempted = true
+    local path = getFS():update_path('$fs_root$', 'bin\\pf_minios_share.dll')
+    local loader, reason = package.loadlib(path, 'luaopen_pf_minios_share')
+    if loader then
+        local ok, value = pcall(loader)
+        if ok and type(value) == 'table' and type(value.start) == 'function' and
+            type(value.stop) == 'function' and type(value.status) == 'function' and
+            type(value.new_session) == 'function' and type(value.take) == 'function' and
+            type(value.complete) == 'function' then
+            state.native = value
+            return true
+        end
+        reason = value
+    end
+    state.problem = tostring(reason)
+    printf('! [MiniOS bridge] %s', state.problem)
+    return false
+end
+function register(name, handler)
+    assert(type(name) == 'string' and name:match('^[%w_%.]+$') and type(handler) == 'function')
+    assert(not state.handlers[name], 'Duplicate MiniOS bridge command: ' .. name)
+    state.handlers[name] = handler
+end
+function status()
+    if not load() then return 4, state.problem end
+    return state.native.status()
+end
+function reset()
+    state.session_pending = true
+    if state.native then state.native.new_session(); state.session_pending = false end
+end
+function sync(info, config)
+    local wanted = config.enabled and info.power == 2 and not info.guest_shutdown
+    if not state.native and not wanted then return end
+    if not load() then return end
+    if state.session_pending then state.native.new_session(); state.session_pending = false end
+    local current = state.native.status()
+    if not wanted then
+        state.key = nil; state.desired = nil; state.retry = false
+        if current == 1 or current == 2 then state.native.stop() end
+        return
+    end
+    local key = tostring(info.pid) .. ':' .. config.port .. ':' .. config.folder
+    if key ~= state.key then
+        if state.key and (current == 1 or current == 2) then state.native.stop() end
+        state.key = key; state.retry = true
+    end
+    state.desired = {folder = config.folder, port = config.port, pid = info.pid}
+    if current == 0 and state.retry then
+        state.retry = false
+        local ok, reason = state.native.start(config.folder, config.port, info.pid)
+        if not ok then printf('! [MiniOS bridge] %s', tostring(reason)) end
+    end
+end
+function restart()
+    if not state.native or not state.desired then return false end
+    state.retry = true
+    state.native.stop()
+    return true
+end
+-- Kept for older callers, with the new restart behavior.
+function toggle() return restart() end
+function pump(ready)
+    if not state.native then return end
+    local ticket, name, args = state.native.take(ready == true)
+    if not ticket then return end
+    local handler = state.handlers[name]
+    local result
+    if handler then
+        local ok, value = pcall(handler, args)
+        if ok and type(value) == 'table' then result = value
+        else
+            printf('! [MiniOS bridge] %s: %s', name, tostring(value))
+            result = {ok = false, code = 'adapter_error', message = 'The game adapter failed. Refresh the list.'}
+        end
+    else result = {ok = false, code = 'unknown_command', message = 'Unknown game command.'} end
+    state.native.complete(ticket, result)
+end

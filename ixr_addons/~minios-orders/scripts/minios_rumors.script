@@ -1,0 +1,64 @@
+-- A data-driven game quest board. No independent active-quests page.
+local state = {offers = {}, serial = 0}
+local impl = {}
+function reset() state.offers = {}; state.serial = 0 end
+function impl.text(value) return lz_nm_core.text_for_utf8(tostring(value or '')):gsub('%%c%[[^%]]*%]', ''):gsub('\\n', '\n'):gsub('\226\132\150', '') end
+function impl.rows()
+    local ini, rows = ini_file('misc\\minios_rumors.ltx'), {}
+    assert(ini:r_u32('rumors', 'schema') == 1, 'Unsupported rumor catalogue')
+    ini:section_for_each(function(section)
+        if section:sub(1, 6) == 'rumor.' then
+            local id = section:sub(7); assert(id:match('^[%w_%-]+$') and #id <= 64)
+            local visible = not ini:line_exist(section, 'enabled') or ini:r_bool(section, 'enabled')
+            if ini:line_exist(section, 'condition_info') then visible = visible and has_alife_info(ini:r_string(section, 'condition_info')) end
+            if visible and not xr_logic.pstor_retrieve(db.actor, 'minios_rumor_' .. id, false) then
+                local row = {id = id, title = impl.text(game.translate_string(ini:r_string(section, 'title'))),
+                    description = impl.text(game.translate_string(ini:r_string(section, 'description'))), action = ini:r_string(section, 'action'),
+                    sort_order = ini:line_exist(section, 'sort_order') and ini:r_u32(section, 'sort_order') or 0}
+                if row.action == 'task' then row.task_id = ini:r_string(section, 'task_id'); visible = db.actor:get_task(row.task_id, true) == nil end
+                if visible then rows[#rows + 1] = row end
+            end
+        end
+        return false
+    end)
+    assert(#rows <= 256, 'Rumor board exceeds client limit')
+    table.sort(rows, function(a, b) if a.sort_order ~= b.sort_order then return a.sort_order < b.sort_order end return a.id < b.id end)
+    return rows
+end
+function impl.snapshot()
+    local rows, offers = {__array = true}, {}
+    for _, row in ipairs(impl.rows()) do
+        local fingerprint = row.title .. '\0' .. row.description .. '\0' .. row.action .. '\0' .. tostring(row.task_id)
+        local offer = state.offers[row.id]
+        if not offer or offer.fingerprint ~= fingerprint then state.serial = state.serial + 1; offer = {fingerprint = fingerprint, token = 'rumor-' .. state.serial} end
+        offers[row.id] = offer
+        rows[#rows + 1] = {id = row.id, offer = offer.token, title = row.title, description = row.description, can_accept = true}
+    end
+    state.offers = offers
+    return {schema = 1, available = rows, game_time = string.format('%02d:%02d', level.get_time_hours(), level.get_time_minutes())}
+end
+function snapshot() return {ok = true, code = 'snapshot', data = impl.snapshot()} end
+function accept(args)
+    if type(args) ~= 'table' or type(args.offer) ~= 'string' or #args.offer > 80 then return {ok = false, code = 'bad_request'} end
+    local id, expected
+    for key, offer in pairs(state.offers) do if offer.token == args.offer then id = key; expected = offer.fingerprint; break end end
+    local selected
+    for _, row in ipairs(impl.rows()) do if row.id == id then selected = row; break end end
+    if not selected or expected ~= selected.title .. '\0' .. selected.description .. '\0' .. selected.action .. '\0' .. tostring(selected.task_id) then return {ok = false, code = 'stale_offer', data = impl.snapshot()} end
+    if selected.action == 'test' then
+        local task_id = 'minios_rumor_' .. id
+        if not db.actor:get_task(task_id, true) then
+            local entry = CGameTask(); entry:set_id(task_id); entry:set_type(task.additional); entry:set_title(selected.title); entry:set_description(selected.description)
+            entry:set_priority(1); entry:set_icon_name('ui_pda2_mtask_overlay'); db.actor:give_task(entry, 0, false, 0)
+        end
+        if not db.actor:get_task(task_id, true) then return {ok = false, code = 'accept_failed', data = impl.snapshot()} end
+    elseif selected.action == 'task' then
+        local manager = task_manager.get_task_manager()
+        if not manager.task_ini:section_exist(selected.task_id) then return {ok = false, code = 'unavailable', data = impl.snapshot()} end
+        manager:give_task(selected.task_id)
+        if not db.actor:get_task(selected.task_id, true) then return {ok = false, code = 'accept_failed', data = impl.snapshot()} end
+    else return {ok = false, code = 'unavailable', data = impl.snapshot()} end
+    xr_logic.pstor_store(db.actor, 'minios_rumor_' .. id, true); state.offers[id] = nil
+    if news_manager and news_manager.send_tip then news_manager.send_tip(db.actor, game.translate_string('minios_rumor_accepted'), nil, nil, nil, nil) end
+    return {ok = true, code = 'accepted', message = impl.text(game.translate_string('minios_rumor_accepted')), data = impl.snapshot()}
+end

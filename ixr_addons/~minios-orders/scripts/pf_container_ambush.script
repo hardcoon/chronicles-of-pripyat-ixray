@@ -1,0 +1,421 @@
+local LEVEL = "pripyat_full"
+local TASK = "pf_container_ambush"
+local HAWAIIAN = "pf_yanov_hawaiian"
+local AXE = "pf_container_ambush_axe"
+local BAIT = "pf_container_ambush_bait"
+local POSE = "pf_container_ambush_sit"
+local SPOT = "secondary_task_location"
+local BLACKOUT = { camera = 104742, fade = 104741, fallback_ms = 12000 }
+local UPDATE_MS = 125
+local SIT_YAW = 0.186773628
+local sit_direction = vector():set(math.sin(SIT_YAW), 0, math.cos(SIT_YAW))
+local sit_look = vector():set(-506.244110 + sit_direction.x * 10, 1.588752,
+    1396.393433 + sit_direction.z * 10)
+
+local site = {
+    section = "pf_container_ambush_anchor",
+    position = vector():set(-499.436, -0.064, 1415.827),
+    lvid = 4628828,
+    gvid = 517,
+}
+local ambush_sites = {
+    ambush = site,
+    bait = {
+        section = "pf_container_ambush_second_anchor",
+        position = vector():set(-479.679, -0.073, 1383.867),
+        lvid = 4719807,
+        gvid = 518,
+    },
+}
+-- The station creates the Hawaiian only when the actor approaches Yanov.
+local yanov = {
+    section = "pf_container_ambush_yanov_anchor",
+    position = vector():set(-975.788909, 0.001500, -1360.716258),
+    lvid = 2358185,
+    gvid = 377,
+}
+local rookie = {
+    section = "pf_container_ambush_rookie",
+    position = vector():set(-506.244110, 0.088752, 1396.393433),
+    lvid = 4594120,
+    gvid = 517,
+}
+local meals = {
+    bread = true, conserva = true, kolbasa = true, snickers = true,
+    mutant_part_boar_chop_cook = true, mutant_part_chimera_meat_cook = true,
+    mutant_part_dog_meat_cook = true, mutant_part_flesh_meat_cook = true,
+    mutant_part_krovosos_meat_cook = true, mutant_part_psevdodog_meat_cook = true,
+    mutant_part_tushkano_meat_cook = true,
+}
+local descriptions = {
+    hawaiian = "pf_container_ambush_find_hawaiian",
+    bait = "pf_container_ambush_return",
+    tracking = "pf_container_ambush_follow",
+    axe_returned = "pf_container_ambush_follow",
+    ending = "pf_container_ambush_follow",
+    done = "",
+}
+
+local scene
+local next_update = 0
+local tagged_target
+local try_reward = true
+local initialized = false
+local hit_sound
+
+local function get(key)
+    if db.actor then return xr_logic.pstor_retrieve(db.actor, TASK .. "_" .. key) end
+end
+
+local function put(key, value)
+    xr_logic.pstor_store(db.actor, TASK .. "_" .. key, value)
+end
+
+local function set_phase(value)
+    put("phase", value)
+    printf("[pf_container_ambush] phase = %s", value)
+end
+
+local function object_at(point)
+    local id = get(point.section)
+    local sim = alife()
+    local object = id and id > 0 and sim and sim:object(id, true)
+    return object and object:section_name() == point.section and object or nil
+end
+
+local function ensure_object(point)
+    local existing = object_at(point)
+    if existing then return existing end
+
+    local sim = alife()
+    local object = sim:create(point.section, point.position, point.lvid, point.gvid)
+    if not object then return nil end
+    put(point.section, object.id)
+    if point ~= rookie then
+        sim:set_switch_online(object.id, false)
+        sim:set_switch_offline(object.id, true)
+        object.position = point.position
+    else
+        -- The server transform and stalker's torso heading use the opposite
+        -- sign from the yaw exported by the placement editor.
+        object.angle = vector():set(0, -SIT_YAW, 0)
+        object:o_torso().yaw = -SIT_YAW
+        object.m_smart_terrain_id = 65535
+    end
+    return object
+end
+
+local function remove_object(point)
+    local object = object_at(point)
+    if object then alife():release(object, true) end
+    put(point.section, 0)
+end
+
+local function register_pose()
+    if state_lib.states[POSE] then return end
+    local idle = {}
+    for key, value in pairs(state_lib.states.sit_ass) do idle[key] = value end
+    idle.animstate = POSE
+    idle.animation = nil
+    idle.direction = nil
+    state_mgr_animstate_list.animations[POSE] = {
+        prop = { maxidle = 5, sumidle = 3, rnd = 80, moving = false },
+        idle = { [0] = "sit_2_idle_0" },
+    }
+    state_lib.states[POSE] = idle
+end
+
+function bind_rookie(npc)
+    register_pose()
+    bind_stalker.init(npc)
+end
+
+local function restore_rookie_direction(id, actor)
+    local npc = level.object_by_id(id)
+    local storage = db.storage[id]
+    local manager = storage and storage.state_mgr
+    if not npc or not manager or actor:is_talking()
+        or state_mgr.get_state(npc) ~= POSE then return end
+
+    local direction = npc:direction()
+    local aligned = direction.x * sit_direction.x + direction.z * sit_direction.z >= 0.999
+    if aligned and manager.look_position and not manager.look_object
+        and manager.look_position:distance_to_sqr(sit_look) < 0.0001 then return end
+
+    npc:set_desired_direction(sit_direction)
+    manager:set_state(POSE, nil, nil, { look_position = sit_look }, nil)
+    npc:set_sight(look.direction, sit_direction, true)
+end
+
+local function section_participant(section, first, second)
+    return (first and first:section() == section) or (second and second:section() == section)
+end
+
+local function give_item(actor, section)
+    if actor:object(section) then return true end
+    return alife():create(section, actor:position(), actor:level_vertex_id(),
+        actor:game_vertex_id(), actor:id()) ~= nil
+end
+
+local function remove_item(actor, id)
+    local sim = alife()
+    local item = sim:object(id, true)
+    if not item or item.parent_id ~= actor:id() then return false end
+    sim:release(item, true)
+    return true
+end
+
+local function take_food(actor)
+    local ids = {}
+    actor:iterate_inventory(function(_, item)
+        if meals[item:section()] then ids[#ids + 1] = item:id() end
+    end, actor)
+    table.sort(ids)
+    local count = 0
+    for _, id in ipairs(ids) do
+        if remove_item(actor, id) then count = count + 1 end
+        if count == 2 then break end
+    end
+    return count
+end
+
+function can_talk_to_hawaiian(first, second)
+    return get("phase") == "hawaiian" and section_participant(HAWAIIAN, first, second)
+end
+
+function receive_bait(first, second)
+    if not can_talk_to_hawaiian(first, second) then return end
+    -- Set the hideout transform while the actor is still at Yanov. The
+    -- server object stays offline until the ambush consumes the tracker.
+    local staged_rookie = ensure_object(rookie)
+    if not staged_rookie then return end
+    alife():set_switch_online(staged_rookie.id, false)
+    if give_item(db.actor, BAIT) then
+        set_phase("bait")
+        remove_object(site)
+        remove_object(yanov)
+    end
+end
+
+function can_confront_rookie(first, second)
+    return get("phase") == "tracking" and section_participant(rookie.section, first, second)
+end
+
+function can_resume_rookie(first, second)
+    return get("phase") == "axe_returned" and section_participant(rookie.section, first, second)
+end
+
+function can_talk_to_rookie(first, second)
+    return can_confront_rookie(first, second) or can_resume_rookie(first, second)
+end
+
+function return_axe(first, second)
+    if not can_confront_rookie(first, second) then return end
+    local actor = db.actor
+    local axe = actor:object(AXE)
+    if axe and remove_item(actor, axe:id()) then
+        set_phase("axe_returned")
+        news_manager.relocate_item(actor, "out", AXE)
+    end
+end
+
+function finish_dialogue(first, second)
+    if can_resume_rookie(first, second) then set_phase("ending") end
+end
+
+local function end_blackout(remove_camera)
+    if not scene then return end
+    scene = nil
+    if db.actor then
+        if remove_camera ~= false then level.remove_cam_effector(BLACKOUT.camera) end
+        level.remove_pp_effector(BLACKOUT.fade)
+        xr_effects.enable_ui(db.actor, nil)
+    else
+        level.enable_input()
+    end
+end
+
+local function grant_reward()
+    if get("reward") then return end
+    if pf_dynamic_stashes.can_grant_hint("purple")
+        and pf_dynamic_stashes.grant_hint("purple",
+            game.translate_string("pf_container_ambush_reward"), true) then
+        put("reward", true)
+        news_manager.send_tip(db.actor, "pf_container_ambush_final_thoughts", nil, nil, 8000)
+        news_manager.send_tip(db.actor, "pf_container_ambush_reward", 8, "pf_stash")
+        printf("[pf_container_ambush] purple stash hint granted")
+    end
+end
+
+local function finish_scene(actor, phase)
+    if phase == "ambush" and give_item(actor, AXE) then
+        local count = take_food(actor)
+        set_phase("hawaiian")
+        if count > 0 then
+            news_manager.send_tip(actor, "pf_container_ambush_food_" .. count)
+        end
+        news_manager.send_tip(actor, "pf_container_ambush_axe_received")
+    elseif phase == "bait" then
+        local bait = actor:object(BAIT)
+        local staged_rookie = bait and ensure_object(rookie)
+        if staged_rookie and remove_item(actor, bait:id()) then
+            alife():set_switch_online(staged_rookie.id, true)
+            set_phase("tracking")
+            remove_object(ambush_sites.bait)
+            news_manager.send_tip(actor, "pf_container_ambush_gps")
+        end
+    elseif phase == "ending" then
+        -- The last reply has already closed the native conversation.
+        -- Release the rookie while the scene is still covered by the fade.
+        remove_object(rookie)
+        set_phase("done")
+        actor:give_info_portion("pf_container_ambush_done")
+        try_reward = true
+    end
+end
+
+function blackout_finished()
+    if not scene or scene.stage ~= "waking" then return end
+    -- The camera manager is already releasing the completed animation.
+    end_blackout(false)
+end
+
+function blackout_fallen()
+    if not scene or scene.stage ~= "falling" or not db.actor then return end
+    scene.stage = "waking"
+    scene.due = time_global() + BLACKOUT.fallback_ms
+    finish_scene(db.actor, scene.phase)
+    level.add_cam_effector("camera_effects\\surge_01.anm", BLACKOUT.camera, false,
+        "pf_container_ambush.blackout_finished")
+end
+
+local function play_blackout(phase, now)
+    if not hit_sound then
+        local ini = system_ini()
+        local section = ini:r_string(db.actor:section(), "hit_sounds")
+        local sounds = ini:r_string(section, "strike")
+        hit_sound = sound_object(sounds:match("[^,%s]+"))
+    end
+    scene = { phase = phase, stage = "falling", due = now + BLACKOUT.fallback_ms }
+    xr_effects.disable_ui_only(db.actor, nil)
+    hit_sound:play(nil, 0, sound_object.s2d)
+    level.add_cam_effector("camera_effects\\surge_02.anm", BLACKOUT.camera, false,
+        "pf_container_ambush.blackout_fallen")
+    level.add_pp_effector("surge_fade.ppe", BLACKOUT.fade, false)
+end
+
+local function task_target()
+    local phase = get("phase")
+    if not phase and db.actor then
+        local anchor = ensure_object(site)
+        return anchor and anchor.id
+    end
+    if phase == "hawaiian" then
+        local anchor = object_at(yanov)
+        return get_story_object_id(HAWAIIAN) or (anchor and anchor.id)
+    end
+    local point = ambush_sites[phase]
+        or (phase == "tracking" or phase == "axe_returned" or phase == "ending") and rookie
+    local object = point and object_at(point)
+    return object and object.id or nil
+end
+
+local function tag_marker(id, label)
+    if not id or tagged_target == id or level.map_has_object_spot(id, SPOT) == 0 then return end
+    level.map_change_spot_hint(id, SPOT, game.translate_string(label))
+    tagged_target = id
+end
+
+local function update()
+    local actor = db.actor
+    if not actor or not actor:alive() or not alife() or level.name() ~= LEVEL then
+        end_blackout()
+        try_reward = true
+        return
+    end
+
+    local now = time_global()
+    if scene then
+        if now >= scene.due then
+            if scene.stage == "falling" then blackout_fallen()
+            else end_blackout() end
+        end
+        return
+    end
+
+    if now < next_update then return end
+    next_update = now + UPDATE_MS
+    local phase = get("phase")
+    if not phase then
+        if not actor:has_info("pf_container_ambush_started") or not actor:get_task(TASK, true) then return end
+        phase = "ambush"
+        set_phase(phase)
+    end
+    if phase == "done" then
+        if try_reward then
+            try_reward = false
+            local journal = actor:get_task(TASK, true)
+            if journal then
+                actor:set_task_state(task.completed, TASK)
+            end
+            grant_reward()
+        end
+        return
+    end
+    if phase == "hawaiian" then
+        local id = get_story_object_id(HAWAIIAN)
+        if id then
+            if object_at(yanov) then remove_object(yanov) end
+        else
+            local anchor = ensure_object(yanov)
+            id = anchor and anchor.id
+        end
+        tag_marker(id, "pf_container_ambush_hawaiian_marker")
+        return
+    end
+
+    if phase == "tracking" or phase == "axe_returned" then
+        local object = ensure_object(rookie)
+        if object then
+            restore_rookie_direction(object.id, actor)
+            tag_marker(object.id, "pf_container_ambush_gps_marker")
+        end
+        return
+    end
+    if phase == "ambush" or phase == "bait" then
+        local point = ambush_sites[phase]
+        if not point then return end
+        local object = ensure_object(point)
+        if not object then return end
+        tag_marker(object.id, "pf_container_ambush_site_marker")
+        local hour = level.get_time_hours()
+        if hour < 1 or hour >= 3 or actor:position():distance_to_sqr(point.position) > 16 then return end
+        if phase == "bait" and not actor:object(BAIT) then return end
+    end
+
+    if not actor:is_talking() and not actor:IsInCar() and not actor:has_info("actor_is_sleeping")
+        and not actor:has_info("anabiotic_in_process")
+        and not level.main_input_receiver() then
+        play_blackout(phase, now)
+    end
+end
+
+local function reset()
+    end_blackout()
+    next_update = 0
+    tagged_target = nil
+    try_reward = true
+end
+
+function on_game_start()
+    if initialized then return end
+    initialized = true
+    task_functor.pf_container_ambush_descr = function()
+        return descriptions[get("phase")] or "pf_container_ambush_find_site"
+    end
+    task_functor.pf_container_ambush_target = task_target
+    RegisterScriptCallback("update", update)
+    RegisterScriptCallback("load", reset)
+end
+
+on_game_start()

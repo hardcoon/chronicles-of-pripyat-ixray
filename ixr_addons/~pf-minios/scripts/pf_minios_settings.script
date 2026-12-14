@@ -1,0 +1,136 @@
+-- Addon defaults and a small client preference file, never game-save state.
+local cached
+local defaults = {
+    pf_hfe_monitor={display="crt",center={-.00648804,.31740612,-.00440205},normal={.98768834,.15643447,0},width=.44889353,height=.34471046},
+    pf_hfe_laptop={display="wide",center={-.12253853,.15262303,-.00005975},normal={.96602986,.25843048,.00000104},width=.32447843,height=.18080068},
+    pf_hfs_laptop={display="wide",center={0,.1415,.14590475},normal={0,.27699998,-.96086992},width=.306,height=.18420807}
+}
+local function number(value, fallback, low, high)
+    local result=tonumber(value)
+    if not result or result~=result or math.abs(result)==math.huge then return fallback end
+    return math.max(low,math.min(high,result))
+end
+local function vector_value(value, fallback)
+    if type(value)~="string" then return fallback end
+    local result={}
+    for token in value:gmatch("[^,%s]+") do
+        local parsed=tonumber(token)
+        if not parsed then return fallback end
+        result[#result+1]=parsed
+    end
+    if #result~=3 then return fallback end
+    for _,v in ipairs(result) do if v~=v or math.abs(v)>10000 then return fallback end end
+    return result
+end
+local function read_ini(path)
+    local sections,section={},nil
+    local file=io.open(path,"rb")
+    local text=file and file:read(65537)
+    if file then file:close() end
+    if not text or #text>65536 then return nil end
+    if text then
+        for line in text:gmatch("[^\r\n]+") do
+            line=line:gsub("[;#].*$",""):match("^%s*(.-)%s*$")
+            local heading=line:match("^%[([%w_]+)%]$")
+            if heading then section=heading;sections[section]=sections[section] or {}
+            elseif section then
+                local key,value=line:match("^([%w_]+)%s*=%s*(.-)%s*$")
+                if key then sections[section][key]=value end
+            end
+        end
+    end
+    return sections
+end
+local function options(value,fallback,low,high)
+    local result,seen={},{}
+    for token in tostring(value or fallback):gmatch("[^,%s]+") do
+        local n=tonumber(token)
+        if n and n==math.floor(n) and n>=low and n<=high and not seen[n] and #result<8 then result[#result+1]=n;seen[n]=true end
+    end
+    if #result==0 and value then return options(nil,fallback,low,high) end
+    return result
+end
+local function preference_path()
+    return getFS():update_path("$app_data_root$","minios\\settings.ltx")
+end
+function reload()
+    local sections=read_ini(getFS():update_path("$arch_dir_addons$","~pf-minios\\configs\\pf_minios.ltx")) or {}
+    local view,controls=sections.view or {},sections.controls or {}
+    cached={fill=number(view.screen_fill,.8,.3,.95),near_margin=number(view.near_margin,.05,.01,.5),
+        video_distance=number(view.video_distance,80,5,500),
+        audio_distance=number(view.audio_distance,20,1,100),hdr_radius=number(view.hdr_radius,6,0,50),
+        hold_ms=number(controls.hold_ms,700,200,3000),settings_hold_ms=number(controls.settings_hold_ms,500,200,3000),
+        repeat_delay_ms=number(controls.repeat_delay_ms,300,100,1000),repeat_interval_ms=number(controls.repeat_interval_ms,33,16,200),
+        hint_ms=number(controls.hint_hide_ms or controls.fullscreen_hint_ms,5000,0,30000),screens={}}
+    local user=read_ini(preference_path()) or read_ini(preference_path()..".prev") or {}
+    local vm,player,choices=sections.vm or {},sections.player or {},sections.choices or {}
+    for key,value in pairs(user.vm or {}) do vm[key]=value end
+    for key,value in pairs(user.player or {}) do player[key]=value end
+    local shared=sections.shared or {}
+    cached.shared={enabled=shared.enabled~="false" and shared.enabled~="0",folder=shared.folder or "userdata/KolibriOS",port=number(shared.port,17695,1024,65535)}
+    cached.player={memory_mb=number(vm.memory_mb,256,64,1024),cpu_cores=number(vm.cpu_cores,2,1,4),
+        width=number(vm.width,960,640,1920),height=number(vm.height,540,480,1200),target_fps=number(vm.target_fps,60,0,240),
+        view=player.view=="fullscreen" and "fullscreen" or "immersive",
+        volume=number(player.volume,50,0,100),auto_power_on=player.auto_power_on=="true" or player.auto_power_on=="1" or player.auto_power_on=="on",
+        auto_power_off=player.auto_power_off=="true" or player.auto_power_off=="1" or player.auto_power_off=="on"}
+    cached.choices={memory_mb=options(choices.memory_mb,"128,256,512,1024",64,1024),
+        cpu_cores=options(choices.cpu_cores,"1,2,4",1,4),target_fps=options(choices.target_fps,"30,60,120,144,180,0",0,240),resolution={}}
+    for w,h in tostring(choices.resolution or "960x540,1600x900,1024x768"):gmatch("(%d+)x(%d+)") do
+        w,h=tonumber(w),tonumber(h)
+        if w>=640 and w<=1920 and h>=480 and h<=1200 and #cached.choices.resolution<8 then cached.choices.resolution[#cached.choices.resolution+1]={w,h} end
+    end
+    if #cached.choices.resolution==0 then cached.choices.resolution={{960,540},{1600,900},{1024,768}} end
+    for name,fallback in pairs(defaults) do
+        local values=sections[name] or {}
+        local normal=vector_value(values.normal,fallback.normal)
+        local length=math.sqrt(normal[1]^2+normal[2]^2+normal[3]^2)
+        if length<.001 then normal=fallback.normal;length=1 end
+        cached.screens[name]={display=values.display=="crt" and "crt" or values.display=="wide" and "wide" or fallback.display,
+            center=vector_value(values.center,fallback.center),normal={normal[1]/length,normal[2]/length,normal[3]/length},
+            width=number(values.width,fallback.width,.05,2),height=number(values.height,fallback.height,.05,2),
+            frame_width=number(values.frame_width,0,0,2),frame_height=number(values.frame_height,0,0,2),
+            fill=number(values.screen_fill,cached.fill,.3,.99),
+            min_distance=number(values.min_distance,name=="pf_hfe_monitor" and 0 or .25,0,2),
+            camera_lift=number(values.camera_lift,0,-.05,.05)}
+    end
+    return cached
+end
+function get() return cached or reload() end
+function set_preference(key,value)
+    local config=get();local next_values={}
+    for name,current in pairs(config.player) do next_values[name]=current end
+    if key=="auto_power_on" or key=="auto_power_off" then
+        if type(value)~="boolean" then return false end
+        next_values[key]=value
+    elseif key=="view" then
+        if value~="immersive" and value~="fullscreen" then return false end
+        next_values.view=value
+    elseif key=="volume" then
+        if type(value)~="number" or value~=value then return false end
+        next_values.volume=math.floor(number(value,50,0,100)+.5)
+    elseif key=="resolution" then
+        local found=false
+        for _,mode in ipairs(config.choices.resolution) do
+            if value==mode[1].."x"..mode[2] then next_values.width,next_values.height=mode[1],mode[2];found=true;break end
+        end
+        if not found then return false end
+    elseif config.choices[key] then
+        local found=false
+        for _,candidate in ipairs(config.choices[key]) do if candidate==value then next_values[key]=value;found=true;break end end
+        if not found then return false end
+    else return false end
+    local ok,lfs=pcall(require,"lfs");if not ok then return false end
+    local directory=getFS():update_path("$app_data_root$","minios")
+    if lfs.attributes(directory,"mode")~="directory" and not lfs.mkdir(directory) then return false end
+    local path=preference_path();local file=io.open(path..".new","wb");if not file then return false end
+    local text=string.format("[vm]\nmemory_mb=%d\ncpu_cores=%d\nwidth=%d\nheight=%d\ntarget_fps=%d\n\n[player]\nauto_power_on=%s\nauto_power_off=%s\nvolume=%d\nview=%s\n",
+        next_values.memory_mb,next_values.cpu_cores,next_values.width,next_values.height,next_values.target_fps,
+        tostring(next_values.auto_power_on),tostring(next_values.auto_power_off),next_values.volume,next_values.view)
+    local written=file:write(text);local closed=file:close()
+    if not written or not closed then os.remove(path..".new");return false end
+    os.remove(path..".prev")
+    local previous=io.open(path,"rb")
+    if previous then previous:close();if not os.rename(path,path..".prev") then return false end end
+    if not os.rename(path..".new",path) then os.rename(path..".prev",path);return false end
+    cached.player=next_values;return true
+end

@@ -1,0 +1,127 @@
+local active
+local tr = pf_interiors.translate
+
+class "dialog" (CUIScriptWnd)
+function dialog:__init() super()
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_pf_editor_keys.xml")
+    xml:InitWindow("main", 0, self)
+    xml:InitStatic("main:shade", self):Enable(false)
+    xml:InitFrame("main:background", self):Enable(false)
+    xml:InitTextWnd("main:title", self):Enable(false)
+    xml:InitStatic("main:header_rule", self):Enable(false)
+    xml:InitStatic("main:footer_rule", self):Enable(false)
+    self.status = xml:InitTextWnd("main:status", self)
+    self.status:Enable(false)
+    self.rows = {}
+    for index, name in ipairs(pf_runtime_editor_keys.commands) do
+        local command = name
+        local caption = xml:InitTextWnd("main:action", self)
+        local button = xml:Init3tButton("main:binding", self)
+        local y = 172 + (index - 1) * 25
+        caption:SetWndPos(vector2():set(256, y))
+        button:SetWndPos(vector2():set(592, y))
+        caption:SetText(tr("pf_editor_keys_" .. name))
+        caption:Enable(false)
+        self.rows[name] = button
+        self:Register(button, name)
+        self:AddCallback(name, ui_events.BUTTON_CLICKED, function() self:Capture(command) end, self)
+    end
+    local footer = {defaults = self.RestoreDefaults, apply = self.Apply, close = self.Close}
+    for name, handler in pairs(footer) do
+        local button = xml:Init3tButton("main:" .. name, self)
+        self[name .. "_button"] = button
+        self:Register(button, name)
+        self:AddCallback(name, ui_events.BUTTON_CLICKED, handler, self)
+    end
+    self:Show(false)
+end
+
+function dialog:Open()
+    if self:IsShown() then return end
+    if active and active ~= self then active:Close() end
+    self.draft = pf_runtime_editor_keys.read()
+    self:Refresh()
+    active = self
+    self:Enable(true)
+    self:ShowDialog(false)
+end
+
+function dialog:Refresh(message)
+    self.layout = pf_runtime_editor_keys.resolve(self.draft)
+    for name, button in pairs(self.rows) do
+        local keys = self.layout.by_command[name]
+        local value
+        if self.waiting == name then
+            value = tr("pf_editor_keys_waiting")
+        elseif #keys == 0 and self.layout.conflicts[name] then
+            value = tr("pf_editor_keys_conflict")
+        else
+            value = pf_runtime_editor_keys.label(keys)
+            if #keys > 0 and self.layout.follows_game[name] then
+                value = tr("pf_editor_keys_game", value)
+            end
+        end
+        button:Enable(self.waiting == nil)
+        button:TextControl():SetText(value)
+    end
+    self.defaults_button:Enable(self.waiting == nil)
+    self.apply_button:Enable(self.waiting == nil)
+    self.close_button:Enable(self.waiting == nil)
+    self.status:SetText(message or tr(self.waiting and "pf_editor_keys_capture" or "pf_editor_keys_hint"))
+end
+
+function dialog:Capture(name)
+    self.waiting = name
+    self:Refresh()
+end
+
+function dialog:RestoreDefaults()
+    self.draft = {}
+    self:Refresh()
+end
+
+function dialog:Apply()
+    local ok, saved = pcall(pf_runtime_editor_keys.save, self.draft)
+    if not ok or not saved then
+        self.status:SetText(tr("pf_editor_keys_save_error"))
+        return
+    end
+    self:Close()
+end
+
+function dialog:Close()
+    if self:IsShown() then self:HideDialog() end
+    if active == self then active = nil end
+    self.draft, self.waiting, self.layout = nil, nil, nil
+end
+
+function dialog:OnKeyboard(dik, action)
+    if action ~= ui_events.WINDOW_KEY_PRESSED then
+        return CUIScriptWnd.OnKeyboard(self, dik, action)
+    end
+    if dik == DIK_keys.DIK_ESCAPE then
+        if self.waiting then
+            self.waiting = nil
+            self:Refresh()
+        else
+            self:Close()
+        end
+        return true
+    end
+    if not self.waiting then return CUIScriptWnd.OnKeyboard(self, dik, action) end
+    if not pf_runtime_editor_keys.valid_key(dik) then return true end
+    local other = self.layout.by_key[dik]
+    if other and other ~= self.waiting then
+        self.status:SetText(tr("pf_editor_keys_taken", tr("pf_editor_keys_" .. other)))
+        return true
+    end
+    self.draft[self.waiting] = dik
+    self.waiting = nil
+    self:Refresh()
+    return true
+end
+
+function force_close()
+    if active then active:Close() end
+end

@@ -1,0 +1,31 @@
+-- Lazy standalone INI reader. Product sections never enter system_ini().
+local impl = {}
+function impl.optional(ini, section, key, kind, fallback)
+    if not ini:line_exist(section, key) then return fallback end
+    return ini['r_' .. kind](ini, section, key)
+end
+function impl.item_text(section, key)
+    local ini = system_ini()
+    if ini:section_exist(section) and ini:line_exist(section, key) then return ini:r_string(section, key) end
+    return section
+end
+function read()
+    local ini = ini_file('misc\\minios_orders.ltx')
+    local result = {schema = ini:r_u32('shop', 'schema'), active_limit = impl.optional(ini, 'shop', 'active_limit', 'u32', 5), currency = impl.optional(ini, 'shop', 'currency', 'string', 'RUB'), products = {}}
+    ini:section_for_each(function(section)
+        if section:sub(1, 8) == 'product.' then
+            local item = ini:r_string(section, 'item_section')
+            -- Read fallback text lazily; custom names need no system_ini access.
+            local title = impl.optional(ini, section, 'title', 'string')
+            local description = impl.optional(ini, section, 'description', 'string')
+            result.products[#result.products + 1] = {id = section:sub(9), enabled = impl.optional(ini, section, 'enabled', 'bool', true),
+                item_section = item, title = title or impl.item_text(item, 'inv_name'),
+                description = description or impl.item_text(item, 'description'), price = ini:r_u32(section, 'price'),
+                quantity = ini:r_u32(section, 'quantity'), delivery_hours = ini:r_float(section, 'delivery_hours'),
+                cooldown_hours = ini:r_float(section, 'cooldown_hours'), max_total_units = impl.optional(ini, section, 'max_total_units', 'u32', 0),
+                sort_order = impl.optional(ini, section, 'sort_order', 'u32', 0)}
+        end
+        return false
+    end)
+    return result
+end

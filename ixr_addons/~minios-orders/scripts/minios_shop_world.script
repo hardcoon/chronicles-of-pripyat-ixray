@@ -1,0 +1,176 @@
+-- Pripyat.net game transactions. No work at import, no independent input callback.
+local impl = {}
+local state = {current = nil}
+function impl.copy(v) if type(v) ~= 'table' then return v end local t = {}; for k, x in pairs(v) do t[k] = impl.copy(x) end; return t end
+function impl.encode(v, depth)
+    depth = depth or 0; assert(depth < 14, 'Purchase state too deep')
+    local kind = type(v)
+    if kind == 'string' then return 's' .. #v .. ':' .. v end
+    if kind == 'number' then assert(v == v and math.abs(v) < math.huge); return 'n' .. string.format('%.17g', v) .. ';' end
+    if kind == 'boolean' then return v and 'b1' or 'b0' end
+    assert(kind == 'table', 'Unsupported purchase state value')
+    local keys, out = {}, {}; for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return type(a) .. tostring(a) < type(b) .. tostring(b) end)
+    out[1] = 't' .. #keys .. ':'
+    for _, k in ipairs(keys) do out[#out + 1] = impl.encode(k, depth + 1); out[#out + 1] = impl.encode(v[k], depth + 1) end
+    return table.concat(out)
+end
+function impl.decode(raw)
+    assert(type(raw) == 'string' and #raw <= 1048576, 'Invalid purchase state size')
+    local pos, nodes = 1, 0
+    local function value(depth)
+        nodes = nodes + 1; assert(depth < 14 and nodes < 20000, 'Invalid purchase state structure')
+        local tag = raw:sub(pos, pos); pos = pos + 1
+        if tag == 'b' then local v = raw:sub(pos, pos); pos = pos + 1; assert(v == '0' or v == '1'); return v == '1' end
+        local stop = assert(raw:find(tag == 'n' and ';' or ':', pos, true), 'Incomplete purchase state')
+        local token = raw:sub(pos, stop - 1); pos = stop + 1
+        if tag == 'n' then local n = assert(tonumber(token)); assert(n == n and math.abs(n) < math.huge); return n end
+        assert(token:match('^%d+$')); local count = tonumber(token)
+        if tag == 's' then assert(pos + count - 1 <= #raw); local s = raw:sub(pos, pos + count - 1); pos = pos + count; return s end
+        assert(tag == 't' and count <= 10000); local t = {}
+        for _ = 1, count do local k = value(depth + 1); assert(type(k) == 'string' or type(k) == 'number'); assert(t[k] == nil); t[k] = value(depth + 1) end
+        return t
+    end
+    local result = value(0); assert(pos == #raw + 1); return result
+end
+function impl.get(key, default) return xr_logic.pstor_retrieve(db.actor, key, default) end
+function impl.put(key, value) xr_logic.pstor_store(db.actor, key, value) end
+function impl.pack(data)
+    local packed, ids = {data.schema, data.serial, {}, {}, {}}, {}
+    for _, order in pairs(data.active) do
+        packed[3][#packed[3] + 1] = {order.serial, order.product_id, order.item_section, order.title, order.quantity,
+            order.paid, order.purchased_at, order.ready_at, order.point_id, order.point_name}
+    end
+    table.sort(packed[3], function(a, b) return a[1] < b[1] end)
+    for id in pairs(data.units) do ids[#ids + 1] = id end; table.sort(ids)
+    for _, id in ipairs(ids) do packed[4][#packed[4] + 1] = {id, data.units[id], data.cooldowns[id] or 0, data.generations[id] or 0} end
+    -- Older retries remain rejected by per-SKU generations after receipt eviction.
+    -- Keep eight exact acknowledgements on disk; the live service retains 128.
+    for i = math.max(1, #data.receipt_order - 7), #data.receipt_order do
+        local nonce = data.receipt_order[i]; local r = data.receipts[nonce]
+        packed[5][#packed[5] + 1] = {nonce, r.product_id, r.quote, r.delivery_id}
+    end
+    return packed
+end
+function impl.unpack(packed)
+    assert(type(packed) == 'table' and packed[1] == 1, 'Unsupported purchase state')
+    local data = {schema = packed[1], serial = packed[2], active = {}, units = {}, cooldowns = {}, generations = {}, receipts = {}, receipt_order = {}}
+    for _, r in ipairs(packed[3]) do
+        local id = 'minios_buy_' .. r[1]
+        data.active[id] = {id = id, task_id = id, serial = r[1], product_id = r[2], item_section = r[3], title = r[4],
+            quantity = r[5], paid = r[6], purchased_at = r[7], ready_at = r[8], point_id = r[9], point_name = r[10], description = ''}
+    end
+    for _, r in ipairs(packed[4]) do data.units[r[1]] = r[2]; data.cooldowns[r[1]] = r[3]; data.generations[r[1]] = r[4] end
+    for _, r in ipairs(packed[5]) do data.receipt_order[#data.receipt_order + 1] = r[1]; data.receipts[r[1]] = {product_id = r[2], quote = r[3], delivery_id = r[4]} end
+    return data
+end
+function load()
+    local raw = impl.get('minios_shop_state_v1', '')
+    state.current = raw ~= '' and impl.unpack(impl.decode(raw)) or nil
+    return impl.copy(state.current)
+end
+function impl.prepare_save(data)
+    local raw = impl.encode(impl.pack(data)); assert(#raw <= 12000, 'Purchase state budget exceeded')
+    assert(not raw:find('\0', 1, true), 'Purchase state contains NUL')
+    local points, updates = {}, {minios_shop_state_v1 = raw}
+    for _, order in pairs(data.active) do points[#points + 1] = order.point_id; updates['minios_shop_due_' .. order.point_id] = tostring(order.ready_at) end
+    table.sort(points); updates.minios_shop_points_v1 = table.concat(points, ',')
+    -- Bound pstor growth: actor binder data shares the engine's 64 KiB packet.
+    local current = db.storage and db.storage[db.actor:id()] and db.storage[db.actor:id()].pstor or {}
+    local bytes = 4
+    for key, value in pairs(current) do
+        if updates[key] == nil and not key:match('^minios_shop_due_') then bytes = bytes + #key + 2 + (type(value) == 'string' and #value + 1 or type(value) == 'number' and 4 or 1) end
+    end
+    for key, value in pairs(updates) do bytes = bytes + #key + 2 + #value + 1 end
+    assert(bytes <= 49152, 'Actor persistent storage budget exceeded')
+    return updates
+end
+function impl.save(data, prepared)
+    local updates = prepared or impl.prepare_save(data)
+    for id in tostring(impl.get('minios_shop_points_v1', '')):gmatch('[%w_%-]+') do if not updates['minios_shop_due_' .. id] then impl.put('minios_shop_due_' .. id, nil) end end
+    for key, value in pairs(updates) do impl.put(key, value) end
+    state.current = impl.copy(data)
+end
+function attach(data) state.current = impl.copy(data) end
+function now() return math.max(0, math.floor(game.get_game_time():diffSec(level.get_start_time()))) end
+function text(value)
+    return lz_nm_core.text_for_utf8(tostring(value or '')):gsub('%%c%[[^%]]*%]', ''):gsub('\\n', '\n'):gsub('\r', ''):gsub('\226\132\150', '')
+end
+function translate(value) return text(game.translate_string(value)) end
+function message(code)
+    local key = 'minios_shop_' .. tostring(code); local value = game.translate_string(key)
+    return value ~= key and text(value) or tostring(code)
+end
+function impl.task(order)
+    local point = lz_orders.purchase_point(order.point_id, true); if not point then return false end
+    -- The bridge and saved purchase data use UTF-8. Native tasks/news share
+    -- the game's CP1251 text boundary, including the title read by send_task.
+    local title = lz_nm_core.text_for_legacy(string.format(translate('minios_shop_task_title'), text(order.title)))
+    local ready = now() >= order.ready_at
+    local description = lz_nm_core.text_for_legacy(string.format(translate('minios_shop_task_description'), text(order.title),
+        ready and translate('minios_shop_ready') or translate('minios_shop_waiting')):gsub('\n', '\\n'))
+    local existing = db.actor:get_task(order.id, true)
+    if existing then
+        existing:set_title(title); existing:set_description(description); existing:set_map_location('secondary_task_location'); existing:set_map_object_id(point.id)
+        if ready and not impl.get('minios_shop_ready_' .. order.id, false) then
+            impl.put('minios_shop_ready_' .. order.id, true)
+            news_manager.send_task(db.actor, 'updated', existing, lz_nm_core.text_for_legacy(translate('minios_shop_ready')))
+        end
+        return true
+    end
+    local entry = CGameTask(); entry:set_id(order.id); entry:set_type(task.additional); entry:set_title(title); entry:set_description(description)
+    entry:set_priority(1); entry:set_icon_name('ui_pda2_mtask_overlay'); entry:set_map_location('secondary_task_location'); entry:set_map_object_id(point.id)
+    db.actor:give_task(entry, 0, false, 0)
+    local created = db.actor:get_task(order.id, true) ~= nil
+    if created and ready then impl.put('minios_shop_ready_' .. order.id, true) end
+    return created
+end
+function reconcile(data) for _, order in pairs(data.active) do impl.task(order) end end
+function impl.money_restore(before)
+    local difference = before - db.actor:money(); if difference ~= 0 then db.actor:give_money(difference) end
+end
+function commit_purchase(data, order, price)
+    local free = false; for _, point in ipairs(lz_orders.purchase_points()) do if point.id == order.point_id then free = true end end
+    if not free then return false, 'no_point' end
+    local before, previous = db.actor:money(), impl.copy(state.current)
+    if before < price then return false, 'insufficient_funds' end
+    local valid, prepared = pcall(impl.prepare_save, data)
+    if not valid then printf('! [Pripyat.net] purchase storage: %s', tostring(prepared)); return false, 'purchase_failed' end
+    local ok, reason = pcall(function()
+        db.actor:give_money(-price); assert(db.actor:money() == before - price, 'Money debit failed')
+        impl.save(data, prepared); assert(impl.task(order), 'Native delivery task was not created')
+    end)
+    if not ok then
+        impl.money_restore(before); impl.save(previous)
+        if db.actor:get_task(order.id, true) then db.actor:set_task_state(task.fail, order.id) end
+        printf('! [Pripyat.net] purchase rollback: %s', tostring(reason)); return false, 'purchase_failed'
+    end
+    return true
+end
+function commit_claim(data, order)
+    local created, previous = {}, impl.copy(state.current)
+    local valid, prepared = pcall(impl.prepare_save, data)
+    if not valid then return false, 'claim_failed' end
+    local ok, reason = pcall(function()
+        for _ = 1, order.quantity do
+            local item = assert(alife():create(order.item_section, db.actor:position(), db.actor:level_vertex_id(), db.actor:game_vertex_id(), db.actor:id()), 'Item creation failed')
+            created[#created + 1] = item.id
+        end
+        impl.save(data, prepared)
+        if db.actor:get_task(order.id, true) then db.actor:set_task_state(task.completed, order.id) end
+    end)
+    if not ok then
+        for _, id in ipairs(created) do local item = alife():object(id, true); if item then alife():release(item, true) end end
+        impl.save(previous); printf('! [Pripyat.net] collection rollback: %s', tostring(reason)); return false, 'claim_failed'
+    end
+    impl.put('minios_shop_ready_' .. order.id, nil)
+    return true
+end
+function notify(code) if news_manager and news_manager.send_tip then news_manager.send_tip(db.actor, lz_nm_core.text_for_legacy(message(code)), nil, nil, nil, nil) end end
+function adapter()
+    return {catalog = minios_shop_catalog.read, now = now, money = function() return db.actor:money() end,
+        points = lz_orders.purchase_points, random = function(n) return math.random(n) end,
+        item_exists = function(section) return system_ini():section_exist(section) end,
+        text = function(key) return translate(key) end, at_point = lz_orders.purchase_at_crosshair,
+        message = message, commit_purchase = commit_purchase, commit_claim = commit_claim}
+end
