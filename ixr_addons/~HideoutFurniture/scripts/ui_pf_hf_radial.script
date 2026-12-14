@@ -1,0 +1,136 @@
+local sectors = {"cancel", "edit", "pickup"}
+local CENTER_X, CENTER_Y = 512, 384
+local DEAD_ZONE, MAX_MOTION = 18, 176
+local hud = nil
+local visible = false
+
+local function sector_at(x, y, distance)
+    if distance < DEAD_ZONE then return nil end
+    local angle = math.deg(math.atan2(y, x))
+    -- Match the gaps between the three atlas sectors.
+    if math.abs(angle + 150) <= 1.5 or math.abs(angle + 30) <= 1.5 or math.abs(angle - 90) <= 1.5 then
+        return nil
+    end
+    if angle > -150 and angle < -30 then return "cancel" end
+    return angle >= -30 and angle < 90 and "pickup" or "edit"
+end
+
+class "pf_hf_radial_hud" (CUIScriptWnd)
+function pf_hf_radial_hud:__init() super()
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_pf_hf_radial.xml")
+    xml:InitWindow("main", 0, self)
+    self:SetWindowName("pf_hf_radial")
+    self.layout = {}
+    self.sectors = {}
+    local function init(name, text)
+        local path = "main:" .. name
+        local control = text and xml:InitTextWnd(path, self) or xml:InitStatic(path, self)
+        local position = control:GetWndPos()
+        self.layout[control] = {x = position.x, y = position.y, width = control:GetWidth()}
+        return control
+    end
+    init("shade")
+    init("wheel")
+    for _, name in ipairs(sectors) do
+        self.sectors[name] = {highlight = init(name .. "_h")}
+    end
+    self.title = init("title", true)
+    init("title_rule")
+    for _, name in ipairs(sectors) do
+        local sector = self.sectors[name]
+        sector.icon = init(name .. "_icon")
+        sector.label = init(name .. "_label", true)
+    end
+    init("reticle")
+    self.marker = init("marker")
+    self.status = init("status", true)
+end
+
+function pf_hf_radial_hud:prepare(title, pickup_block, edit_block)
+    local screen = device()
+    local width, height = screen.width or 1024, screen.height or 768
+    local sensitivity = get_console():get_float("mouse_sens_ui")
+    self.aspect_x = 1024 * height / (768 * width)
+    self.mouse_scale = 768 / height * math.max(0.01, sensitivity or 1)
+    for control, rect in pairs(self.layout) do
+        control:SetWndPos(vector2():set(CENTER_X + (rect.x - CENTER_X) * self.aspect_x, rect.y))
+        control:SetWidth(rect.width * self.aspect_x)
+    end
+    self.title:SetText(title)
+    self.sectors.pickup.block = pickup_block
+    self.sectors.edit.block = edit_block
+    for _, name in ipairs(sectors) do
+        local sector = self.sectors[name]
+        sector.label:SetText(game.translate_string("pf_hf_radial_" .. name))
+        sector.icon:SetTextureColor(GetARGB(sector.block and 115 or 255, 255, 255, 255))
+    end
+    self.x, self.y = 0, 0
+    self:highlight(nil)
+    self.marker:Show(false)
+end
+
+function pf_hf_radial_hud:highlight(name)
+    self.selected = name
+    for _, sector_name in ipairs(sectors) do
+        local sector = self.sectors[sector_name]
+        local active = not sector.block and sector_name == name
+        sector.highlight:Show(active)
+        local color = GetARGB(255, 231, 226, 211)
+        if sector.block then color = GetARGB(255, 147, 142, 131)
+        elseif active then color = GetARGB(255, 255, 228, 180) end
+        sector.label:SetTextColor(color)
+    end
+    local message = name and self.sectors[name].block
+    if message then self.status:SetText(game.translate_string(message)) end
+    self.status:Show(message ~= nil and message ~= false)
+end
+
+function show(title, pickup_block, edit_block)
+    local ok, err = xpcall(function()
+        hud = hud or pf_hf_radial_hud()
+        hud:prepare(title, pickup_block, edit_block)
+        hud:Show(true)
+        level.add_dialog_to_render(hud)
+    end, debug.traceback)
+    if not ok then
+        if hud then hud:Show(false) end
+        return false, err
+    end
+    visible = true
+    return true
+end
+
+function hide()
+    if not visible then return end
+    visible = false
+    -- Removal may be deferred until the end of the frame.
+    hud:Show(false)
+    level.remove_dialog_to_render(hud)
+end
+
+function move(dx, dy)
+    if not visible then return end
+    local x = hud.x + dx * hud.mouse_scale
+    local y = hud.y + dy * hud.mouse_scale
+    local distance = math.sqrt(x * x + y * y)
+    if distance > MAX_MOTION then
+        local scale = MAX_MOTION / distance
+        x, y, distance = x * scale, y * scale, MAX_MOTION
+    end
+    hud.x, hud.y = x, y
+    local sector = sector_at(x, y, distance)
+    if sector ~= hud.selected then hud:highlight(sector) end
+    hud.marker:Show(sector ~= nil)
+    if not sector then return end
+    local scale = math.max(63, distance) / distance
+    local rect = hud.layout[hud.marker]
+    hud.marker:SetWndPos(vector2():set(
+        CENTER_X + (x * scale + rect.x - CENTER_X) * hud.aspect_x,
+        y * scale + rect.y))
+end
+
+function choice()
+    local name = visible and hud.selected
+    if name and name ~= "cancel" and not hud.sectors[name].block then return name end
+end

@@ -1,0 +1,235 @@
+-- The furniture player, with independent per-car save data and a driver-only listening mode.
+local data={}
+local players={}
+local token=nil
+local registered=false
+local restored=false
+local RADIO_HINT_HOLD_MS = 5000
+local RADIO_HINT_FADE_MS = 2000 -- Standard dynamic HUD fade duration.
+local RADIO_HINT_STATIC = "pf_vehicle_radio_hint"
+local radio_hint = {}
+
+local function reload_key_label(bindings)
+    -- Letter key names use the physical assignment, even under a non-Latin layout.
+    local letters = {}
+    for code = string.byte("A"), string.byte("Z") do
+        local letter = string.char(code)
+        local key = DIK_keys["DIK_" .. letter]
+        if dik_to_bind(key) == key_bindings.kWPN_RELOAD then
+            local name = dik_to_keyname(key)
+            if name then letters[name] = letter end
+        end
+    end
+
+    local first, second = bindings:match("^(.-) , (.-)$")
+    if first then
+        return (letters[first] or first) .. " / " .. (letters[second] or second)
+    end
+    return letters[bindings] or bindings
+end
+
+local function clear_radio_hint()
+    radio_hint.fade_at = nil
+    if not level.present() then return end
+    local hud = get_hud()
+    if hud then hud:RemoveCustomStatic(RADIO_HINT_STATIC) end
+end
+
+local function update_radio_hint(car_id)
+    if radio_hint.car_id ~= car_id then
+        clear_radio_hint()
+        radio_hint.car_id = car_id
+        radio_hint.fade_at = car_id and time_global() + RADIO_HINT_HOLD_MS
+    end
+    if not radio_hint.fade_at then return end
+
+    local elapsed = time_global() - radio_hint.fade_at
+    if elapsed >= RADIO_HINT_FADE_MS then
+        clear_radio_hint()
+        return
+    end
+
+    local hud = get_hud()
+    if not hud then return end
+
+    -- The engine owns this named static across Lua reloads. Its TTL also
+    -- removes it if there is no actor callback to clear the hint.
+    local hint = hud:GetCustomStatic(RADIO_HINT_STATIC)
+    local created = not hint
+    if created then
+        local remaining_seconds = (RADIO_HINT_FADE_MS - elapsed) / 1000
+        hint = hud:AddCustomStatic(RADIO_HINT_STATIC, true, remaining_seconds)
+    end
+    local label = hint:wnd()
+    local screen = device()
+    if created or screen.width ~= radio_hint.width or screen.height ~= radio_hint.height then
+        local xml = CScriptXmlInit()
+        xml:ParseFile("car_panel.xml")
+        local panel = CUIWindow()
+        xml:InitWindow("car_panel:car_static", 0, panel)
+        local pos = panel:GetWndPos()
+        local width = panel:GetWidth() * 0.94
+        local y = pos.y - 10
+        label:SetWndRect(Frect():set(pos.x, y, pos.x + width, y + 16))
+        radio_hint.width, radio_hint.height = screen.width, screen.height
+    end
+
+    local alpha = math.floor(255 * (1 - math.max(0, elapsed) / RADIO_HINT_FADE_MS) + 0.5)
+    if created or alpha ~= radio_hint.alpha then
+        label:SetTextColor(alpha, 142, 141, 135)
+        radio_hint.alpha = alpha
+    end
+    local shown = alpha ~= 0 and get_console():get_bool("hud_draw")
+    if label:IsShown() ~= shown then label:Show(shown) end
+
+    local keys = game.translate_string("pf_hf_key_reload")
+    local template = game.translate_string(RADIO_HINT_STATIC)
+    if created or keys ~= radio_hint.keys or template ~= radio_hint.template then
+        label:SetText(template:format(reload_key_label(keys)))
+        radio_hint.keys, radio_hint.template = keys, template
+    end
+end
+
+local function is_car(object)
+    if not object then return false end
+    local class=object:clsid()
+    return class==clsid.car or (clsid.car_s and class==clsid.car_s)
+end
+local function mounted_car()
+    local actor=db.actor
+    local object=actor and actor:alive() and actor:IsInCar() and actor:get_attached_vehicle()
+    local car=is_car(object) and object:get_car()
+    if car and car:GetfHealth()>0 then return object,car end
+end
+function available(id)
+    local object=mounted_car()
+    return object~=nil and object:id()==id
+end
+function state(id)
+    local object=level.object_by_id(id)
+    if not is_car(object) then return nil end
+    local own=data[id]
+    if not own or own.section~=object:section() or own.instance~=object:name() then
+        own={section=object:section(),instance=object:name(),collection="yanov",track=1,
+            volume=.5,is_on=false}
+        data[id]=own
+    end
+    return own
+end
+function sound_position(object,player)
+    if not player.anchor_checked then
+        for _,name in ipairs({"stearing_wheel","steering_wheel","seat_left"}) do
+            if object:get_bone_id(name)~=65535 then player.anchor=name;break end
+        end
+        player.anchor_checked=true
+    end
+    local rotation=object:get_editor_rotation()
+    local basis=matrix():setXYZ(rotation.x,rotation.y,rotation.z)
+    local origin=object:position()
+    local point=player.anchor and object:bone_position(player.anchor) or
+        vector():set(origin.x+basis.j.x*1.1+basis.k.x*.6,
+            origin.y+basis.j.y*1.1+basis.k.y*.6,origin.z+basis.j.z*1.1+basis.k.z*.6)
+    -- Keep the anchor's driver-side position, directly ahead of the driver.
+    -- Offsets use the car body, so turning the camera cannot move the radio.
+    local up=player.anchor=="seat_left" and .7 or 0
+    local forward=player.anchor=="seat_left" and .65 or .15
+    return vector():set(point.x+basis.j.x*up+basis.k.x*forward,
+        point.y+basis.j.y*up+basis.k.y*forward,
+        point.z+basis.j.z*up+basis.k.z*forward)
+end
+local function stop_player(id)
+    local player=players[id]
+    if player and player.radio_sound then player.radio_sound:stop() end
+    players[id]=nil
+end
+local function release_input()
+    if token then level.release_editor_input(token);token=nil end
+end
+local function stop_all()
+    release_input()
+    for id in pairs(players) do stop_player(id) end
+end
+local function release_driving_controls()
+    -- A modal dialog consumes key releases. Clear latched throttle/steering
+    -- before showing it, including secondary and rebound driving keys.
+    for key=1,1023 do
+        local action=dik_to_bind(key)
+        if action==key_bindings.kFWD or action==key_bindings.kBACK or
+            action==key_bindings.kL_STRAFE or action==key_bindings.kR_STRAFE or
+            action==key_bindings.kJUMP then level.release_action(key) end
+    end
+end
+function handle_input(event,key,action)
+    if action~=key_bindings.kWPN_RELOAD or level.main_input_receiver() or
+        not db.actor or not db.actor:alive() or not db.actor:IsInCar() then return false end
+    if event~=0 then return event==1 or event==2 end
+    local object=mounted_car()
+    if not object then return false end
+    release_driving_controls()
+    return ui_pf_hf_media.show(object:id(),"radio",{state=state(object:id()),
+        available=available,close_key=key,max_volume=3})
+end
+function update()
+    local actor=db.actor
+    local sim=actor and actor:alive() and alife() or nil
+    if not sim then
+        update_radio_hint(nil)
+        stop_all()
+        return
+    end
+    if token and level.editor_input_owner()~=token then token=nil end
+    local mounted,car=mounted_car()
+    local mounted_id = mounted and mounted:id()
+    update_radio_hint(mounted_id)
+    local listener_radio_id=mounted_id and not car:is_first_person_camera() and mounted_id
+    if mounted and not level.main_input_receiver() and not pf_runtime_editor.is_active() then
+        if not token and level.editor_input_owner()==0 then
+            local owner=level.capture_editor_input(handle_input)
+            if owner and owner~=0 then token=owner end
+        end
+    else
+        release_input()
+    end
+    -- Only cars whose radio has been used are visited. No ALife/world scan
+    -- in the frame loop, no client pointers or sound objects in save data.
+    for id,own in pairs(data) do
+        local server=sim:object(id,true)
+        local object=level.object_by_id(id)
+        if not server or server:section_name()~=own.section or
+            (object and (not is_car(object) or object:name()~=own.instance)) then
+            stop_player(id);data[id]=nil
+        elseif not object then
+            stop_player(id)
+        elseif object:get_car():GetfHealth()<=0 then
+            stop_player(id);own.is_on=false
+        elseif own.is_on then
+            local player=players[id] or {};players[id]=player
+            local listener_relative=id==listener_radio_id
+            local position=listener_relative and object:position() or sound_position(object,player)
+            pf_hf_media.update_radio(object,player,own,position,listener_relative)
+        else
+            stop_player(id)
+        end
+    end
+end
+local function on_load()
+    radio_hint.car_id = nil
+    clear_radio_hint()
+    stop_all()
+    if not restored then data={} end
+    restored=false
+    ui_pf_hf_media.force_close()
+end
+function save_state(storage) storage.pf_vehicle_radio=data end
+function load_state(storage)
+    stop_all();data=storage.pf_vehicle_radio or {};restored=true
+end
+function on_game_start()
+    if registered then return end
+    RegisterScriptCallback("update",update)
+    RegisterScriptCallback("save_state",save_state)
+    RegisterScriptCallback("load_state",load_state)
+    RegisterScriptCallback("load",on_load)
+    registered=true
+end
+on_game_start()

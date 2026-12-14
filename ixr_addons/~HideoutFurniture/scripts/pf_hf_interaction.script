@@ -1,0 +1,193 @@
+local state = {swallowed = {}}
+local MENU_HOLD_MS = 240
+local DEVICE_TAP_LIMIT_MS = 1400
+local MAX_RANGE = 3.25
+
+local function input_ready()
+    return db.actor and db.actor:alive() and not db.actor:IsInCar() and
+        not pf_runtime_editor.is_active() and not level.main_input_receiver()
+end
+
+local function target()
+    if not input_ready() then return nil end
+    local aimed = level.get_target_obj()
+    if not aimed then return nil end
+    local object = aimed
+    if aimed:section() == "pf_hf_weapon_display_visual" then
+        local _, case_id = pf_hf_displays.proxy_record(aimed:id())
+        object = case_id and level.object_by_id(case_id)
+        if not object then return nil end
+    end
+    local entry = pf_hf_furniture.definition(object:section())
+    if not entry or not pf_hf_furniture.in_interaction_range(object) then return nil end
+    if entry.kind ~= "light" and level.get_target_dist() > MAX_RANGE then return nil end
+    return object, entry, aimed
+end
+
+local function refresh_tip(object, aimed, hide)
+    local text = hide and "" or pf_hf_furniture.tip(object:section(), object:id())
+    pf_hf_furniture.apply_tip(object, text)
+    if aimed and aimed:id() ~= object:id() then pf_hf_furniture.apply_tip(aimed, text) end
+end
+
+local function close_menu(gesture)
+    if not gesture or not gesture.open then return end
+    gesture.open = false
+    ui_pf_hf_radial.hide()
+    if gesture.level ~= level.name() then return end
+    local object = level.object_by_id(gesture.id)
+    if object and object:section() == gesture.section then
+        refresh_tip(object, level.object_by_id(gesture.tip_id), false)
+    end
+end
+
+function suspend()
+    local gesture, token = state.gesture, state.token
+    state.gesture, state.token = nil, nil
+    state.swallowed = {}
+    if token then level.release_editor_input(token) end
+    close_menu(gesture)
+end
+
+local function validate(gesture)
+    if gesture.cancelled or not db.actor or gesture.actor_id ~= db.actor:id() or
+        gesture.level ~= level.name() then return nil end
+    local object, entry, aimed = target()
+    if not object or object:id() ~= gesture.id or object:section() ~= gesture.section then return nil end
+    if gesture.open and aimed:id() ~= gesture.tip_id then return nil end
+    return object, entry, aimed
+end
+
+local function cancel(gesture)
+    gesture.cancelled = true
+    close_menu(gesture)
+end
+
+local function open_menu(gesture, object, entry, aimed)
+    local ini = system_ini()
+    local title = ini:line_exist(entry.item, "inv_name") and ini:r_string(entry.item, "inv_name")
+    local pickup_block, edit_block = pf_hf_furniture.radial_blocks(object, entry)
+    local ok, err = ui_pf_hf_radial.show(game.translate_string(title or entry.title or gesture.section),
+        pickup_block, edit_block)
+    if not ok then
+        cancel(gesture)
+        local message = "[pf_hf_radial] " .. tostring(err)
+        if type(SemiLog) == "function" then SemiLog(message) else printf("%s", message) end
+        return
+    end
+    gesture.open = true
+    gesture.tip_id = aimed:id()
+    refresh_tip(object, aimed, true)
+end
+
+local function device_action(entry)
+    -- Media controls take priority over the wooden TV's lamp.
+    if pf_hf_online_tv.is_player(entry.object) then return pf_hf_online_tv.show end
+    if entry.kind == "campfire" then return pf_hf_furniture.toggle_campfire end
+    if entry.kind == "light" then return pf_hf_furniture.toggle_light_mode end
+end
+
+local function release(gesture)
+    local object, entry = validate(gesture)
+    local opened = gesture.open
+    local choice = opened and ui_pf_hf_radial.choice()
+    local elapsed = time_global() - gesture.started
+    suspend()
+    if not object then return end
+    if opened then
+        if choice == "pickup" then pf_hf_furniture.pickup(gesture.id)
+        elseif choice == "edit" then pf_hf_furniture.edit_placed(gesture.id) end
+    elseif gesture.action == key_bindings.kUSE then
+        if not entry.item or elapsed < MENU_HOLD_MS then pf_hf_furniture.interact(gesture.id) end
+    elseif elapsed < DEVICE_TAP_LIMIT_MS then
+        local use_device = device_action(entry)
+        if use_device then use_device(gesture.id, gesture.key) end
+    end
+end
+
+function handle_input(event, key, action, dx, dy)
+    local gesture = state.gesture
+    if not gesture and key == DIK_keys.DIK_R and getFS():exist("$game_scripts$", "pf_minios.script") then
+        local object = target()
+        if pf_minios.world_input(event, key, object) then return true end
+    end
+    if event == 3 then
+        if not gesture or not gesture.open then return false end
+        ui_pf_hf_radial.move(dx, dy)
+        return true
+    end
+    if event == 4 then return gesture and gesture.open == true or false end
+    if state.swallowed[key] then
+        if event == 2 then state.swallowed[key] = nil end
+        return true
+    end
+    if gesture and key == gesture.key then
+        if event == 2 then
+            -- IX-Ray sends synthetic releases before clearing its key state on focus loss.
+            if pf_runtime_editor.key_down(key) then suspend()
+            else release(gesture) end
+        end
+        return true
+    end
+    if event ~= 0 then return false end
+
+    local interaction = action == key_bindings.kUSE or action == key_bindings.kWPN_RELOAD
+    if gesture then
+        if gesture.open and (action == key_bindings.kQUIT or key == DIK_keys.DIK_ESCAPE) then
+            state.swallowed[key] = true
+            cancel(gesture)
+            return true
+        end
+        if interaction or (gesture.open and (action == key_bindings.kWPN_FIRE or action == key_bindings.kWPN_ZOOM)) then
+            state.swallowed[key] = true
+            return true
+        end
+        return false
+    end
+    if not interaction then return false end
+    local object, entry = target()
+    if not object or (action == key_bindings.kWPN_RELOAD and not device_action(entry)) then return false end
+    state.gesture = {id = object:id(), section = object:section(), actor_id = db.actor:id(),
+        level = level.name(), key = key, action = action, started = time_global()}
+    return true
+end
+
+function update()
+    if state.token and level.editor_input_owner() ~= state.token then suspend() end
+    if not input_ready() then
+        if state.token or state.gesture then suspend() end
+        return
+    end
+    local gesture = state.gesture
+    if gesture then
+        -- A missed release must close the menu without committing an action.
+        if not pf_runtime_editor.key_down(gesture.key) then suspend(); return end
+        if gesture.cancelled then return end
+        local object, entry, aimed = validate(gesture)
+        if not object then cancel(gesture); return end
+        if not gesture.open and gesture.action == key_bindings.kUSE and entry.item and
+            time_global() - gesture.started >= MENU_HOLD_MS then
+            open_menu(gesture, object, entry, aimed)
+        end
+        return
+    end
+
+    local object, _, aimed = target()
+    if not object then
+        if state.token then suspend() end
+        return
+    end
+    refresh_tip(object, aimed, false)
+    if not state.token and level.editor_input_owner() == 0 then
+        local owner = level.capture_editor_input(handle_input)
+        if owner and owner ~= 0 then state.token = owner end
+    end
+end
+
+function on_game_start()
+    if state.registered then return end
+    RegisterScriptCallback("update", update)
+    RegisterScriptCallback("load", suspend)
+    state.registered = true
+end
+on_game_start()
