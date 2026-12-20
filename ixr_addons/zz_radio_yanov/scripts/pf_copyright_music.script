@@ -13,6 +13,7 @@ local MOOZE_MENU_VOLUME = 1
 local LEVEL_DUCK_ATTACK_SECONDS = 0.25
 local LEVEL_DUCK_RELEASE_SECONDS = 0.60
 local LEVEL_DUCK_DEFAULT_LEASE_MS = 1500
+local MEDIA_FADE_MS = 1000
 
 local author_tracks = {
     zaton = {
@@ -87,6 +88,8 @@ local state = {
     level_track_volume = 0.2,
     level_duck = 1,
     level_duck_sources = {},
+    media_gain = 1,
+    media_target = 1,
     menu_active = false,
     menu_start_frame = 0,
     next_level_track_time = 0,
@@ -157,25 +160,43 @@ local function compensated_volume(base_volume)
     return base_volume * music_volume / effects_volume
 end
 
-local function level_duck_target()
-    local now = time_global()
-    local target = 1
+local function level_duck_targets(now)
+    local target, media_target = 1, 1
 
     for source_key, source in pairs(state.level_duck_sources) do
         if type(source) ~= "table"
                 or now < (source.updated_at or now)
                 or now >= (source.expires_at or 0) then
             state.level_duck_sources[source_key] = nil
+        elseif source.media then
+            media_target = 0
         elseif source.factor < target then
             target = source.factor
         end
     end
 
-    return target
+    return target, media_target
 end
 
 local function update_level_duck()
-    local target = level_duck_target()
+    local now = time_global()
+    local target, media_target = level_duck_targets(now)
+
+    -- One envelope for all audible devices. Refreshing a source or crossing
+    -- into another device's range must not restart the fade.
+    if state.media_gain ~= state.media_target then
+        local t = math.min(1, math.max(0, now - state.media_started) / MEDIA_FADE_MS)
+        state.media_gain = state.media_from * (1 - t) + state.media_target * t
+    end
+    if media_target ~= state.media_target then
+        -- A score already silencing the level must not fade back through a newly arrived radio.
+        if media_target == 0 then state.media_gain = math.min(state.media_gain, state.level_duck) end
+        state.media_from = state.media_gain
+        state.media_started = now
+        state.media_target = media_target
+    end
+
+    -- Scripted scores keep their own attack and release.
     local current = state.level_duck
     if current == target then return end
 
@@ -197,7 +218,7 @@ end
 -- Transient, keyed level-music ducking. Sources are deliberately not saved:
 -- every request has a short lease and game loading clears the whole table, so
 -- an interrupted object callback can never leave the user's music suppressed.
-function set_level_duck(source_key, factor, lease_ms)
+local function set_duck(source_key, factor, lease_ms, media)
     if source_key == nil then return false end
 
     local key = tostring(source_key)
@@ -215,9 +236,18 @@ function set_level_duck(source_key, factor, lease_ms)
         state.level_duck_sources[key] = source
     end
     source.factor = math.max(0, value)
+    source.media = media
     source.updated_at = now
     source.expires_at = now + duration
     return true
+end
+
+function set_level_duck(source_key, factor, lease_ms)
+    return set_duck(source_key, factor, lease_ms, false)
+end
+
+function set_media_active(source_key, active)
+    return set_duck(source_key, active and 0 or 1, nil, true)
 end
 
 function clear_level_duck(source_key)
@@ -230,7 +260,9 @@ local function update_sound_volume(field, volume_field, base_volume)
     local sound = state[field]
     if not sound or not sound:playing() then return end
     local volume = compensated_volume(base_volume)
-    if field == "level_music" then volume = volume * state.level_duck end
+    if field == "level_music" then
+        volume = volume * math.min(state.level_duck, state.media_gain)
+    end
     if volume ~= state[volume_field] then
         sound.volume = volume
         state[volume_field] = volume
@@ -402,6 +434,10 @@ function on_game_load()
     stop_level_music()
     state.level_duck = 1
     state.level_duck_sources = {}
+    state.media_gain = 1
+    state.media_target = 1
+    state.media_from = nil
+    state.media_started = nil
     state.current_level = nil
     state.previous_track = nil
     state.next_level_track_time = 0

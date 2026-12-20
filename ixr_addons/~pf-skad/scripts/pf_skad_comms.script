@@ -1,0 +1,128 @@
+-- Only the assault owns this sequence. The two saved cursors advance on
+-- delivery. Sound handles and absolute clocks never enter the save.
+local kills = {0,2,3,4,5,6,7,9,10,11,12,13,14,15,16,17,19,20,21,23,24,25,27,28,29,30,31,32,33,35,37,38,41,45}
+local voices = {
+    [1]={[[pf_skad\radio\v01]],2079},
+    [2]={[[pf_skad\radio\v02]],7554},
+    [3]={[[pf_skad\radio\v03]],1582},
+    [4]={[[pf_skad\radio\v04]],1740},
+    [5]={[[pf_skad\radio\v05]],3540},
+    [6]={[[pf_skad\radio\v06]],2765},
+    [7]={[[pf_skad\radio\v07]],775},
+    [8]={[[pf_skad\radio\v08]],3920},
+    [9]={[[pf_skad\radio\v09]],834},
+    [10]={[[pf_skad\radio\v10]],1854},
+    [11]={[[pf_skad\radio\v11]],3848},
+    [12]={[[pf_skad\radio\v12]],654},
+    [13]={[[pf_skad\radio\v13]],1120},
+    [14]={[[pf_skad\radio\v14]],3195},
+    [15]={[[pf_skad\radio\v15]],3720},
+    [16]={[[pf_skad\radio\v16]],1043},
+    [17]={[[pf_skad\radio\v17]],1227},
+    [18]={[[pf_skad\radio\v18]],1430},
+    [19]={[[pf_skad\radio\v19]],1816},
+    [20]={[[pf_skad\radio\v20]],1487},
+    [21]={[[pf_skad\radio\v21]],1968},
+    [22]={[[pf_skad\radio\v22]],862},
+    [23]={[[pf_skad\radio\v23]],1019},
+    [24]={[[pf_skad\radio\v24]],845},
+    [25]={[[pf_skad\radio\v25]],1418},
+    [26]={[[pf_skad\radio\v26]],461},
+    [27]={[[pf_skad\radio\v27]],700},
+    [28]={[[pf_skad\radio\v28]],966},
+    [29]={[[pf_skad\radio\v29]],1384},
+    [30]={[[pf_skad\radio\v30]],1039},
+    [31]={[[pf_skad\radio\v31]],3600},
+    [32]={[[pf_skad\radio\v32]],3500},
+    [33]={[[pf_skad\radio\v33]],1312},
+    [34]={[[pf_skad\radio\v34]],714},
+}
+local intercepts = {
+    {1,"phoenix","ui_inGame2_Freedom_4",4100},
+    {5,"delta","ui_inGame2_Freedom_2",2850},
+    {9,"phoenix","ui_inGame2_Freedom_4",2400},
+    {13,"romeo","ui_inGame2_Freedom_1",2550},
+    {17,"sun","ui_inGame2_Freedom_2_mask",3200},
+    {21,"sun","ui_inGame2_Freedom_2_mask",2650},
+    {24,"romeo","ui_inGame2_Freedom_1",2650},
+    {28,"phoenix","ui_inGame2_Freedom_4",3100},
+    {32,"flame","ui_inGame2_Freedom_3",2800},
+    {36,"flame","ui_inGame2_Freedom_3",2800},
+    {40,"delta","ui_inGame2_Freedom_2",2400},
+    {43,"romeo","ui_inGame2_Freedom_1",3100},
+}
+local rt
+
+function reset()
+    if rt and rt.sound and rt.sound:playing() then rt.sound:stop() end
+    rt=nil
+end
+
+local function play(n,now)
+    local snd=sound_object(voices[n][1])
+    snd:play(nil,0,sound_object.s2d)
+    if snd:playing() then
+        snd.max_distance=3000
+        snd.min_distance=2500
+        snd.volume=.97
+        rt.sound=snd
+    end
+    rt.until_at=now+voices[n][2]
+end
+
+local function transmit(s,air,lost,dt)
+    local row=intercepts[air.sent+1]
+    if not row then return end
+    -- Give the commander's initial order and each reinforcement warning priority.
+    s.pda_gap=math.max(0,(s.pda_gap or 0)-dt)
+    if s.pda_gap>0 or lost<row[1] or (s.reinforced and s.made<16) or (s.third and s.made<31) then return end
+    local tr=game.translate_string
+    xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+    db.actor:give_game_news(tr("pf_skad_intercept_"..row[2]),tr("pf_skad_intercept_"..(air.sent+1)),
+        row[3],0,5800,0)
+    air.sent=air.sent+1
+    s.pda_gap=row[4]
+end
+
+function update(s,now)
+    if rt and rt.front~=s then reset() end
+    if not s then return end
+    local done=s.combat_over or s.muster
+    if s.home or s.leaving or (not done and not s.armed)
+        or (done and (not s.muster or s.muster.line~=1 or not s.air)) then
+        if rt then reset() end
+        return
+    end
+    if not rt then rt={front=s,last=now,due=now,until_at=0} end
+    if device().precache_frame>0 or device():is_paused() or not db.actor:alive() then
+        rt.last=now
+        return rt.sound~=nil
+    end
+    if now<rt.due then return rt.sound~=nil end
+    rt.due=now+65
+    local dt=math.min(300,math.max(0,now-rt.last))
+    rt.last=now
+    if rt.sound and not rt.sound:playing() then rt.sound=nil end
+    if db.actor:is_talking() then return rt.sound~=nil end
+    if not s.air then s.air={voice=0,sent=0} end
+    local air=s.air
+    local lost=s.losses or 0
+    if not done then
+        transmit(s,air,lost,dt)
+    elseif rt.sound and air.voice<#kills and rt.until_at-now>1400 then
+        -- Leave room for the victory response before the first roll call.
+        rt.sound:stop()
+        rt.sound=nil
+    end
+    -- Only one speaker at once, even when several defenders die together.
+    -- When the last fighter falls retire obsolete orders before the roll call.
+    local next_voice=done and #kills or air.voice+1
+    if air.voice<next_voice and kills[next_voice] and lost>=kills[next_voice] and not rt.sound
+        and (done or now>=rt.until_at+((lost>=kills[next_voice]+2) and 320 or 590)) then
+        air.voice=next_voice
+        play(next_voice,now)
+    end
+    return rt.sound~=nil
+end
+
+RegisterScriptCallback("net_destroy",reset)

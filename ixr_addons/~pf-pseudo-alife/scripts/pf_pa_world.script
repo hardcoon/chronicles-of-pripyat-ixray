@@ -84,6 +84,15 @@ function impl.corpse_loot(record, server)
     end
 end
 
+-- Quest rosters own their persistent receipts. Queue supplies through
+-- the same bounded pass as world NPCs, without adding population slots.
+function queue_quest_corpse(record, server)
+    if not rt.cfg or server.id~=record.id or server:alive()
+        or server:section_name()~=record.section or server:name()~=record.name then return end
+    record.kind="s"
+    impl.corpse_loot(record,server)
+end
+
 function take_corpses()
     local result = rt.corpses
     rt.corpses = nil
@@ -329,7 +338,19 @@ function impl.register_manual(server, kind, previous, community)
     record.rest_until = math.min(record.rest_until or rt.root.clock, rt.root.clock)
     if kind == "s" then
         community = community or server:community()
-        record.faction = ({stalker="",dolg="d",freedom="f",monolith="o",bandit="b",ecolog="e",army="a",killer="c",zombied="z"})[community]
+        -- A shared tag puts one-off characters together without adding a
+        -- population slot or a respawn recipe. Re-read it on older saves too.
+        local ini = system_ini()
+        local tag = ini:line_exist(record.section, "pf_pa_manual_group") and ini:r_string(record.section, "pf_pa_manual_group")
+        local group = tag and tag ~= "" and ("party:" .. community .. ":" .. tag) or nil
+        if record.manual_group ~= group then
+            -- An old solo destination or camp reservation belongs to the old group.
+            record.manual_group, record.activity_token, record.destination = group, nil, nil
+            record.destination_leg, record.destination_arrived, record.destination_failed = nil, nil, nil
+            record.route, record.goal, record.next_gv, record.remaining = nil, nil, nil, nil
+            record.route_complete, record.route_decided = nil, nil
+        end
+        record.faction = ({stalker="",dolg="d",freedom="f",monolith="o",bandit="b",ecolog="e",army="a",killer="c",zombied="z",pf_flame="p"})[community]
     else
         local ini = system_ini()
         local species = ini:line_exist(record.section, "species") and ini:r_string(record.section, "species")
@@ -370,9 +391,26 @@ function impl.manual_activity_context()
     if rt.activity_base ~= groups or rt.activity_revision ~= rt.manual_revision then
         local all = {}
         for _, group in ipairs(groups) do all[#all + 1] = group end
+        local parties = {}
         for key, record in pairs(rt.root.manual) do
-            all[#all + 1] = {id = key, kind = record.kind, faction = record.faction, members = {key}}
+            local id = record.manual_group
+            local g = id and parties[id]
+            if not g then
+                g = {id = id or key, kind = record.kind, faction = record.faction, members = {}}
+                all[#all + 1] = g
+                if id then parties[id] = g end
+            end
+            g.members[#g.members + 1] = key
         end
+        -- Keep the same first living leader across spawn order and reloads.
+        for _, g in pairs(parties) do
+            table.sort(g.members, function(a, b)
+                local left, right = rt.root.manual[a].section, rt.root.manual[b].section
+                if left == right then return a < b end
+                return left < right
+            end)
+        end
+        rt.manual_groups = parties
         rt.activity_groups, rt.activity_base, rt.activity_revision = all, groups, rt.manual_revision
         rt.activity_slots = setmetatable({}, {__index = function(_, key)
             return rt.root.slots[key] or rt.root.manual[key]
@@ -567,6 +605,13 @@ function spawn_irc(identity, nick, rank, irc_nick, armor_id)
 end
 
 function impl.group(record)
+    if record.manual then
+        if record.manual_group then
+            impl.manual_activity_context()
+            return rt.manual_groups[record.manual_group]
+        end
+        return nil
+    end
     local key = impl.slot_key(record.section)
     local entry = rt.root.population and rt.root.population.entries[key]
     if not entry or entry.section ~= record.section then return nil end
@@ -576,7 +621,7 @@ end
 function impl.leader(g)
     local leader
     for _, key in ipairs(g.members) do
-        local record = rt.root.slots[key]
+        local record = rt.root.slots[key] or rt.root.manual[key]
         local server = record and alife():object(record.id)
         if record and impl.identity(record, server) and server:alive() then
             -- Prefer a living military escort over the scientists.
@@ -1337,7 +1382,7 @@ function impl.regroup(record, server, npc, g, elapsed)
     local gather = rt.gather[record.id]
     local laggard
     for _, key in ipairs(g.members) do
-        local member = rt.root.slots[key]
+        local member = rt.root.slots[key] or rt.root.manual[key]
         local other = member and alife():object(member.id)
         if member and impl.identity(member, other) and other:alive()
             and impl.distance2(server.position, other.position) > rt.cfg.regroup ^ 2 then
@@ -1681,6 +1726,7 @@ function impl.process(key, actor_position, records)
     local g = impl.group(record)
     if record.manual and (not impl.identity(record, server) or not server:alive()) then
         if impl.identity(record, server) and db.storage[record.id] then db.storage[record.id].pf_pa_command = nil end
+        if rt.gather then rt.gather[record.id] = nil end
         rt.root.manual[key] = nil
         rt.manual_dirty = true
         rt.manual_revision = (rt.manual_revision or 0) + 1
@@ -1751,7 +1797,7 @@ function impl.process(key, actor_position, records)
     end
     if record.destination_arrived then return end
     if rt.root.clock < (record.rest_until or 0) then return end
-    if g and (#g.members > 1 or g.retiring) and impl.regroup(record, server, npc, g, elapsed) then return end
+    if g and (#g.members > 1 or g.retiring or (rt.gather and rt.gather[record.id])) and impl.regroup(record, server, npc, g, elapsed) then return end
     if rt.activities_enabled and record.kind == "s" and not record.route and not record.goal and not record.route_decided then
         record.route_requested_at = record.route_requested_at or rt.root.clock
         -- A missing/failed controller never blocks the ordinary route indefinitely.
@@ -1887,8 +1933,10 @@ function debug_objects()
     for key, record in pairs(rt.root.manual or {}) do
         local server = alife():object(record.id)
         if impl.identity(record, server) and server:alive() then
+            local group = record.manual_group or key
+            counts[group] = (counts[group] or 0) + 1
             result[#result + 1] = {id = record.id, kind = record.kind, section = record.section,
-                group = key, faction = record.faction, species = record.species, count = 1, online = server.online == true,
+                group = group, faction = record.faction, species = record.species, online = server.online == true,
                 irc = record.irc, nick = record.nick}
         end
     end
@@ -1900,16 +1948,21 @@ end
 function debug_groups()
     local result = {}
     if not rt.root or not rt.root.population then return result end
-    for _, g in ipairs(rt.root.population.groups) do
+    local function append(g, records)
         local item = {id = g.id, kind = g.kind, faction = g.faction, members = {}}
         local leader = impl.leader(g)
         item.leader = leader and leader.id
         for _, key in ipairs(g.members) do
-            local record = rt.root.slots[key]
+            local record = records[key]
             local server = record and alife():object(record.id)
             if record and impl.identity(record, server) and server:alive() then item.members[#item.members + 1] = record.id end
         end
         result[#result + 1] = item
+    end
+    for _, g in ipairs(rt.root.population.groups) do append(g, rt.root.slots) end
+    if next(rt.root.manual) then
+        impl.manual_activity_context()
+        for _, g in pairs(rt.manual_groups) do append(g, rt.root.manual) end
     end
     return result
 end
@@ -1969,7 +2022,7 @@ function quest_snapshot()
             if impl.identity(record, server) then
                 local life = impl.quest_life(record)
                 if server:alive() then
-                    local group = not record.manual and impl.group(record)
+                    local group = impl.group(record)
                     local faction = record.manual and record.faction or
                         (record.section:match('^pf_pa_s_([dfobeacz])_') or '')
                     local npc = server.online and level.object_by_id(record.id)

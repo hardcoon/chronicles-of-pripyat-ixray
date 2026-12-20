@@ -1,0 +1,430 @@
+-- Свободная прогулка. Only plain quest data is saved. The existing Skadovsk
+-- roster owns all three servers; it never repositions them during a fight.
+local home="pf_skad_papazoglo"
+local job="pf_skad_talk_papazoglo"
+local intro=home.."_intro"
+local prefix="pf_skad_walk_"
+local sergeant,wolf,petruha=prefix.."sergeant",prefix.."wolf",prefix.."petruha"
+local group={sergeant,wolf,petruha}
+local route={
+    {x=776.363464,y=0.000042,z=608.771973,yaw=-2.022445440,vertex=11167731,graph=242,pose="guard"},
+    {x=755.390991,y=0.000201,z=588.027954,yaw=-1.555884838,vertex=11045923,graph=242,pose="guard"},
+    {x=738.757263,y=0.000556,z=586.335632,yaw=-1.781640410,vertex=10950529,graph=242,pose="guard"}
+}
+local posts={[sergeant]=route[3],[wolf]={x=737.269287,y=0.000633,z=586.618103,yaw=1.598232269,vertex=10942641,graph=242,pose="ward"},[petruha]={x=735.360107,y=0.272899,z=584.874329,yaw=1.350466251,vertex=10934773,graph=242,pose="sit_ass"}}
+local donors={
+    {5699,"pf_ne_npc_0197","jup_b9_shliachin",739.306519,-0.001789,586.430481},
+    {8206,"pf_ne_npc_0002","jup_b10_stalker_drunk_dead",735.360107,0.272899,584.874329},
+    {9229,"pf_ne_npc_0162","sim_default_stalker_2_default_5",737.269287,0.000633,586.618103}
+}
+local arcs={[sergeant]=1.57,[wolf]=-0.48,[petruha]=-2.48}
+local rt
+local function state()
+    return alife_storage_manager.get_state().pf_skad_walk
+end
+function reset()
+    rt={due=0,slots={}}
+end
+
+function add_posts(points,residents)
+    for _,sec in ipairs(group) do
+        points[sec]=sec==sergeant and route[1] or posts[sec]
+        residents[#residents+1]={point=sec,sec=sec,outing=true}
+    end
+end
+local function met()
+    return pf_skad_dialogs.introduced(nil,nil,intro)
+end
+function topic(sec)
+    local s=state()
+    if sec==home then
+        if not met() then return intro end
+        if not s and db.actor:get_task(job,true) then return prefix.."offer" end
+    elseif sec==sergeant and s then
+        if s.phase=="talk" then return prefix.."reward" end
+        if s.phase=="chosen" then return prefix.."resume" end
+    end
+    return false
+end
+
+function leave()
+    if not state() and met() and db.actor:get_task(job,true) then
+        alife_storage_manager.get_state().pf_skad_walk={phase="depart"}
+    end
+end
+local function choose(ammo,count)
+    local s=state()
+    if not s or s.phase~="talk" then return end
+    s.phase,s.ammo,s.total,s.paid="chosen",ammo,count,0
+end
+function sp5() choose("ammo_9x39_sp5",180) end
+function fmj() choose("ammo_7.62x51_fmj",60) end
+local function leave_field(back)
+    local s=state()
+    if not s or s.phase~="chosen" then return end
+    s.phase,s.back="return",back
+end
+function go_home() leave_field(true) end
+function stay() leave_field(false) end
+
+-- Some authoring saves still have the three original editor previews. Do
+-- not remove other editor characters, even if they have the same appearance.
+function clear_previews(sim,list)
+    local editor=alife_storage_manager.get_state().pf_npc_editor
+    local records=editor and editor.npcs
+    local done=true
+    if not records then return true end
+    for _,p in ipairs(list or donors) do
+        local id=p[1]
+        local rec=records[tostring(id)]
+        if rec and rec.id==id and rec.wrapper==p[2] and rec.specific==p[3] and rec.scene_static_owner
+            and rec.level=="pripyat_full" and not rec.pending_delete
+            and math.abs(rec.x-p[4])<0.03 and math.abs(rec.y-p[5])<0.03 and math.abs(rec.z-p[6])<0.03 then
+            local server=sim:object(id,true)
+            if server and server:section_name()==rec.wrapper and server.parent_id==65535 then
+                local o=level.object_by_id(id)
+                if o then
+                    if not o:is_talking() then
+                        sim:set_switch_online(id,false)
+                        sim:set_switch_offline(id,true)
+                    end
+                    done=false
+                else
+                    records[tostring(id)]=nil
+                    sim:release(server,true)
+                end
+            end
+        end
+    end
+    return done
+end
+
+function station(sim,runtime,loading)
+    local s=state()
+    runtime.walk_active=s and s.phase~="done"
+    if not runtime.walk_active then return false end
+    runtime.walk_posts=runtime.walk_posts or {}
+    if not loading and not rt.previews then rt.previews=clear_previews(sim) end
+    return s.phase~="depart" and s.phase~="pay" and not rt.retiring
+end
+
+local function pay(s)
+    local a=db.actor
+    local capacity=system_ini():r_u32(s.ammo,"box_size")
+    if capacity<1 then return end
+    while s.paid<s.total do
+        local n=math.min(capacity,s.total-s.paid)
+        local box=alife():create_ammo(s.ammo,a:position(),a:level_vertex_id(),a:game_vertex_id(),a:id(),n)
+        if not box then return end
+        s.paid=s.paid+n
+    end
+    s.phase="done"
+    news_manager.relocate_item(a,"in",s.ammo,s.total)
+end
+
+local function travel(s,runtime,now)
+    if not rt.dark then
+        level.add_complex_effector("fade_in_out",105288)
+        rt.dark=now+1100
+        return
+    end
+    if s.phase=="return" and not rt.retiring and now>=rt.dark-400 then
+        rt.retiring=true
+        runtime.next_at=now
+    end
+    if now<rt.dark then return end
+    local a=db.actor
+    if s.phase=="depart" then
+        local pos=level.vertex_position(11175662)
+        pos.y=pos.y+0.05
+        a:set_actor_position(pos)
+        a:actor_look_at_point(vector():set(route[1].x,route[1].y+1.5,route[1].z))
+        s.phase,s.line,s.left="trail",1,2000
+    else
+        if s.back then
+            a:set_actor_position(vector():set(609.07,-5.13,1376.65))
+            a:actor_look_at_point(vector():set(609.02,-3.76,1374.89))
+        end
+        s.phase="pay"
+        runtime.walk_posts=nil
+        rt.slots={}
+    end
+    level.remove_pp_effector(105288)
+    rt.dark=nil
+    runtime.next_at=now
+end
+
+local function message(key,who)
+    local tr=game.translate_string
+    local name=who or home
+    local icon=name==wolf and "neutral_2" or name==petruha and "neutral_1" or "Freedom_2"
+    xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+    db.actor:give_game_news(tr(name.."_name"),tr(prefix..key),"ui_inGame2_"..icon,0,6500,0)
+end
+
+local function cancel(executor)
+    local st=executor and executor.states
+    if st and (st.current_state or st.target_state or st.anim_marker) then executor:set_state(nil,true) end
+end
+local function stop(o)
+    o:set_movement_type(move.stand)
+    o:set_path_type(game_object.no_path)
+    o:set_desired_position()
+    o:set_desired_direction()
+end
+local function release(o,m)
+    stop(o)
+    cancel(m.animation)
+    cancel(m.animstate)
+end
+
+local function member(runtime,sec,active,bind)
+    local id=runtime.ids[sec]
+    local o=id and level.object_by_id(id)
+    local st=o and o:section()==sec and db.storage[id]
+    local r=runtime.walk_posts[sec]
+    if not r or not st or not st.state_mgr or not st.combat_ignore or not o:alive() then return end
+    local slot=rt.slots[sec]
+    if not slot or not rawequal(slot.manager,st.state_mgr) or slot.combat~=active then
+        slot={manager=st.state_mgr,combat=active}
+        rt.slots[sec]=slot
+        if st.overrides then
+            st.overrides.min_post_combat_time=0
+            st.overrides.max_post_combat_time=0
+        end
+        st.combat_ignore.enabled=not active
+        o:set_visual_memory_enabled(active)
+        if active then
+            release(o,st.state_mgr)
+            o:restore_sound_threshold()
+        else
+            o:set_sound_threshold(1000000)
+            local enemy=o:best_enemy()
+            if enemy then o:enable_memory_object(enemy,false) end
+        end
+        o:set_relation(game_object.neutral,db.actor)
+        db.actor:set_relation(game_object.neutral,o)
+        o:force_set_goodwill(0,db.actor)
+    end
+    if sec==sergeant then
+        if not o:is_talk_enabled() and topic(sec) then slot.topic=nil end
+        bind(o,st,r,slot)
+    end
+    return o
+end
+
+local function steady(o)
+    return o:weapon_strapped() or o:weapon_unstrapped()
+end
+
+function walk_to(o,slot,p,now)
+    local pos=o:position()
+    local goal=vector():set(p.x,p.y,p.z)
+    if pos:distance_to_sqr(goal)<=(slot.arrived==p and 0.97 or 0.67)^2 then
+        if slot.arrived~=p then
+            stop(o)
+            slot.arrived,slot.walking,slot.last,slot.pose=p,nil,nil,nil
+        end
+        return true
+    end
+    slot.arrived,slot.pose=nil,nil
+    if not slot.last or pos:distance_to_sqr(slot.last)>0.16 then
+        slot.last,slot.moved=pos,now
+    end
+    if slot.walking==p and now-slot.moved<3800 then return false end
+    if not steady(o) or not o:accessible(p.vertex) then return false end
+    release(o,slot.manager)
+    slot.manager:set_state(slot.gait or (o:active_item() and o:weapon_unstrapped() and "patrol" or "walk"))
+    o:set_desired_position(goal)
+    o:set_dest_level_vertex_id(p.vertex)
+    o:set_path_type(game_object.level_path)
+    o:set_body_state(move.standing)
+    o:set_mental_state(anim.free)
+    o:set_sight(look.path_dir,nil,0)
+    o:set_movement_type(move.walk)
+    slot.moved,slot.walking=now,p
+    return false
+end
+
+function orient(o,slot,pose,yaw,now,actor)
+    if not steady(o) then return false end
+    local turn=slot.pose~=pose or slot.yaw~=yaw or slot.actor~=actor
+    if not turn and now<slot.next_turn then return true end
+    local pos=o:position()
+    local d=vector():set(math.sin(yaw),0,math.cos(yaw))
+    if actor then
+        local p=db.actor:position()
+        if (p.x-pos.x)^2+(p.z-pos.z)^2>0.01 then d:set(p.x-pos.x,0,p.z-pos.z):normalize() end
+    end
+    local first=turn or state_mgr.get_state(o)~=pose
+    if first or o:direction():dotproduct(d)<0.98 then
+        if first then release(o,slot.manager) end
+        o:set_desired_direction(d)
+        local target=actor and {look_object=db.actor}
+            or {look_position=vector():set(pos.x+d.x*8,pos.y+1.4,pos.z+d.z*8)}
+        slot.manager:set_state(pose,nil,nil,target,first and {fast_set=true} or nil)
+        o:set_sight(look.direction,vector():set(d),true)
+    end
+    slot.pose,slot.yaw,slot.actor,slot.next_turn=pose,yaw,actor,now+1500
+    return true
+end
+
+local function elapsed(s,dt)
+    s.left=math.max(0,s.left-dt)
+    return s.left==0
+end
+
+local function enter(s,phase,delay)
+    s.phase,s.left=phase,delay
+end
+
+local lines={"air","sun","beasts","almost"}
+local function approach(s,o,now,dt)
+    local slot=rt.slots[sergeant]
+    if s.phase=="trail" then
+        local reached=walk_to(o,slot,route[2],now)
+        if reached then orient(o,slot,"guard",route[2].yaw,now) end
+        if (slot.walking or reached) and elapsed(s,dt) then
+            -- A detour or an obstructed path must not make him announce the
+            -- meeting while he is still at the starting point.
+            if s.line==4 and not reached and o:position():distance_to_sqr(vector():set(route[2].x,route[2].y,route[2].z))>8^2 then return end
+            if lines[s.line] then
+                message(lines[s.line])
+                s.line=s.line+1
+                s.left=s.line==5 and 3000 or 6000
+            elseif reached then
+                message("watch")
+                enter(s,"pause",1000)
+            end
+        end
+    elseif s.phase=="pause" then
+        orient(o,slot,"guard",route[2].yaw,now)
+        if elapsed(s,dt) then enter(s,"visit") end
+    elseif walk_to(o,slot,route[3],now) then
+        if not orient(o,slot,"wait_trade",route[3].yaw,now) then return end
+        if s.phase=="visit" then
+            enter(s,"meet",10000)
+        elseif s.phase=="meet" and elapsed(s,dt) then
+            message("ready")
+            enter(s,"listen",2000)
+        elseif s.phase=="listen" and elapsed(s,dt) then
+            message("noise")
+            enter(s,"circle",5000)
+            s.stage=1
+        end
+    end
+end
+
+local function defend(sec,o,now,finishing)
+    local slot=rt.slots[sec]
+    local arrived=walk_to(o,slot,posts[sec],now)
+    if arrived or finishing and sec==sergeant and o:position():distance_to_sqr(db.actor:position())<3^2 then
+        local talk=finishing and sec==sergeant
+        local pose=state_lib.states.bloodsucker_search and "bloodsucker_search" or "threat_danger"
+        orient(o,slot,talk and "wait_trade" or pose,arcs[sec],now,talk)
+    end
+end
+
+local function battle(s,team,now,dt)
+    if s.phase=="fight" then
+        rt.due=now+250
+        if pf_skad_pack.cleared(s.wave,team,now) then
+            s.wave=nil
+            enter(s,"quiet",s.stage==3 and 5000 or 3000)
+        end
+    elseif s.phase=="quiet" and elapsed(s,dt) then
+        if s.stage==3 then
+            message("safe")
+            enter(s,"talk")
+        else
+            if s.stage==1 then message("more",wolf) else message("stomp",petruha) end
+            s.stage=s.stage+1
+            enter(s,"circle",3000)
+        end
+    elseif s.phase=="circle" and elapsed(s,dt) then
+        -- A fighter need not have reached his post. Cancel his walk and let
+        -- the normal combat planner take over on the very next update.
+        s.wave=pf_skad_pack.plan(s.stage)
+        enter(s,"fight")
+        rt.due=now
+    end
+end
+
+function update(runtime,now,bind)
+    if now<rt.due then return end
+    rt.due=now+100
+    local dt=math.min(350,math.max(0,now-(rt.last or now)))
+    rt.last=now
+    local s=state()
+    if not s or s.phase=="done" or device().precache_frame>0 or device():is_paused() or not db.actor:alive()
+        or level.name()~="pripyat_full" or db.actor:is_talking() then return end
+    if s.phase=="depart" or s.phase=="return" then travel(s,runtime,now) return end
+    if s.phase=="pay" then pay(s) return end
+    local team={}
+    for _,sec in ipairs(group) do
+        local o=member(runtime,sec,s.phase=="fight",bind)
+        if o then team[sec]=o end
+    end
+    if s.phase=="fight" then
+        battle(s,team,now,dt)
+        return
+    end
+    if not team[sergeant] then return end
+    if not s.stage then
+        for _,sec in ipairs(group) do
+            if sec~=sergeant and team[sec] then
+                local p=posts[sec]
+                orient(team[sec],rt.slots[sec],p.pose,p.yaw,now)
+            end
+        end
+        approach(s,team[sergeant],now,dt)
+        return
+    end
+    local finishing=s.phase=="talk" or s.phase=="chosen"
+    for sec,o in pairs(team) do defend(sec,o,now,finishing) end
+    if finishing then rt.due=now+300 else battle(s,team,now,dt) end
+end
+
+local stages={"defend","survive","giant"}
+local function objective(s)
+    if not s then return "desc",home end
+    if s.phase=="trail" then return "trail",sergeant end
+    if s.phase=="talk" or s.phase=="chosen" then return "talk",sergeant end
+    if s.phase=="depart" or s.phase=="return" or s.phase=="pay" then return end
+    if s.stage then
+        local n=s.stage
+        if s.phase=="circle" and n>1 then n=n-1 end
+        return stages[n]
+    end
+    return "keep",sergeant
+end
+
+-- Keep the task id issued by Skull, including saves made before this trip
+-- existed. The companion is a separate field actor and has a different id.
+function sync_task(ids,give)
+    local s=state()
+    local a=db.actor
+    if s and s.phase=="done" then
+        if rt.objective~="done" then
+            if a:get_task(job,true) then a:set_task_state(task.completed,job) end
+            rt.objective="done"
+        end
+        return
+    end
+    local key,sec=objective(s)
+    local target=sec and ids[sec]
+    if not key or sec and not target or key==rt.objective and target==rt.target then return end
+    local t=a:get_task(job,true)
+    if not t and not a:get_task(job,false) then
+        give(job,target)
+        t=a:get_task(job,true)
+    end
+    if not t then return end
+    t:set_title(game.translate_string(job.."_title"))
+    if target then t:change_map_location("secondary_task_location",target)
+    else t:remove_map_locations(false) end
+    local desc=game.translate_string(key=="desc" and job.."_desc" or prefix..key)
+    t:set_description(desc)
+    if rt.objective and key~=rt.objective then news_manager.send_task(a,"updated",t,desc) end
+    rt.objective,rt.target=key,target
+end

@@ -1,6 +1,6 @@
 -- Read-only F1 catalog and placement. The facade delegates creation to Pseudo A-Life.
 local communities = { "stalker", "bandit", "dolg", "freedom", "army",
-    "killer", "ecolog", "monolith", "zombied" }
+    "killer", "ecolog", "monolith", "zombied", "pf_flame" }
 local cache = {}
 local spawn_offsets = { 0, -1.5, 1.5, -3, 3 }
 local impl = {}
@@ -57,7 +57,7 @@ function impl.human_catalog()
     -- Retain a usable catalog when the separate NPC Editor addon is disabled.
     for _, community in ipairs(communities) do
         local section_name = "pf_f1_npc_" .. community
-        if ini:section_exist(section_name) and ini:line_exist(section_name, "visual") then
+        if community ~= "pf_flame" and ini:section_exist(section_name) and ini:line_exist(section_name, "visual") then
             impl.add_visual(result, seen, ini:r_string(section_name, "visual"))
         end
     end
@@ -94,7 +94,29 @@ function impl.monster_catalog()
     return result
 end
 
-function catalog(kind)
+-- Only the technical faction binds a selected mesh to a specific equipment profile.
+function impl.flame_catalog()
+    local ini, result = system_ini(), {}
+    local section = "pf_f1_npc_pf_flame"
+    if not ini:section_exist(section) or not ini:line_exist(section, "pf_f1_variants") then return result end
+    for id in string.gmatch(ini:r_string(section, "pf_f1_variants"), "[%w_]+") do
+        if ini:section_exist(id) and ini:line_exist(id, "community") and
+                ini:r_string(id, "community") == "pf_flame" and ini:line_exist(id, "visual") then
+            local visual = impl.visual_key(ini:r_string(id, "visual"))
+            if impl.mesh_exists(visual) then
+                result[#result + 1] = {section = id, visual = visual,
+                    name = string.match(visual, "([^\\]+)$") or visual}
+            end
+        end
+    end
+    return result
+end
+
+function catalog(kind, community)
+    if kind == "stalker" and community == "pf_flame" then
+        if not cache.pf_flame then cache.pf_flame = impl.flame_catalog() end
+        return cache.pf_flame
+    end
     if kind ~= "stalker" and kind ~= "mutant" then return {} end
     if not cache[kind] then
         cache[kind] = kind == "stalker" and impl.human_catalog() or impl.monster_catalog()
@@ -137,7 +159,7 @@ function prepare(kind, selected, community, slot, occupied)
     local actor = db.actor
     if not actor or not actor:alive() then return nil, "pf_f1_status_actor_missing" end
     local allowed = false
-    for _, item in ipairs(catalog(kind)) do
+    for _, item in ipairs(catalog(kind, community)) do
         if item == selected then allowed = true; break end
     end
     if not allowed then return nil, "pf_f1_npc_status_no_selection" end
@@ -148,6 +170,7 @@ function prepare(kind, selected, community, slot, occupied)
             if faction.community == community then section = faction.section; break end
         end
         if not section then return nil, "pf_f1_status_not_allowed" end
+        if community == "pf_flame" then section = selected.section end
         if not impl.mesh_exists(selected.visual) then return nil, "pf_f1_npc_status_model_missing" end
     end
     local position, vertex = impl.spawn_point(actor, slot, occupied)

@@ -1,0 +1,463 @@
+-- Old Friend. Only plain quest data is serialized. All client handles are
+-- scoped to the current binder and discarded on load.
+local tower,field,home = "pf_skad_zulus","pf_skad_zulus_field","pf_skad_zulus_home"
+local item,job = "pf_skad_flame_pda","pf_skad_friend"
+local camp={x=-1144.035034,y=16.612402,z=-1262.008545,yaw=2.029948950,
+    vertex=1625090,graph=388,pose="sit_knee"}
+-- The editor saved both looks on the same vertex. Quick save [4] still
+-- contains the starting post, 19 m south of the two one-second looks.
+local start={x=-1251.329712,y=-0.338529,z=-77.021744,yaw=-0.228056356,
+    vertex=1115862,graph=429,pose="guard"}
+local finish_pos=vector():set(-1251.559326,-0.331998,-57.999981)
+local attackers={
+    {section="pf_skad_flame_2",x=-1271.777100,y=0.014307,z=-71.723640,yaw=1.402891874,vertex=1016282,graph=429},
+    {section="pf_skad_flame_3",x=-1270.653076,y=-0.336156,z=-28.624899,yaw=2.394155502,vertex=1023377,graph=429},
+    {section="pf_skad_flame_4",x=-1230.844360,y=0.017956,z=-60.516384,yaw=0.417802513,vertex=1213732,graph=439}
+}
+local rt
+local function state()
+    return alife_storage_manager.get_state().pf_skad_friend
+end
+
+function reset()
+    rt={due=0}
+end
+
+function add_posts(points,residents)
+    local seat=points[10]
+    points[tower],points[field]=camp,start
+    points[home]={x=seat.x,y=seat.y,z=seat.z,yaw=seat.yaw,pose="pf_skad_sit"}
+    for _,sec in ipairs({tower,field,home}) do
+        residents[#residents+1]={point=sec,sec=sec,friend=true,sweep_dialog=true}
+    end
+end
+
+function skull_topic()
+    local s=state()
+    if not s then return "pf_skad_friend_offer" end
+    if s.phase=="report" then return "pf_skad_friend_report" end
+    if s.phase=="done" then return pf_skad_orders.skull_topic() end
+end
+
+function topic(sec)
+    if sec==home then return pf_skad_tower.topic() end
+    local s=state()
+    if not s then return false end
+    if sec==tower then
+        if s.phase=="meet" then return "pf_skad_friend_meet" end
+        if s.phase=="ready" then return "pf_skad_friend_ready" end
+    elseif sec==field then
+        if s.phase=="talk" then return "pf_skad_friend_factory" end
+        if rt and rt.returning then return false end
+        if s.phase=="read" then return "pf_skad_friend_resume" end
+        if s.phase=="bring" and db.actor:object(item) then
+            return "pf_skad_friend_record"
+        end
+    end
+    return false
+end
+
+function accept()
+    if not state() and xr_logic.pstor_retrieve(db.actor,"pf_skad_skull_weapon_v1",0)~=0 then
+        alife_storage_manager.get_state().pf_skad_friend={phase="meet"}
+    end
+end
+
+local function advance(from,to)
+    local s=state()
+    if s and s.phase==from then s.phase=to end
+end
+
+function briefed() advance("meet","ready") end
+function leave() advance("ready","depart") end
+function ambush() advance("talk","alert") end
+function return_home() advance("read","return") end
+function finish() advance("report","done") end
+
+function give_record(first,second)
+    local s=state()
+    if not s or s.phase~="bring" then return end
+    local npc=dialogs.who_is_npc(first,second)
+    local pda=db.actor:object(item)
+    if not pda or not npc or npc:section()~=field then return end
+    -- If the window is closed here, resume with the PDA already handed over.
+    s.phase="read"
+    db.actor:transfer_item(pda,npc)
+end
+
+-- An exact editor preview in an authoring save must not occupy the post
+-- together with the story character. Never match an arbitrary editor NPC.
+local function clear_preview(sim,records,id,wrapper,who,p)
+    local key=tostring(id)
+    local rec=records[key]
+    if not rec or rec.id~=id or rec.wrapper~=wrapper or rec.specific~=who
+        or not rec.scene_static_owner or rec.level~="pripyat_full" or rec.pending_delete
+        or math.abs(rec.x-p.x)>0.02 or math.abs(rec.y-p.y)>0.02 or math.abs(rec.z-p.z)>0.02
+        or math.abs(rec.yaw-p.yaw)>0.001 then return true end
+    local server=sim:object(id,true)
+    if not server or server:section_name()~=wrapper or server.parent_id~=65535 then return true end
+    local o=level.object_by_id(id)
+    if o then
+        if not o:alive() then return true end
+        if not o:is_talking() and not rt[id] then
+            sim:set_switch_online(id,false)
+            sim:set_switch_offline(id,true)
+            rt[id]=true
+        end
+        return false
+    end
+    records[key]=nil
+    sim:release(server,true)
+    return true
+end
+
+local function authoring(sim)
+    local editor=alife_storage_manager.get_state().pf_npc_editor
+    local records=editor and editor.npcs
+    if not records then return true end
+    local ok=clear_preview(sim,records,10753,"pf_ne_npc_0375","pri_a15_zulus",camp)
+    local last={x=-1251.820679,y=-0.318841,z=-58.304276,yaw=0.708513141}
+    if not clear_preview(sim,records,12288,"pf_ne_npc_0375","pri_a15_zulus",last) then ok=false end
+    if not clear_preview(sim,records,12288,"pf_ne_npc_0375","pri_a15_zulus",start) then ok=false end
+    for i,id in ipairs({12802,13057,13313}) do
+        if not clear_preview(sim,records,id,"pf_ne_npc_0403","zat_b5_stalker_4",attackers[i]) then ok=false end
+    end
+    return ok
+end
+
+-- The returning party frees the infirmary during the fade. This also
+-- restores the regular bar post in saves already at the report or beyond.
+function gunko_back()
+    local s=state()
+    return s and (s.phase=="return" or s.phase=="report" or s.phase=="done")
+end
+
+function station(sim,runtime,loading)
+    local s=state()
+    if not s then return nil end
+    if not loading and not rt.previews then rt.previews=authoring(sim) end
+    local phase=s.phase
+    runtime.friend_active=phase~="done" and phase~="report" and phase~="meet" and phase~="ready"
+    if phase=="meet" or phase=="ready" or phase=="depart" then return tower end
+    if phase=="report" or phase=="done" then return home end
+    return field
+end
+
+local function travel(s,runtime,now)
+    if not rt.dark then
+        level.add_complex_effector("fade_in_out",105286)
+        rt.dark=now+1100
+        runtime.next_at=now
+        return
+    end
+    if now<rt.dark then return end
+    local a=db.actor
+    if s.phase=="depart" then
+        a:set_actor_position(vector():set(-1251.60,-0.29,-79.10))
+        a:set_actor_direction(0.13)
+        s.phase="walk"
+    else
+        a:set_actor_position(vector():set(616.65,-5.135,1385.85))
+        a:set_actor_direction(2.60)
+        s.phase="report"
+        runtime.friend_post=nil
+    end
+    level.remove_pp_effector(105286)
+    rt.dark=nil
+    runtime.next_at=now
+end
+
+local function stop(o)
+    o:set_movement_type(move.stand)
+    o:set_path_type(game_object.no_path)
+    o:set_desired_position()
+    o:set_desired_direction()
+end
+
+local function cancel(executor)
+    local st=executor and executor.states
+    if st and (st.current_state or st.target_state or st.anim_marker) then
+        executor:set_state(nil,true)
+    end
+end
+
+local function fight_mode(o,st,active)
+    if rt.fighting==active then return end
+    rt.fighting=active
+    rt.on_post,rt.look,rt.walking,rt.last,rt.returning=nil,nil,nil,nil,nil
+    -- Only combat ignore changes. LTX immunities and the invulnerable
+    -- remark remain in force when Zulus helps the player.
+    if st.overrides then
+        st.overrides.min_post_combat_time=0
+        st.overrides.max_post_combat_time=0
+    end
+    st.combat_ignore.enabled=not active
+    o:set_visual_memory_enabled(active)
+    if active then
+        stop(o)
+        cancel(st.state_mgr.animation)
+        cancel(st.state_mgr.animstate)
+        o:restore_sound_threshold()
+    else
+        o:set_sound_threshold(1000000)
+        local enemy=o:best_enemy()
+        if enemy then o:enable_memory_object(enemy,false) end
+    end
+    o:set_relation(game_object.neutral,db.actor)
+    db.actor:set_relation(game_object.neutral,o)
+    o:force_set_goodwill(0,db.actor)
+end
+
+-- The final leg and the walk back from combat share the same AI vertex.
+-- Decide by position, so a save during the return needs no extra phase.
+local function at_factory(o,m,now)
+    local pos=o:position()
+    local distance=pos:distance_to_sqr(finish_pos)
+    if distance<=0.65^2 or rt.on_post and distance<=0.9^2 then
+        if not rt.on_post then stop(o) end
+        rt.on_post,rt.walking,rt.last=true,nil,nil
+        return true
+    end
+    rt.on_post,rt.look=nil,nil
+    if not rt.last or pos:distance_to_sqr(rt.last)>0.16 then rt.last,rt.moved=pos,now end
+    if rt.walking and now-rt.moved<4000 then return false end
+    if not (o:weapon_unstrapped() or o:weapon_strapped()) or not o:accessible(1115886) then return false end
+    cancel(m.animation)
+    cancel(m.animstate)
+    m:set_state(o:active_item() and o:weapon_unstrapped() and "patrol" or "walk")
+    o:set_desired_direction()
+    o:set_desired_position(vector():set(finish_pos))
+    o:set_dest_level_vertex_id(1115886)
+    o:set_path_type(game_object.level_path)
+    o:set_body_state(move.standing)
+    o:set_mental_state(anim.free)
+    o:set_sight(look.path_dir,nil,0)
+    o:set_movement_type(move.walk)
+    rt.walking,rt.moved=true,now
+    return false
+end
+
+-- Keep the first authored glance. On the second stop he addresses the
+-- actual player, who may have walked past him or lagged behind.
+local function face(o,m,pose,mode,now)
+    local pos=o:position()
+    local actor=db.actor:position()
+    local dx,dz=actor.x-pos.x,actor.z-pos.z
+    local len=math.sqrt(dx*dx+dz*dz)
+    local follow=mode=="actor" or mode=="watch" and len<(rt.follow and 12 or 10)
+    local d
+    if follow and len>0.05 then
+        d=vector():set(dx/len,0,dz/len)
+    else
+        local yaw=mode=="glance" and -1.613366365 or 0.956868887
+        d=vector():set(math.sin(yaw),0,math.cos(yaw))
+    end
+    local changed=rt.look~=mode or rt.follow~=follow
+    if not changed and (now<rt.next_turn or state_mgr.get_state(o)==pose and o:direction():dotproduct(d)>.995) then
+        return true
+    end
+    if not (o:weapon_unstrapped() or o:weapon_strapped()) then return false end
+    local new_pose=rt.pose~=pose or not rt.look
+    if new_pose then
+        stop(o)
+        cancel(m.animation)
+        cancel(m.animstate)
+    end
+    o:set_desired_direction(d)
+    local target=follow and {look_object=db.actor}
+        or {look_position=vector():set(pos.x+d.x*8,pos.y+1.4,pos.z+d.z*8)}
+    m:set_state(pose,nil,nil,target,new_pose and {fast_set=true} or nil)
+    o:set_sight(look.direction,vector():set(d),true)
+    rt.look,rt.follow,rt.pose,rt.next_turn=mode,follow,pose,now+2000
+    return true
+end
+
+local function walk(s,o,m,now)
+    if s.phase=="walk" then
+        if not at_factory(o,m,now) then return end
+        s.phase="look"
+    end
+    if not face(o,m,"wait_trade",s.phase=="look" and "glance" or "actor",now) then return end
+    rt.until_at=rt.until_at or now+1000
+    if now>=rt.until_at then
+        s.phase=s.phase=="look" and "turn" or "talk"
+        rt.until_at=nil
+    end
+end
+
+local function enemy(sim,s,p,i)
+    local rec=s.men[i]
+    if not rec then
+        local server=sim:create(p.section,vector():set(p.x,p.y,p.z),p.vertex,p.graph)
+        if server then
+            server.m_smart_terrain_id=65535
+            server.angle=vector():set(0,-p.yaw,0)
+            server:o_torso().yaw=-p.yaw
+            s.men[i]={id=server.id,name=server:name()}
+        end
+        return true
+    end
+    if rec.dead then return false end
+    local server=sim:object(rec.id,true)
+    if not server or server:section_name()~=p.section or server:name()~=rec.name then
+        rec.dead=true
+        return false
+    end
+    local npc=level.object_by_id(rec.id)
+    if npc and not npc:alive() or not npc and not server:alive() then
+        rec.dead,s.last_dead=true,i
+        return false
+    end
+    return true,npc
+end
+
+local function fight(s,zulus,now)
+    local sim=alife()
+    s.men=s.men or {}
+    local alive=false
+    for i,p in ipairs(attackers) do
+        local active,o=enemy(sim,s,p,i)
+        if active then alive=true end
+        if o and db.storage[o:id()] then
+            local st=db.storage[o:id()]
+            if not st.pf_friend_alert or now>=st.pf_friend_alert then
+                local actor=db.actor
+                o:set_relation(game_object.enemy,actor)
+                o:force_set_goodwill(-1000,actor)
+                o:enable_vision(true)
+                o:make_object_visible_somewhen(actor)
+                o:enable_memory_object(actor,true)
+                o:register_in_combat()
+                if zulus and zulus:alive() then
+                    zulus:enable_memory_object(o,true)
+                    zulus:make_object_visible_somewhen(o)
+                end
+                st.pf_friend_alert=now+1600
+            end
+        end
+    end
+    if not alive then s.phase="search" end
+end
+
+-- Insert the evidence after death_manager has generated the ordinary loot.
+-- Prefer the last death so the actor cannot have emptied that body mid-fight.
+local function evidence(s)
+    local actor,sim=db.actor,alife()
+    if actor:object(item) then s.phase="bring";return end
+    local old=s.pda and sim:object(s.pda,true)
+    if old and old:section_name()==item then
+        if old.parent_id==actor:id() then s.phase="bring" end
+        return
+    end
+    s.phase="search"
+    if s.last_dead then
+        for offset=0,2 do
+            local i=(s.last_dead-1+offset)%3+1
+            local rec=s.men[i]
+            local body=sim:object(rec.id,true)
+            if body and body:section_name()==attackers[i].section and body:name()==rec.name and not body:alive() then
+                local pda=sim:create(item,body.position,body.m_level_vertex_id,body.m_game_vertex_id,rec.id)
+                if pda then s.pda=pda.id;s.carrier=rec.id end
+                return
+            end
+        end
+    end
+    -- Extreme corpse cleanup settings can remove every body. Leave one
+    -- physical PDA on the ground, still requiring the player to collect it.
+    local pos=level.vertex_position(1115886)
+    pos.y=pos.y+0.3
+    local pda=sim:create(item,pos,1115886,429)
+    if pda then s.pda=pda.id;s.carrier=nil end
+end
+
+function update(runtime,now,bind)
+    if now<rt.due then return end
+    rt.due=now+100
+    if device().precache_frame>0 or device():is_paused() or not db.actor:alive()
+        or db.actor:is_talking() or level.name()~="pripyat_full" then return end
+    local s=state()
+    if not s then return end
+    local phase=s.phase
+    if phase=="depart" or phase=="return" then
+        travel(s,runtime,now)
+        return
+    end
+    if phase=="report" or phase=="done" then return end
+    local id=runtime.ids[field]
+    local o=id and level.object_by_id(id)
+    local st=o and o:section()==field and db.storage[id]
+    local ready=st and st.state_mgr and st.combat_ignore and runtime.friend_post
+    if ready then
+        if not rawequal(rt.manager,st.state_mgr) then
+            rt.manager,rt.fighting,rt.walking,rt.last=st.state_mgr,nil,nil,nil
+            rt.look,rt.until_at,rt.slot=nil,nil,{}
+        end
+        if o:is_talking() then return end
+        if phase=="alert" then s.phase,phase="fight","fight" end
+        fight_mode(o,st,phase=="fight")
+        if phase=="walk" or phase=="look" or phase=="turn" then
+            walk(s,o,st.state_mgr,now)
+        elseif phase=="talk" then
+            face(o,st.state_mgr,"wait_trade","actor",now)
+        elseif phase=="search" or phase=="bring" or phase=="read" then
+            rt.returning=not at_factory(o,st.state_mgr,now)
+            if not rt.returning then
+                face(o,st.state_mgr,"bloodsucker_search","watch",now)
+            end
+        end
+        if (phase=="bring" or phase=="read" or phase=="talk") and not o:is_talk_enabled() then
+            rt.slot.topic=nil
+        end
+        bind(o,st,runtime.friend_post,rt.slot)
+    end
+    if phase=="fight" then
+        rt.due=now+300
+        fight(s,ready and o,now)
+        if s.phase=="search" and ready then fight_mode(o,st,false) end
+    elseif phase=="search" or phase=="bring" then
+        rt.due=now+300
+        evidence(s)
+    elseif phase~="walk" and phase~="look" and phase~="turn" then
+        rt.due=now+300
+    end
+end
+
+local objectives={meet="desc",ready="desc",walk="walk",look="walk",turn="walk",
+    talk="talk",fight="fight",search="search",bring="bring",read="bring",report="back"}
+
+function sync_task(ids,give)
+    local s=state()
+    if not s then return end
+    local actor=db.actor
+    if s.phase=="done" then
+        if rt.objective~="done" then
+            if actor:get_task(job,true) then actor:set_task_state(task.completed,job) end
+            rt.objective="done"
+        end
+        return true
+    end
+    local key=objectives[s.phase]
+    if not key then return end
+    local target
+    if key=="desc" then target=ids[tower]
+    elseif key=="back" then target=ids.pf_skad_skull
+    elseif key=="search" then
+        if s.pda and not s.carrier then target=s.pda end
+    elseif key~="fight" then target=ids[field] end
+    if key~="search" and key~="fight" and not target then return end
+    if rt.objective==key and rt.target==target then return end
+    local native=actor:get_task(job,true)
+    if not native and not actor:get_task(job,false) then
+        give(job,target)
+        native=actor:get_task(job,true)
+    end
+    if not native then return end
+    if target then native:change_map_location("secondary_task_location",target)
+    else native:remove_map_locations(false) end
+    local text=game.translate_string("pf_skad_friend_"..key)
+    native:set_description(text)
+    if rt.objective and rt.objective~=key then
+        news_manager.send_task(actor,"updated",native,text)
+    end
+    rt.objective,rt.target=key,target
+end

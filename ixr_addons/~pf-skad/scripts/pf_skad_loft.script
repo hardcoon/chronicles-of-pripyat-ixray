@@ -1,0 +1,438 @@
+-- The final part of the sweep outlives Gunko's binder. Only identifiers,
+-- phase and remaining time travel in the existing Lua save.
+local top={pos=vector():set(273.907166,8.780358,936.118713),vertex=8411020,graph=27}
+local body={ pos=vector():set(266.365875, 8.783313, 929.677979), yaw=1.966619372, vertex=8340574, graph=27 }
+local controller={ pos=vector():set(272.172028, 8.783331, 929.867798), yaw=-1.610262871, vertex=8314946, graph=27 }
+local dead_section="pf_skad_loft_dead"
+local mutant_section="pf_skad_loft_controller"
+local anchor_section="pf_skad_loft_anchor"
+local rt
+
+local function progress()
+    local march=alife_storage_manager.get_state().pf_skad_march
+    return march and march.loft
+end
+
+-- Only these two 2D cues are pitch-matched. World sounds keep their normal
+-- time scaling, including the shot from the sergeant's window.
+local function clear_focus()
+    local snd=rt.focus
+    rt.focus=nil
+    if snd and snd:playing() then snd:stop() end
+end
+
+local function play_focus(path,pitch)
+    clear_focus()
+    local snd=sound_object(path)
+    rt.focus=snd
+    snd:play(db.actor,0,sound_object.s2d)
+    snd.frequency=pitch/math.max(0.001,rt.slow)
+end
+
+local function restore_time()
+    if rt and rt.normal then
+        local current=level.get_global_time_factor()
+        if math.abs(current-rt.slow)<0.001 then level.set_global_time_factor(rt.normal) end
+        rt.normal,rt.slow=nil,nil
+        clear_focus()
+    end
+end
+
+-- Inventory slot blocks belong to the live actor and are reference-counted.
+-- The save keeps the cinematic phase, never the transient block itself.
+local function hold_weapons(actor,s)
+    if rt.weapons_hidden then return end
+    if not s.hand_slot then
+        local held=actor:active_item()
+        s.hand_slot=held and actor:active_slot() or 0
+        s.hand_id=held and held:id()
+    end
+    actor:hide_weapon()
+    rt.weapons_hidden=s
+end
+
+local function finish_slow_motion()
+    restore_time()
+    local s=rt.weapons_hidden
+    if not s then return end
+    rt.weapons_hidden=nil
+    local actor=db.actor
+    if not actor or not actor:alive() then return end
+    actor:restore_weapon()
+    -- Activate() queues the last blocked key as the next slot. Override that
+    -- request before the next inventory update, even after a mid-scene load.
+    local held=s.hand_slot>0 and actor:item_in_slot(s.hand_slot)
+    actor:activate_slot(held and held:id()==s.hand_id and s.hand_slot or 0)
+    s.hand_slot,s.hand_id=nil,nil
+end
+
+function reset()
+    -- A new actor has fresh slot counters. Do not send an unblock to it.
+    if rt and rt.normal then pcall(restore_time) end
+    rt={due=0,sounds={}}
+end
+
+local function slow_time()
+    if rt.normal then return end
+    rt.normal=level.get_global_time_factor()
+    rt.slow=rt.normal*0.20
+    level.set_global_time_factor(rt.slow)
+end
+
+local function news(sender,key)
+    xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+    db.actor:give_game_news(game.translate_string("pf_skad_"..sender.."_name"),
+        game.translate_string("pf_skad_"..key),"ui_inGame2_Dolg_2",0,7000,0)
+end
+
+-- Sound ownership must survive the removal of the local NPC.
+local function spatial(path,point,near,far)
+    local snd=sound_object(path)
+    snd:play_at_pos(db.actor,point,0,sound_object.s3d)
+    snd.min_distance=near
+    snd.max_distance=far
+    snd.volume=1
+    rt.sounds[#rt.sounds+1]=snd
+end
+
+local function owned(sim,id,section)
+    local obj=id and sim:object(id,true)
+    if obj and obj:section_name()==section then return obj end
+end
+
+local function create(sim,section,p)
+    -- Vertex anchors are on the navigable floors. Never snap either
+    -- display position or the 3D triggers to the anchor.
+    local obj=sim:create(section,vector():set(p.pos),p.vertex,p.graph)
+    if obj then
+        obj.position=vector():set(p.pos)
+        obj.m_smart_terrain_id=65535
+        obj.angle=vector():set(0,-p.yaw,0)
+    end
+    return obj
+end
+
+local function marker(sim,s,p)
+    local obj=owned(sim,s.anchor,anchor_section)
+    if not obj then
+        obj=sim:create(anchor_section,vector():set(p.pos),p.vertex,p.graph)
+        if not obj then return end
+        sim:set_switch_online(obj.id,false)
+        sim:set_switch_offline(obj.id,true)
+        obj.position=vector():set(p.pos)
+        s.anchor=obj.id
+    end
+    return obj.id
+end
+
+-- Don't visibly teleport the sergeant while the player is still looking
+-- at his window. A wall also counts when leaving the room backwards.
+local function out_of_sight(p)
+    local dev=device()
+    local target=vector():set(p.x,p.y+1.05,p.z)
+    local d=vector():set(target):sub(dev.cam_pos)
+    local length=dev.cam_pos:distance_to(target)
+    if length<0.1 then return false end
+    d:normalize()
+    local half=math.atan(math.tan(math.rad(dev.fov)*0.5)*math.max(1,dev.width/dev.height))
+    if dev.cam_dir:dotproduct(d)<math.cos(half+0.12) then return true end
+    local ray=ray_pick()
+    ray:set_flags(2)
+    ray:set_position(dev.cam_pos)
+    ray:set_direction(d)
+    ray:set_range(length)
+    ray:set_ignore_object(db.actor)
+    return ray:query() and ray:get_distance()<length-1.6
+end
+
+local function waiting_post(runtime,ryleev,meeting)
+    if rt.wait_post then return rt.wait_post end
+    local post={}
+    for k,v in pairs(ryleev) do post[k]=v end
+    post.pos,post.dir,post.look=meeting.pos,meeting.dir,meeting.look
+    post.heading,post.vertex,post.graph=meeting.heading,meeting.vertex,meeting.graph
+    post.state,post.sweep_dialog="wait",true
+    local id=runtime.ids[ryleev.sec]
+    if id then
+        runtime.pinned[id],runtime.slots[id],runtime.online[id]=nil,nil,nil
+    end
+    rt.wait_post=post
+    return post
+end
+
+function sync(sim,runtime,by_section,loading)
+    local data=alife_storage_manager.get_state().pf_skad_march
+    local s=data and data.loft
+    local post=by_section.pf_skad_field_ryleev
+    local meeting=by_section.pf_skad_field_gunko
+    local server=owned(sim,runtime.ids[post.sec],post.sec)
+    local returning=s and s.phase=="return"
+    if returning and not s.back and not loading and out_of_sight(post.pos) then s.back=true end
+    if s and s.back then
+        waiting_post(runtime,post,meeting)
+    end
+    if server then
+        -- Scoped override only while in/around the building. A normal
+        -- distance of 100 m otherwise loses the client across the courtyard.
+        local keep=data and data.point==4 and not (s and s.back)
+            and db.actor:position():distance_to_sqr(top.pos)<60^2 or false
+        if rt.pinned_id~=server.id or rt.keep~=keep then
+            sim:set_switch_online(server.id,true)
+            sim:set_switch_offline(server.id,not keep)
+            rt.pinned_id,rt.keep=server.id,keep
+        end
+    end
+    if not s then return end
+    rt.gone=s.phase~="upstairs"
+    rt.step=returning and 5 or 4
+    rt.target=nil
+    if not loading then
+        if s.phase=="upstairs" then
+            rt.target=marker(sim,s,top)
+        elseif returning then
+            if s.back and server then rt.target=server.id
+            else rt.target=marker(sim,s,meeting) end
+        end
+    end
+    if returning and s.back then
+        pf_skad_rescue.route(s,rt,sim,marker,loading,runtime.ids)
+    end
+    return rt
+end
+
+function after_task(sim)
+    local s=progress()
+    if not s or not s.anchor or s.anchor==rt.target then return end
+    local obj=owned(sim,s.anchor,anchor_section)
+    if obj then sim:release(obj,true) end
+    s.anchor=nil
+end
+
+local function remains(s,sim)
+    local corpse=owned(sim,s.body,dead_section)
+    if not corpse then
+        corpse=create(sim,dead_section,body)
+        if not corpse then return end
+        corpse:o_torso().yaw=-body.yaw
+        corpse:kill()
+        s.body=corpse.id
+    end
+    return level.object_by_id(corpse.id)
+end
+
+local function no_target() return false end
+
+local function opponent(s,sim)
+    local obj=owned(sim,s.mutant,mutant_section)
+    if not obj then
+        obj=create(sim,mutant_section,controller)
+        if not obj then return end
+        obj:o_torso().yaw=-controller.yaw
+        s.mutant=obj.id
+    end
+    local o=level.object_by_id(obj.id)
+    if not o or not o:alive() then return o end
+    local st=db.storage[obj.id]
+    if not st then return end
+    if rt.bound~=st then
+        o:invulnerable(true)
+        o:set_visual_memory_enabled(false)
+        o:set_enemy_callback(no_target)
+        if o:position():distance_to_sqr(controller.pos)>0.01 then
+            o:set_npc_position(vector():set(controller.pos))
+        end
+        -- A monster's movement controller can reset its initial torso yaw
+        -- to north at net_spawn. Align the whole model before the clip.
+        xr_logic.mob_capture(o,true)
+        action(o,anim(anim.stand_idle),look(look.point,body.pos),cond(cond.look_end))
+        rt.bound=st
+        rt.playing=false
+    end
+    return o
+end
+
+local function strike(s,o,ids,post)
+    local source=ids.pf_skad_field_ryleev
+    local sergeant=source and level.object_by_id(source)
+    local pos=post.pos
+    spatial([[weapons\svd\svd_shoot]],vector():set(pos.x,pos.y+1.1,pos.z),35,210)
+    if o and o:alive() then
+        local source_actor=sergeant or o
+        o:invulnerable(false)
+        -- Let the native corpse and hit handlers supply the model's
+        -- reaction, particle and normal searchable inventory.
+        local effect=hit()
+        effect.draftsman=source_actor
+        effect.type=hit.fire_wound
+        effect.direction=vector():set(o:position()):sub(pos):normalize()
+        effect:bone("bip01_spine1")
+        effect.power=0.1
+        effect.impulse=12
+        o:hit(effect)
+        if o:alive() then o:kill(source_actor) end
+    end
+    s.phase,s.left="impact",2000
+    s.wait_for_death=true
+end
+
+local function cinematic(s,sim,ids,post,dt)
+    local actor=db.actor
+    if s.phase=="impact" then
+        -- The first delta after loading still uses the pre-cinematic rate.
+        local elapsed=dt/math.max(0.001,rt.slow or level.get_global_time_factor())
+        hold_weapons(actor,s)
+        slow_time()
+        -- Never start the release on a timer or on the SVD trigger. Kill
+        -- may be applied during a later update. A missing NPC cannot hold
+        -- the player in slow motion. Resuming a played cue never restarts it.
+        if s.wait_for_death then
+            local victim=s.mutant and level.object_by_id(s.mutant)
+            if victim and victim:section()==mutant_section and not victim:alive() then
+                s.wait_for_death=nil
+                s.left=2000
+                play_focus([[pf_skad\focus_out]],1)
+                return
+            end
+        end
+        -- Device time already includes the global factor. Count two real
+        -- seconds of unpaused gameplay, also after loading at this beat.
+        s.left=s.left-elapsed
+        if s.left<=0 then
+            finish_slow_motion()
+            rt.bound=nil
+            s.phase,s.left="await_call",5000
+            s.wait_for_death,s.focus_started=nil,nil
+        end
+        return
+    elseif s.phase=="await_call" then
+        -- Keep the call and the rendezvous marker together, after slow motion.
+        s.left=s.left-dt/math.max(0.001,level.get_global_time_factor())
+        if s.left<=0 then
+            s.phase,s.left="return",nil
+            news("ryleev","return_call")
+        end
+        return
+    end
+    local o=opponent(s,sim)
+    if not o then
+        finish_slow_motion()
+        return
+    end
+    if not o:alive() then
+        strike(s,o,ids,post)
+        return
+    end
+    hold_weapons(actor,s)
+    if s.phase=="appear" then
+        s.phase,s.left="turn",2400
+    end
+    -- Loading a first-person save restores the actor's body angle, not
+    -- the last camera turn. Reframe before restarting an interrupted clip.
+    if s.phase=="attack" and not rt.turn then
+        s.phase,s.left="turn",2400
+    end
+    if s.phase=="turn" then
+        local p=controller.pos
+        local head=vector():set(p.x,p.y+1.35,p.z)
+        if not rt.turn then
+            actor:actor_look_at_point(head)
+            rt.turn=true
+            return
+        end
+        s.left=s.left-dt
+        local dir=vector():set(head):sub(device().cam_pos):normalize()
+        if (device().cam_dir:dotproduct(dir)<0.98 or o:direction().x>-0.92) and s.left>0 then return end
+        -- Keep the old save flag for the one-time stamina drain. Replaying
+        -- the camera turn after a load must only reacquire the slot block.
+        if not s.disarmed then
+            if not is_god_mode() then actor.power=-actor.power end
+            s.disarmed=true
+            s.before_attack=2000
+            return
+        end
+        -- controller_animation.omf: psy_attack_0 = 51 frames at 30 Hz.
+        s.phase,s.left="attack",850
+    end
+    local entering=not rt.normal
+    slow_time()
+    if entering and s.before_attack==2000 and not s.focus_started then
+        s.focus_started=true
+        play_focus([[pf_skad\focus_in]],0.20)
+    end
+    -- Let the player see the controller before the attack clip starts.
+    -- The saved remainder survives a camera reset.
+    if s.before_attack then
+        if entering then return end
+        s.before_attack=s.before_attack-dt/math.max(0.001,rt.slow)
+        if s.before_attack>0 then return end
+        s.before_attack=nil
+    end
+    if not rt.playing then
+        -- Use only the model's clip. The actual psy ability would seize
+        -- the camera and lock the player's movement.
+        xr_logic.mob_capture(o,true)
+        action(o,anim("psy_attack_0"),look(look.point,body.pos),cond(cond.anim_end))
+        rt.playing=true
+        return
+    end
+    s.left=s.left-dt
+    if s.left<=0 then strike(s,o,ids,post) end
+end
+
+local function advance(s,ids,post,now)
+    local sim=alife()
+    local a=db.actor:position()
+    local dt=device().time_delta
+    if s.phase=="upstairs" then
+        if a:distance_to_sqr(top.pos)>1 then return end
+        local g=ids.pf_skad_field_gunko
+        local gunko=g and level.object_by_id(g)
+        local pos=gunko and gunko:position() or vector():set(s.from_x,s.from_y,s.from_z)
+        s.from_x,s.from_y,s.from_z=pos.x,pos.y+1.2,pos.z
+        s.phase,s.left,s.shots="burst",3000,0
+        dt=0
+    end
+    if s.phase=="burst" then
+        -- Entered the upstairs marker this tick, or resumed a pre-change save.
+        if not s.body then remains(s,sim) end
+        s.left=s.left-dt
+        local paths={[[weapons\rpd\rpd_shoot]],[[weapons\rpd\rpd_shoot1]],[[weapons\rpd\rpd_shoot2]]}
+        if s.shots<3 and 3000-s.left>=s.shots*125 then
+            s.shots=s.shots+1
+            spatial(paths[s.shots],vector():set(s.from_x,s.from_y,s.from_z),10,90)
+        end
+        if s.left>0 then return end
+        s.phase,s.left="body",nil
+        news("gunko","floor_clear")
+    end
+    if s.phase=="body" then
+        if a:distance_to_sqr(body.pos)>45^2 then rt.due=now+300 return end
+        local o=remains(s,sim)
+        if not o or o:alive() then return end
+        local pos=o:position()
+        if a:distance_to_sqr(pos)>=1 then return end
+        s.phase="appear"
+    end
+    cinematic(s,sim,ids,post,dt)
+end
+
+function update(ids,post,now)
+    if now<rt.due then return end
+    if level.name()~="pripyat_full" or not db.actor:alive() then finish_slow_motion() return end
+    if device().precache_frame>0 or device():is_paused() then return end
+    local s=progress()
+    if not s or s.phase=="return" then
+        if rt.normal or rt.weapons_hidden then finish_slow_motion() end
+        rt.due=now+250
+        if rt.clear_at and now>=rt.clear_at then rt.sounds,rt.clear_at={},nil end
+        return
+    end
+    if s.phase=="upstairs" or s.phase=="body" then rt.due=now+60 end
+    local ok,err=pcall(advance,s,ids,post,now)
+    if not ok then
+        finish_slow_motion()
+        rt.due=now+1000
+        printf("! [pf_skad_loft] %s: %s",s.phase,tostring(err))
+    end
+    if s.phase=="return" then rt.clear_at=now+4000 end
+end

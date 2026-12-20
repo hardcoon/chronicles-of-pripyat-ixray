@@ -1,0 +1,546 @@
+-- Hangar axis 50 degrees. The two patrolmen look towards the low lens.
+-- The escorts walk behind their shoulders, keeping the original ALife ids.
+local lens,dark=105293,105294
+local origin=vector():set(-1536.641,0.499,1429.744)
+-- Match the last lens key when control returns to a standing player.
+local axis=vector():set(-1529.821,-0.338,1437.058)
+-- Both escorts wait outside behind the right-hand wall until the exchange
+-- is almost over. They cross the actual opening in single file and fan out.
+-- The lead crosses into view around 20 s. Allow two seconds for the
+-- concealed steps from the staging point to the edge of the opening.
+local duration=40000
+local sides={
+    {name="pf_skad_under_medvedev",guard="pf_skad_base_23",post=40056,entry=53905,gate=53907,aim=44532,exit=40055,start=18000,shot=29450},
+    {name="pf_skad_under_papazoglo",guard="pf_skad_base_27",post=42687,entry=55016,gate=55022,aim=49495,exit=46399,start=19250,shot=29630}
+}
+guards={[sides[1].guard]=1,[sides[2].guard]=2}
+local rt
+
+local function mark(id)
+    local p=level.vertex_position(id)
+    return {x=p.x,y=p.y,z=p.z,vertex=id}
+end
+
+-- Separate render-only overlay: camera mode disables the player's HUD.
+class "pf_skad_lines" (CUIScriptWnd)
+function pf_skad_lines:__init() super()
+    local xml=CScriptXmlInit()
+    xml:ParseFile("ui_pf_skad_lines.xml")
+    xml:InitWindow("main",0,self)
+    self.rows={}
+    for i=1,3 do
+        self.rows[i]={xml:InitTextWnd("main:shade"..i,self),xml:InitTextWnd("main:line"..i,self)}
+    end
+end
+
+function pf_skad_lines:caption(name,key)
+    local text=game.translate_string(key)
+    local a,b=text:match("^(.-)|(.*)$")
+    local lines={name,a or text,b or ""}
+    for i,row in ipairs(self.rows) do
+        for _,w in ipairs(row) do w:SetText(lines[i]) end
+    end
+end
+
+local function dismiss()
+    if rt and rt.lines then
+        rt.lines:Show(false)
+        level.remove_dialog_to_render(rt.lines)
+        rt.lines=nil
+    end
+end
+
+local effects={}
+local sites={
+    {-1348.3,1.8,1398.2,[[weapons\rpg7\rpg7_explode]]},
+    {-1376.0,0.8,1381.7,[[weapons\explo\grenade_f1_explosion]]},
+    {-1491.7,1.2,1459.5,[[weapons\rpg7\rpg7_explode]]}
+}
+local function blasts(w,runtime,now)
+    if not w.fuse then return end
+    local dt=math.max(0,now-(effects.last or now))
+    effects.last=now
+    w.fuse=w.fuse-dt
+    if w.fuse>0 then return end
+    -- Keep blast at three: this is the escorts' signal to run. The
+    -- remaining three sounds have no explosion, particle or damage event.
+    if w.echoes and w.echoes<3 then
+        w.echoes=w.echoes+1
+        local boom=sound_object(sites[1+w.echoes%2][4])
+        effects[#sites+w.echoes]={boom=boom}
+        boom:play(nil,0,sound_object.s2d)
+        if boom:playing() then
+            boom.max_distance=3000
+            boom.min_distance=2500
+            boom.volume=.65
+        end
+        w.fuse=w.echoes==3 and 6000 or 3000
+        return
+    end
+    local stage=(w.blast or 0)+1
+    local p=sites[stage]
+    if not p then
+        pf_skad_base.release_blasts(runtime)
+        w.fuse=nil
+        effects={}
+        return
+    end
+    w.blast=stage
+    local pos=vector():set(p[1],p[2],p[3])
+    local fx={smoke=particles_object([[explosions\explosion_01]]),boom=sound_object(p[4])}
+    effects[stage]=fx
+    fx.smoke:play_at_pos(pos)
+    -- The first two explosions are more than 150 m from the listener.
+    fx.boom:play_at_pos(db.actor,pos,0,sound_object.s3d)
+    fx.boom.max_distance=420
+    fx.boom.min_distance=stage==3 and 25 or 94
+    pf_skad_base.detonate(runtime,stage)
+    if stage==#sites then w.echoes=0 end
+    w.fuse=stage==#sites and 3000 or 2000
+end
+
+local function end_skip()
+    if rt and rt.skip_guard and db.actor then
+        db.actor:invulnerable(false)
+        rt.skip_guard=nil
+    end
+end
+
+local function unlock()
+    end_skip()
+    dismiss()
+    if not rt or not rt.locked then return end
+    rt.locked=nil
+    local sim=alife()
+    if sim then
+        for sec,id in pairs(rt.held_online) do
+            local obj=sim:object(id,true)
+            if obj and obj:section_name()==sec then sim:set_switch_offline(id,true) end
+        end
+    end
+    if rt.sound and rt.sound:playing() then rt.sound:stop() end
+    if rt.hud then get_console():execute("hud_draw on") end
+    level.enable_input()
+    level.show_indicators()
+    level.show_weapon(true)
+    if db.actor then
+        level.remove_pp_effector(dark)
+        level.remove_cam_effector(lens)
+        db.actor:restore_weapon()
+        if db.actor:alive() then
+            local item=rt.slot>0 and db.actor:item_in_slot(rt.slot)
+            db.actor:activate_slot(item and item:id()==rt.held and rt.slot or 0)
+        end
+    end
+end
+
+-- The visible part of an order follows the save, never the UI object.
+local speech,shown,last
+local function hide_speech()
+    if speech then
+        speech:Show(false)
+        level.remove_dialog_to_render(speech)
+    end
+    speech,shown,last=nil,nil,nil
+end
+
+function speak(scene,key,ms,speaker)
+    scene.order_line={key=key,left=ms,speaker=speaker}
+end
+
+function update_speech(scene,now)
+    local line=scene and scene.order_line
+    if not line or not db.actor:alive() or db.actor:is_talking()
+        or device().precache_frame>0 or device():is_paused() then
+        if speech then hide_speech() end
+        return
+    end
+    if shown~=line.key then
+        if not speech then
+            speech=pf_skad_lines()
+            level.add_dialog_to_render(speech)
+        end
+        speech:caption(game.translate_string(line.speaker or "pf_skad_skull_name"),line.key)
+        speech:Show(true)
+        shown,last=line.key,now
+    end
+    line.left=line.left-math.max(0,math.min(300,now-last))
+    last=now
+    if line.left<=0 then
+        scene.order_line=nil
+        hide_speech()
+    end
+end
+
+
+function reset()
+    hide_speech()
+    unlock()
+    effects={}
+    rt=nil
+end
+
+local function curtain(now)
+    local a=db.actor
+    local item=a:active_item()
+    rt={locked=true,slot=a:active_slot(),held=item and item:id(),start=now,posts={},actors={},shots={},held_online={}}
+    a:hide_weapon()
+    level.disable_input()
+    level.show_weapon(false)
+    level.hide_indicators_safe()
+    -- IX-Ray draws PDA messages independently of the indicator layer.
+    rt.hud=get_console():get_bool("hud_draw")
+    if rt.hud then get_console():execute("hud_draw off") end
+    level.add_pp_effector("black.ppe",dark,true)
+    for i,side in ipairs(sides) do
+        rt.posts[i]={entry=mark(side.entry),gate=mark(side.gate),post=mark(side.post),aim=mark(side.aim),exit=mark(side.exit)}
+    end
+end
+
+-- Bring offline escorts from the camp only under a closed curtain. An
+-- online character walks under his own power after this single placement.
+local function stage(runtime,name,p)
+    local id=runtime.ids[name]
+    if not id then return end
+    local sim=alife()
+    local o=level.object_by_id(id)
+    local pos=vector():set(p.x,p.y,p.z)
+    if not o or rt.held_online[name]~=id then
+        local obj=sim:object(id,true)
+        if not obj or obj:section_name()~=name or not obj:alive() then return end
+        if not o and not obj.online then
+            obj.position=pos
+            obj.m_level_vertex_id=p.vertex
+            obj.m_game_vertex_id=476
+        end
+        -- The server can still be at the distant fire for one ALife update
+        -- after the client enters the hangar. Keep only the cast online.
+        if rt.held_online[name]~=id then
+            sim:set_switch_online(id,true)
+            sim:set_switch_offline(id,false)
+            rt.held_online[name]=id
+        end
+        if not o then return end
+    end
+    if o:section()~=name or not o:alive() then return end
+    local st=db.storage[id]
+    if not st or not st.state_mgr or not st.combat_ignore then return end
+    local slot=rt.actors[name]
+    if not slot or not rawequal(st.state_mgr,slot.manager) then
+        slot={id=id,manager=st.state_mgr,gait="patrol"}
+        rt.actors[name]=slot
+        st.combat_ignore.enabled=true
+        o:set_visual_memory_enabled(false)
+        o:set_sound_threshold(1000000)
+        o:set_movement_type(move.stand)
+        o:set_path_type(game_object.no_path)
+        o:set_desired_position()
+        o:set_desired_direction()
+        o:set_npc_position(pos)
+    end
+    return o,slot
+end
+
+-- The actor is standing behind the absolute camera. Aim at the low lens,
+-- rather than at the engine's full-height actor or a horizontal sight line.
+local low=vector():set(-1536.32,1.0,1429.97)
+local function face(o,slot,pose,target,now)
+    local pos=o:position()
+    local yaw=math.atan2(target.x-pos.x,target.z-pos.z)
+    return pf_skad_walk.orient(o,slot,pose,yaw,now)
+end
+
+local function places(w,runtime,now)
+    local ready=true
+    for i,side in ipairs(sides) do
+        local p=rt.posts[i]
+        local ally,slot=stage(runtime,side.name,p.entry)
+        -- Drawing a rifle is allowed to finish off-camera. Waiting for
+        -- weapon_strapped() here can hold the black screen for seconds.
+        if ally then face(ally,slot,"hide_na",p.gate,now) else ready=false end
+        if not w[i] then
+            local guard,post=stage(runtime,side.guard,p.post)
+            if guard then
+                face(guard,post,i==1 and "guard" or "guard_chasovoy",low,now)
+            else
+                ready=false
+            end
+        end
+    end
+    return ready
+end
+
+local function fire(w,i,o,g)
+    if w[i] then return end
+    w[i]=true
+    local snd=sound_object([[weapons\ak74\ak74_shot_sil]])
+    rt.shots[i]=snd
+    snd:play_at_pos(o,o:bone_position("bip01_r_hand"),0,sound_object.s3d)
+    -- Directed scripted hits avoid a live projectile crossing the actor.
+    local h=hit()
+    h.type,h.draftsman=hit.fire_wound,o
+    h.direction=vector():set(g:position()):sub(o:position()):normalize()
+    h:bone("bip01_spine1")
+    h.power,h.impulse=5,7
+    g:invulnerable(false)
+    g:hit(h)
+    rt.actors[sides[i].guard].struck=time_global()
+end
+
+-- The shared route helper starts an upright walk. Override its initial
+-- body and alertness only on these two legs, including path retries.
+local function sneak(o,slot,point,now)
+    slot.gait="sneak"
+    local starting=slot.walking~=point or now-slot.moved>=3800
+    if pf_skad_walk.walk_to(o,slot,point,now) then return true end
+    if starting and slot.walking==point then
+        o:set_mental_state(anim.danger)
+        o:set_body_state(move.crouch)
+    end
+    return false
+end
+
+local function approach(i,o,slot,now)
+    slot.gait="patrol"
+    local p=rt.posts[i]
+    if not pf_skad_walk.walk_to(o,slot,p.exit,now) then return end
+    if i==1 then
+        face(o,slot,"hide_no_wpn",origin,now)
+    else
+        face(o,slot,"threat_danger",axis,now)
+    end
+end
+
+local function act(w,i,o,now,t,runtime)
+    local side,p=sides[i],rt.posts[i]
+    if not o then
+        -- A newly bound escort still enters from outside the shot.
+        o=stage(runtime,side.name,p.entry)
+        if not o then return end
+    end
+    local slot=rt.actors[side.name]
+    if w[i] then
+        if slot.aimed then
+            local weapon=o:active_item()
+            if weapon then o:set_item(object.idle,weapon) end
+            slot.aimed=nil
+            face(o,slot,"guard_na",p.post,now)
+        end
+        local post=rt.actors[side.guard]
+        if post and post.struck and now-post.struck>=200 then
+            local guard=level.object_by_id(post.id)
+            if guard and guard:section()==side.guard and guard:alive() then guard:kill(o) end
+            post.struck=nil
+        end
+        if t>=30900+i*280 then approach(i,o,slot,now) end
+        return
+    end
+    local g=level.object_by_id(rt.actors[side.guard].id)
+    if not g or g:section()~=side.guard or not g:alive() then w[i]=true return end
+    if i==1 and t>=2050 then
+        face(g,rt.actors[side.guard],"hide_no_wpn",low,now)
+    elseif i==2 and t>=4950 then
+        local talking=(t>=6400 and t<10100) or (t>=26400 and t<29100)
+        face(g,rt.actors[side.guard],"guard",talking and rt.posts[1].post or low,now)
+    end
+    if t<side.start then
+        face(o,slot,"hide_na",p.gate,now)
+        return
+    end
+    -- Each approach stays on the far side of the guard. If pathfinding is
+    -- slow, take the shot from the last step instead of firing on the move.
+    if not slot.halt then
+        if not slot.inside then
+            slot.inside=sneak(o,slot,p.gate,now)
+            if not slot.inside and t<side.shot-1250 then return end
+        end
+        if not sneak(o,slot,p.aim,now) then
+            if t<side.shot-1250 then return end
+            o:set_movement_type(move.stand)
+            o:set_path_type(game_object.no_path)
+            o:set_desired_position()
+            o:set_desired_direction()
+            slot.walking,slot.last,slot.pose=nil,nil,nil
+        end
+        slot.halt=now
+    end
+    if face(o,slot,"threat",p.post,now) then
+        -- Hold the same elevation through the state manager and the aiming
+        -- controller. A position used by the former is relative to the feet.
+        local pos=o:position()
+        local target=g:bone_position("bip01_spine2")
+        target.y=target.y-1.52
+        slot.manager.look_position=target
+        o:set_sight(look.direction,vector():set(target):sub(pos):normalize(),true)
+        local weapon=o:active_item()
+        if weapon and o:weapon_unstrapped() then
+            o:set_item(object.aim1,weapon)
+            slot.aimed=slot.aimed or now
+        end
+    end
+    if t>=side.shot then
+        fire(w,i,o,g)
+    end
+end
+
+local speakers={1,2,1,1,1,2,"pf_skad_medvedev_name","pf_skad_skull_name"}
+-- Measure both cues from the actual camera start, after streaming and fade.
+-- The music update runs every frame. The main formation loop is throttled.
+local blast_at,accent=39400,30651
+function score_ready(scene,runtime,now)
+    local w=scene and scene.warehouse
+    if not w then return false end
+    if w.done then return true end
+    if not rt or not rt.play then return false end
+    if w.fuse and not w.blast and not device():is_paused() and device().precache_frame==0 then
+        blasts(w,runtime,now)
+    end
+    if now-rt.play<blast_at-accent then return false end
+    if not rt.music then
+        -- A load inside this cutscene rebuilds the camera from the first key.
+        -- The score must follow that camera rather than the old playback offset.
+        rt.music=now
+        scene.score_ms,scene.score_track,scene.score_live=0,1,nil
+    end
+    return true
+end
+
+local function exchange(t,w,runtime,now)
+    local elapsed=t-1400
+    if elapsed<0 then return end
+    local n=math.floor(elapsed/5000)+1
+    if n>#speakers then return end
+    if rt.cue~=n then
+        local key=speakers[n]
+        local name
+        if type(key)=="number" then
+            local post=rt.actors[sides[key].guard]
+            local o=post and level.object_by_id(post.id)
+            name=o and o:character_name() or game.translate_string("pf_skad_guard_"..key)
+        else
+            name=game.translate_string(key)
+        end
+        if not rt.lines then
+            rt.lines=pf_skad_lines()
+            level.add_dialog_to_render(rt.lines)
+        end
+        rt.cue=n
+        rt.lines:caption(name,"pf_skad_scene_"..n)
+        rt.lines:Show(true)
+        if n>=7 and not rt.primed then
+            pf_skad_base.prepare_blasts(runtime)
+            rt.primed=true
+        end
+        if n==8 and not w.blast then
+            -- No audio handle is needed for the quest to progress.
+            w.fuse=math.max(0,(rt.music or (rt.play+blast_at-accent))+accent-now)
+            effects.last=now
+        end
+    elseif elapsed%5000>4550 or (n==6 and t>=29400) then
+        rt.lines:Show(false)
+    end
+    blasts(w,runtime,now)
+end
+
+local function play(now)
+    end_skip()
+    rt.play=now
+    rt.sound=sound_object([[pf_skad\warehouse]])
+    rt.sound:play(nil,0,sound_object.s2d)
+    level.add_cam_effector2([[camera_effects\pf_skad_warehouse.anm]],lens,false,"",51)
+    -- The camera is absolute, so the actor's current crouch doesn't shift the shot.
+    db.actor:actor_look_at_point(axis)
+end
+
+-- Save the fuse remaining between blasts, never an absolute timer. The quest
+-- keeps ownership of the codes and of its four existing characters.
+function update(w,runtime,now,med,a,pap,b)
+    if w.done then
+        blasts(w,runtime,now)
+        if w.blast==3 or not w.blast then return end
+        if not rt then
+            rt={posts={}}
+            for i,side in ipairs(sides) do rt.posts[i]={exit=mark(side.exit)} end
+        end
+        if med then approach(1,med,a,now) end
+        if pap then approach(2,pap,b,now) end
+        return
+    end
+    if not rt then curtain(now) end
+    if not rt.play then
+        if now-rt.start<400 then return end
+        if not w.time_skipped then
+            -- Persist the jump independently of the camera (rebuilt on load).
+            -- Keep the engine from applying 15 hours of condition damage
+            -- in a single frame, without changing an existing god mode.
+            rt.skip_guard=not is_god_mode()
+            if rt.skip_guard then db.actor:invulnerable(true) end
+            level.change_game_time(0,15,0)
+            w.time_skipped=true
+            db.actor.satiety=1-db.actor.satiety
+            db.actor.thirst=1-db.actor.thirst
+            local surge=surge_manager.get_surge_manager()
+            if surge.started then
+                local dt=game.CTime()
+                dt:set(1,1,1,15,0,0,0)
+                surge.inited_time:add(dt)
+            else
+                -- Preserve the warning interval if the jump crosses a surge.
+                local elapsed=game.get_game_time():diffSec(surge.last_surge_time)
+                if elapsed>=surge._delta then surge._delta=surge._delta+15*3600 end
+                surge.time_forwarded=true
+                level_weathers.get_weather_manager():forced_weather_change()
+            end
+        end
+        if not rt.moved then
+            db.actor:set_actor_position(vector():set(origin))
+            db.actor:actor_look_at_point(axis)
+            rt.moved=true
+        end
+        if places(w,runtime,now) and med and pap then
+            rt.ready=rt.ready or now
+            if now-rt.ready>=340 then play(now) end
+        else
+            rt.ready=nil
+            if now-rt.start>8500 then
+                -- Never leave the player blind if an external mod removed a role.
+                unlock()
+                w.done=true
+            end
+        end
+        return
+    end
+    local t=now-rt.play
+    if t<3400 then
+        local shade=math.max(.02,1-t/1750, .74-math.abs(t-1940)/410)
+        level.set_pp_effector_factor(dark,shade)
+    elseif not rt.lit then
+        level.remove_pp_effector(dark)
+        rt.lit=true
+    end
+    exchange(t,w,runtime,now)
+    act(w,1,med,now,t,runtime)
+    act(w,2,pap,now,t,runtime)
+    if t>=duration then
+        w.done=true
+        unlock()
+        rt=nil
+        if w.receipt then
+            w.receipt=nil
+            news_manager.relocate_item(db.actor,"in","pf_skad_codes",1)
+        end
+    end
+end
+
+-- The local dynamic callback table has no net_destroy. Detach speech
+-- windows before quickload destroys Lua and the actor. Preserve any
+-- existing binder chain and release the temporary time-skip guard too.
+local binder_class=bind_stalker.actor_binder
+if not binder_class.pf_skad_scene_cleanup then
+    local previous=binder_class.net_destroy
+    binder_class.net_destroy=function(self,...)
+        reset()
+        return previous(self,...)
+    end
+    binder_class.pf_skad_scene_cleanup=true
+end

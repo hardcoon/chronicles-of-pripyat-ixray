@@ -1,0 +1,262 @@
+-- The assault party keeps its positions during the salute. Reports and orders
+-- use the existing saved mission clock. Movement is rebuilt from each NPC's
+-- current position when a client binder returns, including on a quickload.
+local posts={
+    -- section, vertex, X, Y, Z on pripyat_full (game vertex 474)
+    {"skull",529296,-1371.3,-0.0004,1379.0},
+    {"under_medvedev",544953,-1367.8,-0.0004,1375.5},
+    {"under_papazoglo",544955,-1367.8,-0.0004,1376.9},
+    {"zulus_home",544957,-1367.8,-0.0004,1378.3},
+    {"kurenkov",544959,-1367.8,-0.0004,1379.7},
+    {"kotov",544961,-1367.8,-0.0004,1381.1},
+    {"kabanov",544963,-1367.8,-0.0004,1382.5},
+    {"sokolov",551547,-1366.4,-0.0056,1376.2},
+    {"starokon",551549,-1366.4,-0.0004,1377.6},
+    {"vakutagin",551551,-1366.4,-0.0004,1379.0},
+    {"gunko",551553,-1366.4,-0.0004,1380.4},
+    {"ryleev",551555,-1366.4,-0.0004,1381.8}
+}
+local speakers={"skull","sokolov","medvedev","vakutagin","skull","skull"}
+local rt
+
+function reset()
+    rt={slots={},due=0,held={}}
+    for i,r in ipairs(posts) do
+        local sign=i==1 and 1 or -1
+        r.sec="pf_skad_"..r[1]
+        r.pose=i==1 and "ward" or "wait"
+        r.pos=vector():set(r[3],r[4],r[5])
+        r.dir=vector():set(sign,0,0)
+        r.look=vector():set(r[3]+10*sign,r[4]+1.5,r[5])
+        r.heading=-sign*math.pi/2
+    end
+end
+
+local function stop(o)
+    o:set_movement_type(move.stand)
+    o:set_path_type(game_object.no_path)
+    o:set_desired_position()
+    o:set_desired_direction()
+end
+
+local function cancel(executor)
+    local s=executor and executor.states
+    if s and (s.current_state or s.target_state or s.anim_marker) then
+        executor:set_state(nil,true)
+    end
+end
+
+local function transition(o,st,slot,pose)
+    stop(o)
+    if slot.pose==pose then return end
+    slot.pose=pose
+    cancel(slot.manager.animation)
+    cancel(slot.manager.animstate)
+    if st.remark then st.remark.anim=xr_logic.parse_condlist(o,st.active_section,"anim",pose) end
+end
+
+local function prepare(o,st,r)
+    if st.overrides then
+        st.overrides.min_post_combat_time=0
+        st.overrides.max_post_combat_time=0
+    end
+    st.combat_ignore.enabled=true
+    o:set_visual_memory_enabled(false)
+    o:enable_vision(false)
+    o:set_sound_threshold(1000000)
+    o:can_select_weapon(true)
+    o:can_throw_grenades(false)
+    o:invulnerable(true)
+    o:set_relation(game_object.friend,db.actor)
+    db.actor:set_relation(game_object.friend,o)
+    o:force_set_goodwill(1000,db.actor)
+    if r[1]~="skull" then o:disable_talk() end
+    -- On a fresh binder the original Skadovsk visual can be restored.
+    if r[1]~="under_medvedev" and r[1]~="under_papazoglo" then
+        local exo=[[actors\stalker_dolg\stalker_dolg_4]]
+        if o:get_visual_name()~=exo then o:set_visual_name(exo,true) end
+    end
+    return {manager=st.state_mgr}
+end
+
+local function stand(o,st,slot,r,now)
+    local first=slot.pose~=r.pose
+    local dir,look_at=r.dir,r.look
+    if slot.unlocked and db.actor:position():distance_to_sqr(r.pos)<4^2 then
+        local d=vector():set(db.actor:position()):sub(r.pos)
+        d.y=0
+        if d:magnitude()>.1 then
+            dir=d:normalize()
+            look_at=vector():set(r[3]+dir.x*10,r[4]+1.5,r[5]+dir.z*10)
+        end
+    end
+    local facing=o:direction():dotproduct(dir)
+    local posed=state_mgr.get_state(o)==r.pose
+    if first or (now>=slot.turn and (not posed or facing<0.98)) then
+        transition(o,st,slot,r.pose)
+        o:set_desired_direction(vector():set(dir))
+        slot.manager:set_state(r.pose,nil,nil,{look_position=vector():set(look_at)},first and {fast_set=true} or nil)
+        o:set_sight(look.direction,vector():set(dir),true)
+        slot.turn=now+2000
+        slot.best,slot.retry=nil,nil
+    end
+    return not first and posed and facing>0.88
+end
+
+local function march(o,st,slot,r,now,actor)
+    local dist=o:position():distance_to_sqr(r.pos)
+    if dist<(slot.pose==r.pose and 0.6 or 0.48)^2 then
+        -- Align once when the path finishes within the destination cell.
+        if slot.pose~=r.pose and dist>0.12^2 and actor:distance_to_sqr(r.pos)>0.85^2 then
+            stop(o)
+            o:set_npc_position(vector():set(r.pos))
+        end
+        return stand(o,st,slot,r,now)
+    end
+    local meters=math.sqrt(dist)
+    if not slot.best or meters<slot.best-0.65 then
+        slot.best,slot.progress=meters,now
+    end
+    local stalled=now-slot.progress
+    if slot.retry and (now<slot.retry or stalled<3800) then return false end
+    -- Repath before recovering a wedged member. Never pin a moving NPC each
+    -- tick, displace the player, or create a second copy of his weapon.
+    if stalled>13000 and actor:distance_to_sqr(r.pos)>0.85^2 then
+        stop(o)
+        o:set_npc_position(vector():set(r.pos))
+        slot.progress,slot.retry=now,now+1800
+        return false
+    end
+    if not o:accessible(r[2]) then return false end
+    transition(o,st,slot,"rush")
+    slot.manager:set_state("rush")
+    o:set_desired_position(vector():set(r.pos))
+    o:set_dest_level_vertex_id(r[2])
+    o:set_path_type(game_object.level_path)
+    o:set_body_state(move.standing)
+    o:set_mental_state(anim.free)
+    o:set_sight(look.path_dir,nil,0)
+    o:set_movement_type(move.run)
+    slot.retry=now+3000
+    return false
+end
+
+local function member(runtime,sim,r,ordered,now,actor)
+    local id=runtime.ids[r.sec]
+    if not id then return false end
+    -- Prevent rapid offline/online switches at the far end of the line
+    -- while the actor waits at the fire. Release as soon as the march ends.
+    local on=rt.marching
+    if rt.held[id]~=on then
+        sim:set_switch_offline(id,not on)
+        rt.held[id]=on
+    end
+    local o=level.object_by_id(id)
+    local slot=rt.slots[id]
+    if not o then
+        -- Do not keep the whole platoon online as the player travels away.
+        rt.slots[id]=nil
+        if ordered then
+            local obj=sim:object(id,true)
+            if obj and not obj.online and obj:section_name()==r.sec and obj:alive()
+                and (obj.m_level_vertex_id~=r[2] or obj.position:distance_to_sqr(r.pos)>0.1^2) then
+                obj.position=vector():set(r.pos)
+                obj.m_level_vertex_id=r[2]
+                obj.m_game_vertex_id=474
+                obj.angle=vector():set(0,r.heading,0)
+                obj:o_torso().yaw=r.heading
+            end
+        end
+        return false
+    end
+    local st=db.storage[id]
+    if o:section()~=r.sec or not o:alive() or not st or not st.state_mgr or not st.combat_ignore
+        or st.active_section~="remark@"..r.sec or o:is_talking() then return false end
+    if not slot or not rawequal(st.state_mgr,slot.manager) then
+        slot=prepare(o,st,r)
+        rt.slots[id]=slot
+    end
+    local m=runtime.formation.front.muster
+    local saluting=m.phase=="salute" or (m.phase=="chief" and r[1]=="skull")
+    r.pose=saluting and "salut" or r[1]=="skull" and "ward" or "wait"
+    if r[1]=="skull" then
+        if m.line==7 and not slot.unlocked then
+            o:enable_talk()
+            slot.unlocked=true
+        end
+        pf_skad_sweep.bind(o,st,{sec=r.sec,formation=true},slot)
+    end
+    local enemy=o:best_enemy()
+    if enemy then o:enable_memory_object(enemy,false) end
+    local top=o:motivation_action_manager()
+    if not top:initialized() or top:current_action_id()~=xr_actions_id.zmey_remark_base+1 then return false end
+    if not (o:weapon_unstrapped() or o:weapon_strapped()) then return false end
+    if not ordered then
+        if not slot.pose then
+            transition(o,st,slot,"guard")
+            slot.manager:set_state("guard")
+        end
+        return false
+    end
+    return march(o,st,slot,r,now,actor)
+end
+
+-- The perimeter reports and the final private invitation go to the PDA.
+-- Keep line 6 locked until all twelve have formed and returned the salute.
+local function advance(s,scene)
+    if s.line==6 then
+        if (s.verse or 0)<5 then
+            s.verse=(s.verse or 0)+1
+            pf_skad_warehouse.speak(scene,"pf_skad_victory_"..s.verse,4600)
+            s.phase,s.left="address",5000
+            return
+        elseif s.phase=="address" then
+            s.phase,s.left="chief",1000
+            return
+        elseif s.phase=="chief" then
+            s.phase,s.left="salute",3200
+            return
+        elseif s.phase=="salute" then
+            s.phase,s.left="stand",1400
+            return
+        end
+        s.phase=nil
+    end
+    local who=speakers[s.line]
+    local key="pf_skad_muster_"..s.line
+    local tr=game.translate_string
+    xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+    db.actor:give_game_news(tr("pf_skad_"..who.."_name"),tr(key),
+        who=="medvedev" and "ui_inGame2_Freedom_2" or "ui_inGame2_Dolg_4",0,5800,0)
+    s.line,s.left=s.line+1,3000
+end
+
+
+function update(runtime,now)
+    if now<rt.due then return end
+    rt.due=now+150
+    if device().precache_frame>0 or device():is_paused() or not db.actor:alive() then
+        rt.last=nil
+        return
+    end
+    local s=runtime.formation.front.muster
+    local actor,sim=db.actor:position(),alife()
+    local dt=math.min(500,math.max(0,now-(rt.last or now)))
+    rt.last=now
+    rt.marching=s.line<=6 and actor:distance_to_sqr(posts[1].pos)<180^2
+    local assembled=true
+    for _,r in ipairs(posts) do
+        if not member(runtime,sim,r,s.line>=6,now,actor) then assembled=false end
+    end
+    if s.line>6 then rt.due=now+850 return end
+    if db.actor:is_talking() then return end
+    if s.line==6 and not s.phase and (not assembled or actor:distance_to_sqr(posts[1].pos)>12^2) then
+        s.left=3000
+        return
+    end
+    s.left=math.max(0,s.left-dt)
+    if s.left==0 then
+        advance(s,runtime.formation)
+        runtime.next_at=now
+    end
+end

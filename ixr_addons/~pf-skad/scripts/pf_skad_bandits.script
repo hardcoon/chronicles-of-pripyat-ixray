@@ -1,0 +1,156 @@
+-- The warehouse shares the settlement's registration, pinning and save lifecycle.
+-- Keep it separate from the barge's joke/story manager.
+local crew = {
+    {sec="pf_skad_aboba",pose="pf_skad_lean",original="animpoint_stay_wall_no_rnd",
+     x=-833.395142,y=0.030483,z=-1478.765869,yaw=-2.694869518,vertex=3007185,graph=374,
+     id=8707,wrapper="pf_ne_npc_0018",specific="sim_default_bandit_0_default_2"},
+    {sec="pf_skad_biba",pose="eat_vodka",original="eat_vodka",
+     x=-835.491699,y=0.882277,z=-1479.407593,yaw=2.109585762,vertex=3004032,graph=374,
+     id=8961,wrapper="pf_ne_npc_0035",specific="sim_default_bandit_3_default_4"},
+    {sec="pf_skad_boba",pose="caution",original="caution",
+     x=-829.137634,y=0.029390,z=-1477.184448,yaw=-0.514755309,vertex=3028965,graph=374,
+     id=9217,wrapper="pf_ne_npc_0033",specific="sim_default_bandit_3_default_2"},
+}
+local function near(a)
+    return (a.x+833)^2+(a.z+1479)^2 < 130^2
+end
+
+function add_posts(points,residents)
+    for _,p in ipairs(crew) do
+        points[p.sec]=p
+        residents[#residents+1]={point=p.sec,sec=p.sec,bandit=true,sweep_dialog=p.sec=="pf_skad_aboba"}
+    end
+end
+
+function register(states,graphs)
+    -- Same idle as animpoint_stay_wall_no_rnd. The box is already at the
+    -- end of the entry clip, so neither root motion nor a yaw override is needed.
+    local wall=graphs.animpoint_stay_wall
+    graphs.pf_skad_lean={prop={maxidle=1,sumidle=1,rnd=0,moving=false},idle=wall.idle}
+    states.pf_skad_lean={weapon="strapped",movement=move.stand,mental=anim.free,
+        bodystate=move.standing,animation="pf_skad_lean"}
+end
+
+-- Only the exported editor records in the author's save may be replaced.
+-- If an old preview is online, retire it first and wait for net_destroy.
+local function retire(sim,runtime,p)
+    local data=alife_storage_manager.get_state()
+    local editor=data and data.pf_npc_editor
+    local records=editor and editor.npcs
+    local key=tostring(p.id)
+    local rec=records and records[key]
+    if not rec or rec.id~=p.id or rec.wrapper~=p.wrapper or rec.specific~=p.specific
+        or not rec.scene_static_owner or rec.level~="pripyat_full" or rec.route
+        or rec.pending_delete or rec.state~=p.original
+        or math.abs(rec.x-p.x)>0.02 or math.abs(rec.y-p.y)>0.02 or math.abs(rec.z-p.z)>0.02
+        or math.abs(rec.yaw-p.yaw)>0.001 then return true end
+    local s=sim:object(p.id,true)
+    if not s or s:section_name()~=p.wrapper or s.parent_id~=65535 then return true end
+    local o=level.object_by_id(p.id)
+    if o then
+        if not o:alive() then return true end
+        if not o:is_talking() and not runtime[p.id] then
+            sim:set_switch_online(p.id,false)
+            sim:set_switch_offline(p.id,true)
+            runtime[p.id]=true
+        end
+        return false
+    end
+    records[key]=nil
+    sim:release(s,true)
+    return true
+end
+
+function needed(a)
+    return near(a) or pf_skad_sweep.bandits_requested()
+end
+
+function ready(sim,runtime)
+    if runtime.warehouse_ready then return true end
+    local ready=true
+    for _,p in ipairs(crew) do
+        if not retire(sim,runtime,p) then ready=false end
+    end
+    runtime.warehouse_ready=ready
+    return ready
+end
+
+function idle(a,now,runtime)
+    if (a.x+833)^2+(a.z+1479)^2>20^2 or math.abs(a.y)>5 then
+        runtime.next_bandit=nil
+        return
+    end
+    if not runtime.next_bandit then runtime.next_bandit=now+math.random(4000,8000) end
+    if now<runtime.next_bandit or db.actor:is_talking() then return end
+    runtime.next_bandit=now+2000
+    local choices={}
+    for _,p in ipairs(crew) do
+        local id=runtime.ids[p.sec]
+        local o=id and runtime.online[id] and level.object_by_id(id)
+        if o then
+            if o:is_talking() or xr_sound.sound_table[id] then return end
+            if id~=runtime.last_bandit and o:alive() and not o:best_enemy() then
+                choices[#choices+1]=id
+            end
+        end
+    end
+    if #choices==0 then return end
+    local id=choices[math.random(#choices)]
+    -- Vanilla sr_camp idle uses the NPC's own states\idle voice bank.
+    xr_sound.set_sound_play(id,"state")
+    if xr_sound.sound_table[id] then
+        runtime.last_bandit=id
+        runtime.next_bandit=now+math.random(13000,25000)
+    end
+end
+
+-- These sections use the planner's one-off registration, outside the
+-- replenished population. Profile data is shared, but never the post logic.
+local survivors={
+    {post="pf_skad_biba",section="pf_f1_npc_skad_biba",visual=[[actors\stalker_bandit\stalker_bandit_2]]},
+    {post="pf_skad_boba",section="pf_f1_npc_skad_boba",visual=[[actors\stalker_bandit\stalker_bandit_4]]},
+}
+
+local function free_one(sim,runtime,flags,p)
+    local id=runtime.ids[p.post]
+    local old=id and sim:object(id,true)
+    if not old or old:section_name()~=p.post or not old:alive() then
+        flags[p.post]=true
+        return
+    end
+    local client=level.object_by_id(id)
+    if client or old.online then
+        if client and client:is_talking() then return end
+        sim:set_switch_online(id,false)
+        sim:set_switch_offline(id,true)
+        return
+    end
+    if not flags[p.post] then
+        -- The drinker sat on a crate. Use the closest walkable point on
+        -- the ground, not the height of the old animation or its graph anchor.
+        local lv=level.vertex_id(old.position)
+        if not level.valid_vertex_id(lv) then lv=old.m_level_vertex_id end
+        if not level.valid_vertex_id(lv) then return end
+        local copy=pf_pa_world.spawn_manual({
+            section=p.section,kind="s",community="bandit",visual=p.visual,
+            lv=lv,position=level.vertex_position(lv)
+        })
+        if not copy then return end
+        -- A permanent receipt survives death, corpse cleanup and id reuse.
+        flags[p.post]=true
+    end
+    runtime.ids[p.post],runtime.slots[id],runtime.pinned[id],runtime.online[id]=nil,nil,nil,nil
+    sim:release(old,true)
+end
+
+function disperse(sim,runtime,s,now)
+    if s.dispersed or now<(runtime.next_release or 0) then return end
+    runtime.next_release=now+2000
+    s.roaming=s.roaming or {}
+    for _,p in ipairs(survivors) do
+        if not s.roaming[p.post] then free_one(sim,runtime,s.roaming,p) end
+    end
+    if s.roaming.pf_skad_biba and s.roaming.pf_skad_boba then
+        s.dispersed,s.roaming=true,nil
+    end
+end

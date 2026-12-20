@@ -1,0 +1,102 @@
+-- Only the two Skadovsk counters use these profiles. Keep saved stock on rebind.
+local counters = {
+    pf_skad_boroda = { cash = 20000 },
+    pf_skad_noah   = { cash = 100000 }
+}
+local policy
+local configured = setmetatable({}, { __mode = "v" })
+
+local function build_policy()
+    if policy then return end
+    local groups = {}
+    for section, vendor in pairs(counters) do
+        vendor.path = "misc\\trade\\trade_" .. section .. ".ltx"
+        vendor.ini = ini_file(vendor.path)
+        for _, suffix in ipairs({ "_buy", "_sell" }) do
+            local name = section .. suffix
+            groups[#groups + 1] = { ini = vendor.ini, name = name, lines = { "[" .. name .. "]" } }
+        end
+    end
+
+    -- Unlisted goods normally inherit default prices. Explicit empty entries
+    -- exclude them, including items contributed by other installed addons.
+    local settings = system_ini()
+    settings:section_for_each(function(item)
+        if settings:line_exist(item, "inv_weight") or settings:line_exist(item, "inv_name") then
+            for _, group in ipairs(groups) do
+                local line = item
+                if group.ini:line_exist(group.name, item) then
+                    line = item .. " = " .. group.ini:r_string(group.name, item)
+                end
+                group.lines[#group.lines + 1] = line
+            end
+        end
+        return false
+    end)
+    local text = {}
+    for _, group in ipairs(groups) do text[#text + 1] = table.concat(group.lines, "\n") end
+    policy = create_ini_file(table.concat(text, "\n\n") .. "\n")
+end
+
+local function configure(npc, vendor, section, storage)
+    if configured[npc:id()] == storage then return end
+    build_policy()
+    trade_manager.trade_init(npc, vendor.path)
+    trade_manager.update(npc)
+    npc:buy_condition(policy, section .. "_buy")
+    npc:sell_condition(policy, section .. "_sell")
+    configured[npc:id()] = storage
+end
+
+-- Older saves keep the original silent remark and its trade classification.
+-- Wait for the counter marker so the normal service check can recognise it.
+local function bind_counter(npc,storage,section)
+    local meet = storage.meet
+    if not meet or not meet.meet_manager or meet.pf_skad_counter_bound then return end
+    if level.map_has_object_spot(npc:id(),"ui_pda2_trader_location")==0 then return end
+    local manager = meet.meet_manager
+    if manager.startdialog~=section.."_dialog" or not npc:is_talk_enabled()
+        or not npc:is_trade_enabled() then
+        local ini = ini_file([[scripts\pripyat_full\skadovsk\]]..section..".ltx")
+        pf_trade_access.before_npc_bind(npc)
+        pf_trade_access.after_npc_bind(npc)
+        meet.meet_section = nil
+        xr_meet.init_meet(npc,ini,"meet@"..section,meet,"remark")
+        manager.trade_enable = nil
+        manager:update()
+        xr_meet.process_npc_usability(npc)
+    end
+    meet.pf_skad_counter_bound = true
+end
+
+function update(npc)
+    local actor = db.actor
+    local section = npc:section()
+    local vendor = counters[section]
+    local storage = db.storage[npc:id()]
+    if not vendor or not actor or not storage or not storage.state_mgr or
+            storage.active_section ~= "remark@" .. section then return end
+    configure(npc, vendor, section, storage)
+    if actor:is_talking() or npc:is_talking() then return end
+    bind_counter(npc,storage,section)
+
+    local y,m,d = game.get_game_time():get(0,0,0,0,0,0,0)
+    if not y or y < 1 or m < 1 or d < 1 then return end
+    local key = section == "pf_skad_boroda" and "pf_skad_boroda_stock_v2" or section .. "_stock_v1"
+    local today = string.format("%d|%04d-%02d-%02d", npc:id(), y, m, d)
+    if xr_logic.pstor_retrieve(actor, key, "") == today then return end
+    -- An empty supply list clears yesterday's purchases at Noah's counter.
+    npc:buy_supplies(vendor.ini, section .. "_supplies")
+    if npc:money() < vendor.cash then npc:give_money(vendor.cash - npc:money()) end
+    xr_logic.pstor_store(actor, key, today)
+end
+
+function open_trade(first, second)
+    local actor = db.actor
+    local npc = first
+    if not npc or not counters[npc:section()] then npc = second end
+    if not actor or not npc or not counters[npc:section()] then return end
+    if actor:is_trade_enabled() and npc:is_trade_enabled() then
+        actor:switch_to_trade()
+    end
+end

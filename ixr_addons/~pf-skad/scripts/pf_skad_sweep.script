@@ -1,0 +1,577 @@
+-- One persistent task. Only the story state lives in pstor. Object IDs are
+-- resolved from the settlement registry after each load and ALife transition.
+local task_id = "pf_skad_sweep"
+local progress = "pf_skad_sweep_stage_v1"
+local met = "pf_skad_skull_met_v1"
+local history = "pf_skad_skull_history_v1"
+local departed = "pf_skad_sweep_departed_v1"
+local sergeant = "pf_skad_ryleev_intro"
+local cached
+
+local function flag(key)
+    return xr_logic.pstor_retrieve(db.actor,key,false)==true
+end
+
+local function remember(key)
+    xr_logic.pstor_store(db.actor,key,true)
+end
+
+function reset()
+    cached = {}
+end
+
+function stage()
+    return xr_logic.pstor_retrieve(db.actor,progress,0)
+end
+
+function first_meeting() return not flag(met) end
+function introduced() return flag(met) end
+function finish_intro() remember(met) end
+
+function can_ask()
+    return introduced() and not flag(history)
+        and pf_skad_dialogs.introduced(nil,nil,"pf_skad_boroda_dialog")
+end
+
+function finish_history()
+    if can_ask() then remember(history) end
+end
+
+function can_work() return introduced() and stage()==0 end
+function accept()
+    if can_work() then xr_logic.pstor_store(db.actor,progress,1) end
+end
+
+function knows_sergeant()
+    return pf_skad_dialogs.introduced(nil,nil,sergeant)
+end
+
+function greet_sergeant() return not knows_sergeant() end
+function met_sergeant() pf_skad_dialogs.finish_intro(nil,nil,sergeant) end
+function arrange()
+    if stage()==1 and knows_sergeant() then xr_logic.pstor_store(db.actor,progress,2) end
+end
+
+-- A broken-off briefing can be resumed. Neither resident should reappear
+-- at the barge once the player has actually spoken to Gunko in the field.
+function begin_briefing()
+    if stage()==2 and not flag(departed) then remember(departed) end
+end
+
+function finish_briefing()
+    if stage()==2 then
+        begin_briefing()
+        xr_logic.pstor_store(db.actor,progress,3)
+    end
+end
+
+function away()
+    return stage()<4 and flag(departed)
+end
+
+-- 4 awaits the report, 5 awaits the answer to Skull's offer, 6 holds both orders.
+-- Before the report existed,
+-- stage 4 saves already had a completed native task. Only those saves get
+-- a separate hand-in, so the finished task never has to be opened twice.
+function finish_rescue()
+    if stage()==3 then xr_logic.pstor_store(db.actor,progress,4) end
+end
+
+function can_report() return introduced() and stage()==4 end
+function can_offer() return introduced() and stage()==5 end
+function regular_topics() return introduced() and stage()~=4 and stage()~=5 end
+
+local function report_id()
+    if db.actor:get_task(task_id,true) then return task_id end
+    return task_id.."_report"
+end
+
+-- Detachable sights from the STCoP attachment pool, without silencers or launchers.
+local sights={
+    "wpn_addon_scope","wpn_addon_scope_susat","1p78","1pn93-1","1pn93-4",
+    "ac10632","acog","aimpoint","ekp","eot","kobra","okp","pn23","pso1m2","pso1m21","pu"
+}
+
+function finish_report()
+    if not can_report() then return end
+    local actor,sim,ini=db.actor,alife(),system_ini()
+    local pool={}
+    for _,section in ipairs(sights) do
+        if ini:section_exist(section) and ini:line_exist(section,"inv_name") then
+            pool[#pool+1]=section
+        end
+    end
+    if #pool==0 then return end
+    local scope=pool[math.random(#pool)]
+    local reward=sim:create(scope,actor:position(),actor:level_vertex_id(),actor:game_vertex_id(),actor:id())
+    if not reward then return end
+    -- Commit once on Skull's line, before the next topic or any UI callback.
+    xr_logic.pstor_store(actor,progress,5)
+    actor:give_money(5000)
+    news_manager.relocate_item(actor,"in",scope,1)
+    news_manager.relocate_money(actor,"in",5000)
+    local id=report_id()
+    if actor:get_task(id,true) then actor:set_task_state(task.completed,id) end
+end
+
+local orders={
+    {id="pf_skad_talk_kotov",npc="pf_skad_kotov"},
+    {id="pf_skad_talk_starokon",npc="pf_skad_starokon"}
+}
+
+local kotov_intro = "pf_skad_kotov_intro"
+local armor_task = "pf_skad_kotov_armor"
+local armor_accepted = "pf_skad_kotov_armor_accepted_v1"
+
+-- Orders have markers even before the player gets to know the two soldiers.
+local function has_order(order)
+    return stage()==6 and db.actor:get_task(order.id,true)~=nil
+end
+
+local function pending_kotov()
+    return not flag(armor_accepted) and has_order(orders[1])
+end
+
+function knows_kotov() return pf_skad_dialogs.introduced(nil,nil,kotov_intro) end
+function greet_kotov() return not knows_kotov() end
+function met_kotov() pf_skad_dialogs.finish_intro(nil,nil,kotov_intro) end
+function can_talk_kotov() return pending_kotov() and knows_kotov() end
+local major_intro = "pf_skad_starokon_intro"
+local medicine = "pf_skad_starokon_medicine_v1"
+local romka_met = "pf_skad_romka_met_v1"
+local romka_agreed = "pf_skad_romka_savka_v1"
+
+-- 0 = sent by Skull, 1 = collecting medicine, 2 = delivered.
+local function medicine_stage()
+    return xr_logic.pstor_retrieve(db.actor,medicine,0)
+end
+
+function knows_major() return pf_skad_dialogs.introduced(nil,nil,major_intro) end
+function greet_major() return not knows_major() end
+function met_major() pf_skad_dialogs.finish_intro(nil,nil,major_intro) end
+function can_talk_starokon()
+    return medicine_stage()~=2 and has_order(orders[2]) and knows_major()
+end
+
+function accept_medicine()
+    if can_talk_starokon() and medicine_stage()==0 then
+        xr_logic.pstor_store(db.actor,medicine,1)
+        cached.medicine_news=true
+    end
+end
+
+-- Collect references first. Never remove an item while iterating the inventory.
+local function medicine_bundle()
+    if medicine_stage()~=1 or not can_talk_starokon() then return end
+    local left={drug_coagulant=5,medkit_scientic=2}
+    local bundle={}
+    db.actor:iterate_inventory(function(_,item)
+        local sec=item:section()
+        if left[sec] and left[sec]>0 then
+            bundle[#bundle+1]=item
+            left[sec]=left[sec]-1
+        end
+    end,db.actor)
+    if left.drug_coagulant==0 and left.medkit_scientic==0 then return bundle end
+end
+
+function has_medicine() return medicine_bundle()~=nil end
+
+function deliver_medicine(first,second)
+    local npc=dialogs.who_is_npc(first,second)
+    if not npc or npc:section()~="pf_skad_starokon" then return end
+    local bundle=medicine_bundle()
+    if not bundle then return end
+    xr_logic.pstor_store(db.actor,medicine,2)
+    for _,item in ipairs(bundle) do db.actor:transfer_item(item,npc) end
+end
+
+function met_romka() remember(romka_met) end
+function knows_romka() return flag(romka_met) end
+function greet_romka() return not knows_romka() end
+
+-- Romka's story remains available independently of Kotov's hand-in.
+function bandits_requested() return flag(romka_agreed) end
+
+local function romka_job()
+    return flag(armor_accepted) and not bandits_requested()
+end
+
+function can_ask_romka() return knows_romka() and romka_job() end
+function agree_romka()
+    if can_ask_romka() then remember(romka_agreed) end
+end
+
+-- Keep the station's own binder, inventory, pose and trade policy. Only the
+-- seated Freedom veteran changes topic. Return his usual chat after the deal.
+function bind_romka()
+    local desired
+    if romka_job() then desired="pf_skad_romka_orders"
+    elseif pf_skad_romka.return_topic() then desired=pf_skad_romka.return_topic()
+    elseif greet_romka() then desired="pf_skad_romka_intro"
+    elseif cached.romka then desired="pf_yanov_freedom_sitter_dialog"
+    else return end
+    for id,st in pairs(db.storage) do
+        if st.active_section=="remark@pf_yanov_freedom_sitter" then
+            local o=level.object_by_id(id)
+            local meet=st.meet
+            if o and o:section()=="pf_yanov_freedom_sitter" and not o:is_talking()
+                and meet and meet.meet_set and meet.meet_manager then
+                cached.romka_id=id
+                if rawequal(cached.romka,meet.meet_manager) and cached.romka_topic==desired then return end
+                meet.meet_dialog=xr_logic.parse_condlist(o,"meet@pf_yanov_freedom_sitter","meet_dialog",desired)
+                meet.meet_manager:update()
+                xr_meet.process_npc_usability(o)
+                cached.romka, cached.romka_topic=meet.meet_manager,desired
+            end
+            return
+        end
+    end
+end
+
+-- Accept either mix of light and standard Freedom suits.
+function is_kotov_armor(section)
+    return section=="svoboda_light_outfit" or section=="svoboda_outfit"
+end
+
+function accept_kotov_armor()
+    if can_talk_kotov() then remember(armor_accepted) end
+end
+
+-- The accepted flag also permanently opens Romka's independent story.
+local armor_progress="pf_skad_kotov_delivery_v1"
+local weapon_choice="pf_skad_skull_weapon_v1"
+
+local function armor_stage()
+    return xr_logic.pstor_retrieve(db.actor,armor_progress,0)
+end
+
+function asking_for_armor()
+    return armor_stage()==0 and flag(armor_accepted) and knows_kotov()
+        and db.actor:get_task(armor_task,true)~=nil
+end
+
+-- Keep the worn outfit. Of the eligible spares give the two most worn,
+-- using the object id to make ties stable across inventory iterations.
+local function armor_pair()
+    if not asking_for_armor() then return end
+    local actor,spares=db.actor,{}
+    local worn=actor:item_in_slot(6)
+    actor:iterate_inventory(function(_,item)
+        if is_kotov_armor(item:section()) and (not worn or worn:id()~=item:id()) then
+            spares[#spares+1]=item
+        end
+    end,actor)
+    if #spares<2 then return end
+    table.sort(spares,function(a,b)
+        if a:condition()==b:condition() then return a:id()<b:id() end
+        return a:condition()<b:condition()
+    end)
+    return spares[1],spares[2]
+end
+
+function has_armor() return armor_pair()~=nil end
+function armor_received() return armor_stage()==1 end
+
+function hand_over_armor(first,second)
+    local npc=dialogs.who_is_npc(first,second)
+    if not npc or npc:section()~="pf_skad_kotov" then return end
+    local a,b=armor_pair()
+    if not b then return end
+    -- From this point on the player can resume directly at Kotov's reply.
+    xr_logic.pstor_store(db.actor,armor_progress,1)
+    db.actor:transfer_item(a,npc)
+    db.actor:transfer_item(b,npc)
+end
+
+function finish_armor()
+    if armor_received() then xr_logic.pstor_store(db.actor,armor_progress,2) end
+end
+
+function weapon_received()
+    return xr_logic.pstor_retrieve(db.actor,weapon_choice,0)~=0
+end
+
+function can_report_orders()
+    return introduced() and stage()==6 and medicine_stage()==2 and armor_stage()==2
+        and not weapon_received() and not db.actor:get_task(armor_task,true)
+        and not db.actor:get_task(orders[2].id,true)
+end
+
+-- Keep both halves of each XML choice exhaustive, even on a stale start dialog.
+function weapon_pending() return not weapon_received() end
+function orders_unavailable() return not can_report_orders() end
+
+-- Keep legacy receipt 1 (AKS-74U) and 2 (VSS). Cash is receipt 3.
+-- Both choices close the same gate before any notification callback.
+local function claim_reward(first,second,cash)
+    if not can_report_orders() then return end
+    local npc=dialogs.who_is_npc(first,second)
+    if not npc or npc:section()~="pf_skad_skull" then return end
+    local actor=db.actor
+    if cash then
+        local sum=20000
+        xr_logic.pstor_store(actor,weapon_choice,3)
+        actor:give_money(sum)
+        news_manager.relocate_money(actor,"in",sum)
+    else
+        local section="wpn_skad_vss"
+        local item=alife():create(section,actor:position(),actor:level_vertex_id(),actor:game_vertex_id(),actor:id())
+        if not item then return end
+        xr_logic.pstor_store(actor,weapon_choice,2)
+        news_manager.relocate_item(actor,"in",section,1)
+    end
+end
+
+function take_cash(first,second) claim_reward(first,second,true) end
+function take_vss(first,second) claim_reward(first,second,false) end
+
+local function give_order(id,target)
+    local job=CGameTask()
+    job:set_id(id)
+    job:set_type(task.additional)
+    job:set_priority(15)
+    job:set_icon_name("ui_inGame2_PD_Diplomat")
+    job:set_title(game.translate_string(id.."_title"))
+    job:set_description(game.translate_string(id.."_desc"))
+    if target then
+        job:set_map_location("secondary_task_location")
+        job:set_map_object_id(target)
+    end
+    db.actor:give_task(job,0,false,0)
+end
+
+local function sync_major(id,target)
+    local actor,step=db.actor,medicine_stage()
+    if cached[id]==target and cached.medicine_step==step then return end
+    local job=actor:get_task(id,true)
+    if step==2 then
+        if job then actor:set_task_state(task.completed,id) end
+    elseif target then
+        if not job and not actor:get_task(id,false) then
+            give_order(id,target)
+            job=actor:get_task(id,true)
+        elseif job and cached[id]~=target then
+            job:change_map_location("secondary_task_location",target)
+        end
+        if not job then return end
+        if step==1 then
+            local text=game.translate_string("pf_skad_medicine_desc")
+            job:set_title(game.translate_string("pf_skad_medicine_title"))
+            job:set_description(text)
+            if cached.medicine_news then
+                cached.medicine_news=nil
+                news_manager.send_task(actor,"updated",job,text)
+            end
+        end
+    else
+        return
+    end
+    cached[id],cached.medicine_step=target,step
+end
+
+local function sync_orders(ids)
+    local actor=db.actor
+    for _,order in ipairs(orders) do
+        local id,target=order.id,ids[order.npc]
+        if order==orders[1] and flag(armor_accepted) then
+            local step=armor_stage()
+            if cached[armor_task]~=step then
+                if actor:get_task(id,true) then actor:set_task_state(task.completed,id) end
+                if step==2 then
+                    if actor:get_task(armor_task,true) then actor:set_task_state(task.completed,armor_task) end
+                elseif not actor:get_task(armor_task,false) then
+                    give_order(armor_task)
+                end
+                cached[armor_task]=step
+            end
+        elseif order==orders[2] then
+            sync_major(id,target)
+        elseif target and cached[id]~=target then
+            local job=actor:get_task(id,true)
+            if job then
+                job:change_map_location("secondary_task_location",target)
+            elseif not actor:get_task(id,false) then
+                give_order(id,target)
+            end
+            cached[id]=target
+        end
+    end
+end
+
+function accept_orders()
+    if not can_offer() then return end
+    xr_logic.pstor_store(db.actor,progress,6)
+end
+
+-- On old saves the remark can still have use=false, even if its LTX changed.
+-- Rebind only on a real topic change, and never while the window is open.
+local function topic(r)
+    if r.formation then return pf_skad_formation.topic(r.sec) end
+    if r.outing or r.point==9 then return pf_skad_walk.topic(r.sec) end
+    if r.past or r.point==12 then return pf_skad_past.topic(r.sec) end
+    if r.friend then return pf_skad_friend.topic(r.sec) end
+    if r.sec=="pf_skad_aboba" then
+        return bandits_requested() and "pf_skad_aboba_orders" or "pf_skad_aboba_dialog"
+    elseif r.sec=="pf_skad_skull" then
+        if can_report_orders() then return "pf_skad_skull_payment" end
+        if introduced() and stage()==6 and weapon_received() then
+            local request=pf_skad_friend.skull_topic()
+            if request then return request end
+        end
+        if first_meeting() or can_work() or can_ask() or can_report() or can_offer() then return "pf_skad_skull_dialog" end
+        -- Replace the reward start dialog explicitly. An unasked story still wins.
+        if weapon_received() then return "pf_skad_skull_idle" end
+    elseif r.sec=="pf_skad_starokon" then
+        if has_order(orders[2]) and medicine_stage()==0 then return "pf_skad_major_orders" end
+        if not knows_major() then return major_intro end
+        if medicine_stage()==1 and can_talk_starokon() then return "pf_skad_major_delivery" end
+    elseif r.sec=="pf_skad_kotov" then
+        if pending_kotov() then return "pf_skad_kotov_orders" end
+        if not knows_kotov() then return kotov_intro end
+        if asking_for_armor() or armor_received() then return "pf_skad_kotov_delivery" end
+        return pf_skad_kit.topic()
+    elseif r.sec=="pf_skad_ryleev" then
+        if stage()==1 then return "pf_skad_ryleev_orders" end
+        if not knows_sergeant() then return sergeant end
+    elseif r.sec=="pf_skad_field_gunko" and stage()==2 then
+        return "pf_skad_field_briefing"
+    elseif r.sec=="pf_skad_field_gunko" and stage()==3 and pf_skad_march.waiting() then
+        return "pf_skad_boost"
+    elseif r.field and stage()==3 then
+        return pf_skad_rescue.topic(r.sec)
+    end
+    return false
+end
+
+function bind(npc,st,r,slot)
+    if npc:is_talking() then return end
+    local desired = topic(r)
+    local meet = st.meet
+    if not meet or not meet.meet_set or not meet.meet_manager then return end
+    if slot.topic==desired and rawequal(slot.meet_manager,meet.meet_manager) then return end
+    local name = "meet@"..r.sec
+    if desired then
+        meet.meet_dialog = xr_logic.parse_condlist(npc,name,"meet_dialog",desired)
+        meet.snd_on_use = xr_logic.parse_condlist(npc,name,"snd_on_use","nil")
+    end
+    meet.use = xr_logic.parse_condlist(npc,name,"use",desired and "true" or "false")
+    meet.meet_manager:update()
+    xr_meet.process_npc_usability(npc)
+    slot.topic,slot.meet_manager = desired,meet.meet_manager
+end
+
+-- Positions, look directions and navigation anchors are independent. In
+-- quest-1 both men were posed off the mesh, on two different floors.
+local posts = {
+    { key="field_gunko", sec="pf_skad_field_gunko", pose="bloodsucker_search",
+      x=385.239837646, y=0.000079989, z=934.660339355, yaw=-0.661220431, vertex=9003899, graph=550,
+      donor=8960, wrapper="pf_ne_npc_0053", specific="sim_default_duty_2_default_4" },
+    { key="field_ryleev", sec="pf_skad_field_ryleev", pose="hide",
+      x=383.052429199, y=3.058911800, z=932.398315430, yaw=-1.499706388, vertex=9000080, graph=557,
+      donor=9729, wrapper="pf_ne_npc_0054", specific="sim_default_duty_2_default_5" },
+}
+
+function add_posts(points,residents)
+    for _,p in ipairs(posts) do
+        points[p.key] = p
+        residents[#residents+1] = {
+            point=p.key, sec=p.sec, field=true, sweep_dialog=p.key=="field_gunko"
+        }
+    end
+end
+
+-- Authoring saves can contain the completed outside preview and the
+-- paused indoor one. Never match an arbitrary NPC by section alone.
+local previews = { posts[1],posts[2],
+    {donor=12288, wrapper="pf_ne_npc_0120", specific="sim_default_monolith_0_default_1", x=266.365875, y=8.783313, z=929.677979},
+    {donor=11776, wrapper="pf_ne_npc_0069", specific="sim_default_freedom_0_default_1", x=272.172028, y=8.783331, z=929.867798},
+    {donor=8960, wrapper="pf_ne_npc_0053",specific="sim_default_duty_2_default_4",
+     x=328.715118,y=0.000151,z=939.473022},
+    {donor=5888, wrapper="pf_ne_npc_0046",specific="sim_default_duty_1_default_1",
+     x=303.255157,y=2.043917,z=938.985107},
+}
+-- This runs at the barge while they are offline, never by radius or name.
+function retire_previews(sim)
+    if cached.retired then return end
+    local data = alife_storage_manager.get_state()
+    local editor = data and data.pf_npc_editor
+    local records = editor and editor.npcs
+    local complete = true
+    if records then
+        for _,p in ipairs(previews) do
+            local key = tostring(p.donor)
+            local rec = records[key]
+            if rec and rec.id==p.donor and rec.wrapper==p.wrapper and rec.specific==p.specific
+                and rec.level=="pripyat_full" and rec.scene_static_owner
+                and math.abs(rec.x-p.x)<0.02 and math.abs(rec.y-p.y)<0.02 and math.abs(rec.z-p.z)<0.02 then
+                local s = sim:object(p.donor,true)
+                if s and s:section_name()==p.wrapper and s.parent_id==65535 then
+                    if level.object_by_id(p.donor) then
+                        complete = false
+                    else
+                        records[key] = nil
+                        sim:release(s,true)
+                    end
+                end
+            end
+        end
+    end
+    cached.retired = complete
+end
+
+function sync_task(ids,step,loft)
+    if not db.actor:is_talking() then pf_skad_romka.sync_task(ids,cached.romka_id,give_order) end
+    -- Native notifications belong on the HUD once the dialog has closed.
+    if step==6 and not db.actor:is_talking() then
+        sync_orders(ids)
+        if pf_skad_friend.sync_task(ids,give_order) then
+            pf_skad_past.sync_task(ids,give_order)
+            pf_skad_walk.sync_task(ids,give_order)
+            pf_skad_orders.sync_task(ids,give_order)
+        end
+    end
+    if step==0 or step>=5 then return end
+    local id=task_id
+    local target
+    if step==4 then
+        target=ids.pf_skad_skull
+        if not target then return end
+        step=9
+    elseif loft and loft.step then
+        step,target=loft.step,loft.target
+    elseif step==1 then target=ids.pf_skad_ryleev
+    elseif step==2 or step==3 and pf_skad_march.waiting() then target=ids.pf_skad_field_gunko end
+    if step<3 and not target then return end
+    if cached.step==step and cached.target==target then return end
+    local actor = db.actor
+    if step==9 then id=report_id() end
+    local native = actor:get_task(id,true)
+    local text = game.translate_string("pf_skad_sweep_desc_"..step)
+    if not native then
+        native=CGameTask()
+        native:set_id(id)
+        native:set_type(task.additional)
+        native:set_priority(15)
+        native:set_icon_name("ui_inGame2_PD_Diplomat")
+        native:set_title(id==task_id and game.translate_string("pf_skad_sweep_title") or (text:gsub("%.$","")))
+        native:set_description(text)
+        if target then
+            native:set_map_location("secondary_task_location")
+            native:set_map_object_id(target)
+        end
+        actor:give_task(native,0,false,0)
+    else
+        if target then
+            native:change_map_location("secondary_task_location",target)
+        else
+            native:remove_map_locations(false)
+        end
+        if id~=task_id then native:set_title((text:gsub("%.$",""))) end
+        native:set_description(text)
+        if cached.step and cached.step~=step then
+            news_manager.send_task(actor,"updated",native,text)
+        end
+    end
+    cached.step,cached.target = step,target
+end

@@ -184,19 +184,36 @@ function radio_change_track(id,step,own)
     advance_track(own,step)
     return true
 end
+
+local function set_radio_audible(binder,object,audible)
+    if not pf_copyright_music or not pf_copyright_music.set_media_active then return end
+    if audible then
+        binder.radio_duck_key=binder.radio_duck_key or "pf_hf_radio:"..object:id()
+        pf_copyright_music.set_media_active(binder.radio_duck_key,true)
+    elseif binder.radio_duck_key then
+        pf_copyright_music.set_media_active(binder.radio_duck_key,false)
+        binder.radio_duck_key=nil
+    end
+end
+
+function stop_radio(binder)
+    if binder.radio_sound then binder.radio_sound:stop();binder.radio_sound=nil end
+    if binder.radio_duck_key then set_radio_audible(binder,nil,false) end
+end
+
 -- Vehicles supply their own save state, dashboard position and listener mode.
-function update_radio(object,binder,own,position,vehicle_listener_relative)
+function update_radio(object,binder,own,position,vehicle_listener_relative,listener_position)
     own=own or pf_hf_furniture.state(object:id())
-    if not own then return end
+    if not own then return stop_radio(binder) end
     position=position or object:position()
     local collection,track=radio_selection(own)
+    if not own.is_on or not track then return stop_radio(binder) end
     local selection=own.collection..":"..own.track..":"..(own.track_revision or 0)
-    if binder.radio_sound and (not own.is_on or binder.radio_selection~=selection) then
+    if binder.radio_sound and binder.radio_selection~=selection then
         binder.radio_sound:stop();binder.radio_sound=nil
     end
-    if not own.is_on or not track then return end
     if own.collection=="personal" and binder.radio_sound and not user_music.valid(track.sound) then
-        binder.radio_sound:stop();binder.radio_sound=nil
+        stop_radio(binder)
         advance_track(own,1)
         return
     end
@@ -209,7 +226,7 @@ function update_radio(object,binder,own,position,vehicle_listener_relative)
     if not binder.radio_sound then
         binder.radio_sound=sound_object(track.sound:gsub("/","\\"))
         if own.collection=="personal" and not user_music.valid(track.sound) then
-            binder.radio_sound:stop();binder.radio_sound=nil
+            stop_radio(binder)
             binder.radio_failed_count=(binder.radio_failed_count or 0)+1
             if binder.radio_failed_count>=#collection.tracks then
                 own.is_on=false;own.personal_error=true;binder.radio_failed_count=0
@@ -218,6 +235,8 @@ function update_radio(object,binder,own,position,vehicle_listener_relative)
         end
         binder.radio_failed_count=0;own.personal_error=nil
         binder.radio_sound:play_at_pos(object,position,0,sound_object.s3d)
+        -- Each OGG or personal MP3 supplies its own range at playback start.
+        binder.radio_range=binder.radio_sound:playing() and binder.radio_sound.max_distance or 0
         binder.radio_selection=selection
     end
     if vehicle_listener_relative~=nil then
@@ -226,6 +245,12 @@ function update_radio(object,binder,own,position,vehicle_listener_relative)
         binder.radio_sound.volume=own.volume
         binder.radio_sound:set_position(position)
     end
+    local audible=own.volume>0 and binder.radio_range>0 and db.actor~=nil
+    if audible and not vehicle_listener_relative then
+        local listener=listener_position or db.actor:position()
+        audible=position:distance_to_sqr(listener)<binder.radio_range*binder.radio_range
+    end
+    set_radio_audible(binder,object,audible)
 end
 function channel_count() return #media.channels end
 function channel_frequency(index) return media.channels[index].frequency end

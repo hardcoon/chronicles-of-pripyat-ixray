@@ -1,0 +1,134 @@
+local item="pf_skad_tower_pkm"
+local home="pf_skad_zulus_home"
+local site=vector():set(-1144.035034,16.612402,-1262.008545)
+local attackers={
+    {kind=4,vertex=1613603,graph=388},{kind=2,vertex=1699966,graph=387},
+    {kind=3,vertex=1693802,graph=387},{kind=2,vertex=1642424,graph=388},
+    {kind=4,vertex=1562359,graph=385},{kind=3,vertex=1497963,graph=388},
+    {kind=2,vertex=1473518,graph=388},{kind=3,vertex=1510304,graph=388}
+}
+local function state()
+    local s=pf_skad_orders.state()
+    return s and s.tower
+end
+function topic()
+    local s=state()
+    if s then
+        if s.phase=="offer" then return "pf_skad_tower_offer" end
+        if s.phase=="deliver" and db.actor:object(item) then return "pf_skad_tower_delivery" end
+        if s.phase=="ammo" then return "pf_skad_tower_ammo" end
+    end
+    return false
+end
+
+function accept()
+    local s=state()
+    if s and s.phase=="offer" then s.phase="pick" end
+end
+
+local function pickup(s)
+    local a,sim=db.actor,alife()
+    local found=a:object(item)
+    if found then
+        s.phase,s.id,s.men="deliver",found:id(),{}
+        return
+    end
+    local obj=s.id and sim:object(s.id,true)
+    if obj and obj:section_name()==item and obj:name()==s.name then
+        if obj.parent_id==65535 then
+            local o=level.object_by_id(s.id)
+            if o then
+                local shell=o:get_physics_shell()
+                local root=shell and shell:get_element_by_order(0)
+                if root and not root:is_fixed() then root:fix() end
+            end
+        end
+        return
+    end
+    -- Give the new physics shell some clearance above the tower floor.
+    obj=sim:create(item,vector():set(site.x,site.y+0.16,site.z),1625090,388)
+    if obj then
+        obj.angle=vector():set(0,-2.03,math.pi/2)
+        s.id,s.name=obj.id,obj:name()
+    end
+end
+
+local function ambush(s,now)
+    local sim=alife()
+    local full=true
+    for i,p in ipairs(attackers) do
+        local sec="pf_skad_flame_"..p.kind
+        local rec=s.men[i]
+        if not rec then
+            local pt=level.vertex_position(p.vertex)
+            local obj=sim:create(sec,pt,p.vertex,p.graph)
+            if obj then
+                local yaw=-math.atan2(site.x-pt.x,site.z-pt.z)
+                obj.angle=vector():set(0,yaw,0)
+                obj:o_torso().yaw=yaw
+                obj.m_smart_terrain_id=65535
+                rec={id=obj.id,name=obj:name()}
+                s.men[i]=rec
+            else full=false end
+        end
+        if rec then
+            local o=level.object_by_id(rec.id)
+            local st=o and db.storage[rec.id]
+            if st and o:section()==sec and o:name()==rec.name and o:alive() and
+                (not st.pf_tower_alert or now>=st.pf_tower_alert) then
+                o:set_relation(game_object.enemy,db.actor)
+                o:force_set_goodwill(-1000,db.actor)
+                o:enable_vision(true)
+                o:enable_memory_object(db.actor,true)
+                o:make_object_visible_somewhen(db.actor)
+                o:register_in_combat()
+                st.pf_tower_alert=now+1800
+            end
+        end
+    end
+    if full and db.actor:position():distance_to_sqr(site)>130^2 then s.alert_done=true end
+end
+
+function handover(first,second)
+    local s=state()
+    if not s or s.phase~="deliver" then return end
+    local pkm=db.actor:object(item)
+    local o=dialogs.who_is_npc(first,second)
+    if not pkm or not o or o:section()~=home then return end
+    s.phase="ammo"
+    db.actor:transfer_item(pkm,o)
+end
+
+local function choose(sec)
+    local s=state()
+    if s and s.phase=="ammo" then s.phase,s.ammo,s.paid="pay",sec,0 end
+end
+function ap39() choose("ammo_7.62x39_ap") end
+function belt() choose("ammo_pkm_100") end
+function ap45() choose("ammo_5.45x39_ap") end
+
+local function reward(s)
+    local a=db.actor
+    local size=system_ini():r_u32(s.ammo,"box_size")
+    if size<1 then return end
+    while s.paid<300 do
+        local n=math.min(300-s.paid,size)
+        if not alife():create_ammo(s.ammo,a:position(),a:level_vertex_id(),a:game_vertex_id(),a:id(),n) then return end
+        s.paid=s.paid+n
+    end
+    s.phase="done"
+    news_manager.relocate_item(a,"in",s.ammo,300)
+end
+
+function update(s)
+    -- Older saves may be anywhere in the removed scene by Skull.
+    -- Keep the original pickup, ambush and reward state.
+    if s.phase=="skull" or s.phase=="line" or s.phase=="walk" then
+        s.phase="deliver"
+        s.left,s.leg,s.offset=nil,nil,nil
+    elseif s.phase=="pick" then
+        pickup(s)
+    end
+    if s.men and not s.alert_done then ambush(s,time_global()) end
+    if s.phase=="pay" and not db.actor:is_talking() then reward(s) end
+end

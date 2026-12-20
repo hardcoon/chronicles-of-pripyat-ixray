@@ -1,0 +1,100 @@
+-- One compulsory introduction at the outside post. Only completion is saved.
+local key = "pf_skad_kabanov_met_v1"
+local dialog = "pf_skad_kabanov_intro"
+local scene
+
+function reset()
+    scene = nil
+end
+
+-- Coordinates relative to the guard's feet, in the axes of the deck.
+-- The bulkhead starts 1.4 m behind him. Only the doorway stays open beyond it.
+local function on_approach(p,post)
+    if math.abs(p.y-post.y)>1.25 then return false end
+    local x,z = p.x-post.x,p.z-post.z
+    if x < -1.25 then return x > -2.7 and z > 0.9 and z < 2.4 end
+    return z > -1.65 and z < 3.1 and x*x+z*z <= 3.45^2
+end
+
+-- Phrase 4, immediately after the player's apology.
+function relax()
+    local s = scene
+    if not s or not s.slot.challenging then return end
+    s.slot.challenging = nil
+    local npc = level.object_by_id(s.id)
+    local st = db.storage[s.id]
+    if npc and st and rawequal(st.state_mgr,s.slot.manager) then
+        s.face_post(npc,s.post,s.slot,time_global())
+    end
+end
+
+local function release()
+    local s = scene
+    if not s then return end
+    relax()
+    local npc = level.object_by_id(s.id)
+    local st = db.storage[s.id]
+    if npc and st and rawequal(st.state_mgr,s.slot.manager) then
+        if st.meet and st.meet.meet_manager then st.meet.meet_manager.use = "false" end
+        npc:disable_talk()
+    end
+    scene = nil
+end
+
+-- The last actor line is the only commit point. An interrupted attempt can retry.
+function finish()
+    xr_logic.pstor_store(db.actor,key,true)
+    release()
+end
+
+local function challenge(npc,slot)
+    slot.challenging = true
+    npc:set_desired_direction()
+    slot.manager:set_state("threat",nil,nil,{look_object=db.actor},{fast_set=true})
+end
+
+-- Return the time of the next check, or nil to retire until the next load.
+function update(id,slot,post,now,face_post)
+    local actor = db.actor
+    if device().precache_frame>0 then return now+50 end
+    if scene then
+        local npc = level.object_by_id(scene.id)
+        if scene.slot~=slot or not npc or not npc:is_talking() or not actor:is_talking() then
+            release()
+            return now+200
+        end
+        if slot.challenging and (slot.manager.target_state~="threat" or slot.manager.look_object~=actor:id()) then
+            challenge(npc,slot)
+        end
+        return now+100
+    end
+    if xr_logic.pstor_retrieve(actor,key,false) then return nil end
+    local p = actor:position()
+    if p:distance_to_sqr(post.pos)>12^2 then return now+500 end
+    if not on_approach(p,post.pos) or not slot or not actor:alive() or actor:is_talking()
+        or actor:IsInCar() or level.main_input_receiver() then return now+60 end
+    local st = db.storage[id]
+    local meet = st and st.meet and st.meet.meet_manager
+    local npc = level.object_by_id(id)
+    if not meet or not rawequal(st.state_mgr,slot.manager) or not npc or not npc:alive() or npc:is_talking()
+        or npc:section()~=post.sec then return now+60 end
+
+    -- Keep xr_meet in sync before the native window opens. Changing startdialog
+    -- during a conversation would restart the entire chain on a planner tick.
+    -- Pre-existing residents can still be bound to the old, silent meet
+    -- conditions from the save. Refresh only this guard's three conditions.
+    local section = "meet@pf_skad_kabanov"
+    meet.a.meet_dialog = xr_logic.parse_condlist(npc,section,"meet_dialog",dialog)
+    meet.a.allow_break = xr_logic.parse_condlist(npc,section,"allow_break","false")
+    meet.a.use = xr_logic.parse_condlist(npc,section,"use","{=npc_talking} true, false")
+    meet.startdialog,meet.use,meet.allow_break = dialog,"true",false
+    npc:set_start_dialog(dialog)
+    npc:disable_trade()
+    npc:allow_break_talk_dialog(false)
+    npc:enable_talk()
+    scene = {id=id,slot=slot,post=post,face_post=face_post}
+    challenge(npc,slot)
+    actor:run_talk_dialog(npc,true)
+    if not npc:is_talking() then release() end
+    return now+100
+end

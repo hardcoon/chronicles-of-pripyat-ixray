@@ -1,0 +1,351 @@
+-- Romka's independent warehouse job. Only persist facts, never live objects.
+local key="pf_skad_romka_story_v1"
+local task_id="pf_skad_romka_bandits"
+local boss="pf_skad_aboba"
+local drinker="pf_skad_biba"
+local guard="pf_skad_boba"
+local veteran="pf_yanov_freedom_sitter"
+local fight,biba,boba,report,receipt,done=1,2,3,4,5,6
+local rt
+function reset()
+    rt={}
+end
+
+local function story()
+    local data=alife_storage_manager.get_state()
+    return data and data[key]
+end
+
+local function partner(first,second,section)
+    local npc=dialogs.who_is_npc(first,second)
+    if npc and npc:section()==section then return npc end
+end
+
+function draw(first,second)
+    if story() or not pf_skad_sweep.bandits_requested() then return end
+    local o=partner(first,second,boss)
+    if not o or not o:alive() then return end
+    alife_storage_manager.get_state()[key]={phase=fight,id=o:id()}
+end
+
+function heard_biba(first,second)
+    local s=story()
+    if s and s.phase==biba and partner(first,second,drinker) then
+        s.phase=boba
+        rt.next_talk=time_global()+350
+    end
+end
+
+function heard_boba(first,second)
+    local s=story()
+    if s and s.phase==boba and partner(first,second,guard) then
+        s.phase,s.news=report,true
+    end
+end
+
+function return_topic()
+    local s=story()
+    if s and s.phase==report then return "pf_skad_romka_return" end
+    if s and s.phase==receipt then return "pf_skad_romka_thanks" end
+end
+
+function paid()
+    local s=story()
+    return s and s.reward~=nil or false
+end
+
+function unpaid() return not paid() end
+
+local function give(first,second,artifact)
+    local s=story()
+    if not s or s.phase~=report or s.reward or not partner(first,second,veteran) then return end
+    local section="svoboda_light_outfit"
+    if artifact then
+        local pool=lz_nlc_anomaly_registry.artifacts_for_tier(2)
+        if #pool==0 then return end
+        section=pool[math.random(#pool)]
+    end
+    local a=db.actor
+    if not alife():create(section,a:position(),a:level_vertex_id(),a:game_vertex_id(),a:id()) then return end
+    -- Record both choices in the same slot before HUD callbacks or dialogue exit.
+    s.reward,s.phase=section,receipt
+    news_manager.relocate_item(a,"in",section,1)
+end
+
+function take_suit(first,second) give(first,second,false) end
+function take_artifact(first,second) give(first,second,true) end
+
+function finish(first,second)
+    local s=story()
+    if s and s.phase==receipt and s.reward and partner(first,second,veteran) then s.phase=done end
+end
+
+function sync_task(ids,yanov_id,give_order)
+    if not pf_skad_sweep.bandits_requested() then return end
+    local s=story()
+    local phase=s and s.phase or 0
+    local target
+    if phase==0 then target=ids[boss]
+    elseif phase==report or phase==receipt then target=yanov_id or ids[veteran] end
+    if phase==rt.task_phase and target==rt.target then return end
+    local actor=db.actor
+    local job=actor:get_task(task_id,true)
+    if phase==done then
+        if job then actor:set_task_state(task.completed,task_id) end
+    elseif phase>0 and phase<report then
+        if job then job:remove_map_locations(false) end
+    elseif target then
+        if phase>=report then
+            local server=alife():object(target,true)
+            if not server or server:section_name()~=veteran then return end
+            server:visible_for_map(true)
+        end
+        if job then
+            job:change_map_location("secondary_task_location",target)
+        elseif not actor:get_task(task_id,false) then
+            give_order(task_id,target)
+            job=actor:get_task(task_id,true)
+        end
+        if not job then return end
+        if phase>=report then
+            local text=game.translate_string("pf_skad_romka_return_desc")
+            job:set_description(text)
+            if s.news then
+                s.news=nil
+                news_manager.send_task(actor,"updated",job,text)
+            end
+        end
+    else return end
+    rt.task_phase,rt.target=phase,target
+end
+
+local function cancel(executor)
+    local v=executor and executor.states
+    if v and (v.current_state or v.target_state or v.anim_marker) then executor:set_state(nil,true) end
+end
+
+local function release_pose(o,m)
+    if not (o:weapon_unstrapped() or o:weapon_strapped()) then return false end
+    cancel(m.animation)
+    cancel(m.animstate)
+    o:set_desired_direction()
+    o:set_desired_position()
+    return true
+end
+
+local function hostile(o,now)
+    local st=db.storage[o:id()]
+    if not st or not st.state_mgr or not st.ini or o:is_talking() then return end
+    local section="remark@pf_skad_aboba_fight"
+    if st.active_section~=section then
+        if not release_pose(o,st.state_mgr) then return end
+        xr_logic.switch_to_section(o,st.ini,section)
+        st=db.storage[o:id()]
+        if not st or st.active_section~=section then return end
+    end
+    if rawequal(rt.enemy,st.state_mgr) and now<rt.retry then return end
+    rt.enemy,rt.retry=st.state_mgr,now+1500
+    local actor=db.actor
+    o:disable_talk()
+    o:invulnerable(false)
+    o:can_select_weapon(true)
+    if st.combat_ignore then st.combat_ignore.enabled=false end
+    o:set_visual_memory_enabled(true)
+    o:restore_sound_threshold()
+    o:set_relation(game_object.enemy,actor)
+    o:force_set_goodwill(-1000,actor)
+    actor:set_relation(game_object.enemy,o)
+    o:enable_vision(true)
+    if not o:best_enemy() then
+        o:make_object_visible_somewhen(actor)
+        o:enable_memory_object(actor,true)
+        o:register_in_combat()
+    end
+end
+
+local function begin_aftermath(s,o,server,post,now)
+    local p=o and o:position() or server and server.position or post.pos
+    s.x,s.y,s.z=p.x,p.y,p.z
+    s.phase,s.delay=biba,1000
+    rt.last=now
+end
+
+-- Prefer a place with a view of both the player and the body. The guard
+-- starts behind a steel container and its corner can hide him during talk.
+local function blocked(ray,origin,target)
+    local d=vector():set(target):sub(origin)
+    local length=d:magnitude()
+    if length<0.2 then return false end
+    ray:set_position(origin)
+    ray:set_direction(d:normalize())
+    ray:set_range(length)
+    return ray:query() and ray:get_distance()<length-0.1
+end
+
+local function destination(s,o)
+    local from=o:position()
+    local angle=math.atan2(from.x-s.x,from.z-s.z)
+    local eye=device().cam_pos
+    local body=vector():set(s.x,s.y+0.35,s.z)
+    local ray=ray_pick()
+    ray:set_flags(2)
+    ray:set_ignore_object(db.actor)
+    local best,cost
+    for i=0,15 do
+        local a=angle+i*math.pi/8
+        local p=vector():set(s.x+1.35*math.sin(a),s.y,s.z+1.35*math.cos(a))
+        local vertex=level.vertex_id(p)
+        if level.valid_vertex_id(vertex) and o:accessible(vertex) then
+            local pos=level.vertex_position(vertex)
+            local d=(pos.x-s.x)^2+(pos.z-s.z)^2
+            if math.abs(pos.y-s.y)<1.25 and d>=0.65^2 and d<2^2 then
+                local head=vector():set(pos.x,pos.y+1.5,pos.z)
+                local score=pos:distance_to(from)+math.abs(d-1.6)*0.6
+                if blocked(ray,head,body) then score=score+20 end
+                if blocked(ray,eye,head) then score=score+30 end
+                if eye:distance_to_sqr(head)<1 then score=score+15 end
+                if not cost or score<cost then best,cost={pos=pos,vertex=vertex},score end
+            end
+        end
+    end
+    return best
+end
+
+local function inspect(s,o,st,now)
+    local m=st.state_mgr
+    if not rawequal(m,rt.manager) then
+        rt.manager,rt.dest,rt.walk,rt.arrived=m,nil,nil,nil
+        o:set_visual_memory_enabled(false)
+        o:set_sound_threshold(1000000)
+        o:set_relation(game_object.neutral,db.actor)
+        o:force_set_goodwill(0,db.actor)
+        db.actor:set_relation(game_object.neutral,o)
+        o:invulnerable(true)
+    end
+    if rt.arrived or o:is_talking() then return end
+    rt.dest=rt.dest or destination(s,o)
+    local p=rt.dest
+    local pos=o:position()
+    if p and pos:distance_to_sqr(p.pos)>0.32^2 and (rt.walk or (pos.x-s.x)^2+(pos.z-s.z)^2>1.85^2) then
+        if rt.walk and now-rt.walk<4000 then return end
+        if not release_pose(o,m) then return end
+        st.remark.anim=xr_logic.parse_condlist(o,st.active_section,"anim","walk")
+        m:set_state("walk")
+        o:set_desired_position(vector():set(p.pos))
+        o:set_dest_level_vertex_id(p.vertex)
+        o:set_path_type(game_object.level_path)
+        o:set_body_state(move.standing)
+        o:set_mental_state(anim.free)
+        o:set_sight(look.path_dir,nil,0)
+        o:set_movement_type(move.walk)
+        rt.walk=now
+        return
+    end
+    if not release_pose(o,m) then return end
+    o:set_movement_type(move.stand)
+    o:set_path_type(game_object.no_path)
+    st.remark.anim=xr_logic.parse_condlist(o,st.active_section,"anim","caution")
+    local target=vector():set(s.x,s.y+0.2,s.z)
+    local d=vector():set(s.x-pos.x,0,s.z-pos.z)
+    if d:magnitude()>0.05 then
+        d:normalize()
+        o:set_desired_direction(d)
+        o:set_sight(look.direction,d,true)
+    end
+    m:set_state("caution",nil,nil,{look_position=target},{fast_set=true})
+    rt.arrived=true
+end
+
+-- Native scripted talk opens the window without facing its speaker. Start
+-- the first-person turn during the pause. Follow the initial lean of the
+-- drinking animation briefly, then release the camera.
+local function face(o)
+    local actor=db.actor
+    if not o or actor:IsInCar() or (not o:is_talking() and (actor:is_talking() or level.main_input_receiver()))
+        or o:position():distance_to_sqr(actor:position())>18^2 then return false end
+    if rt.facing~=o:id() then
+        rt.facing,rt.focus_until=o:id(),time_global()+1900
+    end
+    if time_global()<rt.focus_until then
+        local head=o:bone_position("bip01_head")
+        head.y=head.y-0.06
+        actor:actor_look_at_point(head)
+    end
+    return true
+end
+
+local function approach(o,dialog,now)
+    local actor=db.actor
+    if not face(o) or o:is_talking() or now<(rt.next_talk or 0) then return end
+    local st=db.storage[o:id()]
+    local meet=st and st.meet and st.meet.meet_manager
+    if not meet or not meet.a then return end
+    local section="meet@"..o:section()
+    meet.a.meet_dialog=xr_logic.parse_condlist(o,section,"meet_dialog",dialog)
+    meet.a.allow_break=xr_logic.parse_condlist(o,section,"allow_break","false")
+    meet.a.use=xr_logic.parse_condlist(o,section,"use","{=npc_talking} true, false")
+    meet.startdialog,meet.use,meet.allow_break=dialog,"true",false
+    o:set_start_dialog(dialog)
+    o:disable_trade()
+    o:allow_break_talk_dialog(false)
+    o:enable_talk()
+    rt.next_talk=now+600
+    actor:run_talk_dialog(o,true)
+end
+
+local function resident(ids,sec)
+    local id=ids[sec]
+    local o=id and level.object_by_id(id)
+    if o and o:section()==sec and o:alive() then return o end
+end
+
+-- From the last line onwards the settlement must never pin or respawn the boss.
+-- The two witnesses retain their original protection throughout.
+function update(sim,runtime,post,now,loading)
+    local s=story()
+    if not s then return 0 end
+    if s.phase==done then
+        -- Retire both stationary roles even on a load of an already finished job.
+        if not loading and not db.actor:is_talking() and not db.actor:get_task(task_id,true) then
+            pf_skad_bandits.disperse(sim,runtime,s,now)
+        end
+        return done,true
+    end
+    if loading or not db.actor:alive() or device():is_paused() then return s.phase end
+    local ids=runtime.ids
+    if s.phase<=boba then runtime.next_at=now+100 end
+    if s.phase==fight then
+        local server=sim:object(s.id,true)
+        if server and server:section_name()~=boss then server=nil end
+        local o=server and level.object_by_id(s.id)
+        if o and not o:alive() or not o and (not server or not server:alive()) then
+            begin_aftermath(s,o,server,post,now)
+        elseif o then
+            hostile(o,now)
+        end
+    end
+    if s.phase>=biba then
+        ids[boss]=nil
+        local o=resident(ids,guard)
+        local st=o and db.storage[o:id()]
+        if st and st.state_mgr and st.remark and st.active_section=="remark@"..guard then
+            inspect(s,o,st,now)
+            if rt.arrived then runtime.online[o:id()]=true end
+        end
+        if s.phase==biba then
+            if s.delay>0 then
+                s.delay=math.max(0,s.delay-math.min(500,math.max(0,now-(rt.last or now))))
+                rt.last=now
+            end
+            if s.delay<=600 then
+                local first=resident(ids,drinker)
+                if s.delay==0 then approach(first,"pf_skad_biba_after",now) else face(first) end
+            end
+        elseif s.phase==boba then
+            rt.wait=rt.wait or now
+            -- Do not strand the job when the player is physically blocking the path.
+            if rt.arrived or now-rt.wait>4500 then approach(o,"pf_skad_boba_after",now) end
+        end
+    end
+    return s.phase
+end

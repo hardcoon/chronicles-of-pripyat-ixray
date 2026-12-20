@@ -2,6 +2,12 @@
 local state={devices={},running=false,due=0,registered=false,finished=false,snapshot={status=0,position=0,duration=0},range=20,video_range=80}
 local playlist=pf_hf_tv_playlist
 local function command(text) get_console():execute('pf_tv '..text) end
+-- All screens and speakers share one stream and one nearest-device gain.
+local function set_audible(active)
+    if pf_copyright_music and pf_copyright_music.set_media_active then
+        pf_copyright_music.set_media_active("pf_hf_online_tv",active)
+    end
+end
 function is_tv(section)
     return section=='pf_hfe_tv' or section=='pf_hfm_tv_box' or pf_hf_tv_screen_catalog.by_object[section]~=nil
 end
@@ -89,6 +95,7 @@ local function available(id)
         not pf_runtime_editor.is_active() and pf_hf_furniture.in_interaction_range(object)
 end
 function reset()
+    set_audible(false)
     command('stop');command('ready');ui_pf_hf_tv.force_close()
     state.running=false;state.devices={};state.due=0;state.finished=false;state.paused=false;state.handled=nil;state.playing_id=nil
     state.snapshot={status=0,position=0,duration=0}
@@ -104,10 +111,15 @@ local function control(id,action,a,b,speaker)
                 state.due = 0
                 if not state.paused then return true end
             end
-            state.paused=not state.paused;command('pause '..(state.paused and '1' or '0'));state.snapshot.status=state.paused and 3 or 2;return true
+            state.paused=not state.paused;command('pause '..(state.paused and '1' or '0'))
+            state.snapshot.status=state.paused and 3 or 2
+            if state.paused then set_audible(false) end
+            state.due=0
+            return true
         end
         return start(id)
     elseif action=='stop' then
+        set_audible(false)
         command('stop');state.running=false;state.finished=false;state.paused=false;state.playing_id=nil
         for _,record in pairs(state.devices) do if record.own then record.own.is_on=false end end
         local own=pf_hf_furniture.state(id);if own then own.is_on=false end
@@ -177,11 +189,15 @@ function update()
     local enabled=nearest and nearest<state.video_range
     if not enabled and state.running then command('stop');state.running=false;state.snapshot={status=0,position=0,duration=0}
     elseif enabled and not state.running and not state.finished then start() end
-    if not state.running then return end
+    if not state.running then set_audible(false);return end
     -- libmpv has its own mixer. The TV slider is independent of game effects.
     local gain=math.max(0,1-nearest/state.range)
-    command(string.format('gain %.3f',playlist.data().volume*gain*gain))
-    local info=snapshot();if not info then return end;state.snapshot=info
+    local volume=playlist.data().volume*gain*gain
+    command(string.format('gain %.3f',volume))
+    local info=snapshot()
+    set_audible(info and info.status==2 and not state.paused and volume>0)
+    if not info then return end
+    state.snapshot=info
     local selected=playlist.current()
     if selected and selected.id==state.playing_id and selected.automatic and info.status==2 and info.title~='' and selected.name~=info.title then selected.name=info.title;playlist.save() end
     if (info.status==4 or info.status==5) and state.handled~=info.serial then

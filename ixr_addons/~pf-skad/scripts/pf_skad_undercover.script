@@ -1,0 +1,150 @@
+-- One exported foot patrol, two authored start positions. The second man
+-- follows the same turns and stops on the free vertex alongside the leader.
+local med="pf_skad_under_medvedev"
+local pap="pf_skad_under_papazoglo"
+local team={med,pap}
+local start={
+    {x=-1301.255127,y=-0.000007,z=1441.438843,yaw=-1.743793249,vertex=869300,graph=489,pose="wait"},
+    {x=-1299.150635,y=-0.000007,z=1443.378418,yaw=-1.765093446,vertex=880105,graph=489,pose="wait"}
+}
+local previews={
+    {14344,"pf_ne_npc_0099","sim_default_freedom_4_default_5",start[1].x,start[1].y,start[1].z},
+    {14593,"pf_ne_npc_0099","sim_default_freedom_4_default_5",start[2].x,start[2].y,start[2].z}
+}
+local path={
+    {x=-1301.769775,y=-0.000007,z=1440.869141,yaw=-1.645728588,vertex=865717},
+    {x=-1315.057739,y=-0.001937,z=1439.888672,yaw=-2.455188274,vertex=798446},
+    {x=-1316.525513,y=0.000909,z=1406.032104,yaw=-2.519742727,vertex=791087},
+    {x=-1332.474731,y=0.000691,z=1402.177368,yaw=-1.494495988,vertex=708928}
+}
+local flank={x=-1332.1,y=-0.0004,z=1403.5,yaw=-1.494495988,vertex=712378}
+local rt
+function reset()
+    pf_skad_warehouse.reset()
+    rt={slots={}}
+end
+
+function add_posts(points,residents)
+    for i,sec in ipairs(team) do
+        points[sec]=start[i]
+        residents[#residents+1]={point=sec,sec=sec,undercover=true}
+    end
+end
+
+function arrive(s)
+    s.men={{leg=1,left=0},{leg=1,left=750}}
+    local pos=level.vertex_position(887280)
+    pos.y=pos.y+0.05
+    db.actor:set_actor_position(pos)
+    s.phase,s.deployed="walk",true
+    db.actor:actor_look_at_point(vector():set(start[1].x,1.4,start[1].z))
+end
+
+local function soldier(runtime,i)
+    local sec=team[i]
+    local id=runtime.ids[sec]
+    local o=id and level.object_by_id(id)
+    local st=o and o:section()==sec and db.storage[id]
+    if not st or not st.state_mgr or not st.combat_ignore or not o:alive() then return end
+    local slot=rt.slots[i]
+    if not slot or not rawequal(slot.manager,st.state_mgr) then
+        slot={manager=st.state_mgr}
+        rt.slots[i]=slot
+        st.combat_ignore.enabled=true
+        o:set_visual_memory_enabled(false)
+        o:set_sound_threshold(1000000)
+        pf_skad_formation.friendly(o)
+    end
+    local enemy=o:best_enemy()
+    if enemy then o:enable_memory_object(enemy,false) end
+    return o,slot
+end
+
+local function step(s,i,o,slot,now,dt)
+    local m=s.men[i]
+    local last=m.leg==#path
+    local p=last and i==2 and flank or path[m.leg]
+    if not m.wait and m.left>0 then
+        m.left=math.max(0,m.left-dt)
+        return false
+    end
+    if not pf_skad_walk.walk_to(o,slot,p,now) then return false end
+    if not pf_skad_walk.orient(o,slot,"wait",p.yaw,now) then return false end
+    if not m.wait then
+        m.wait,m.left=true,1000
+        return false
+    end
+    if m.left>0 then m.left=math.max(0,m.left-dt) end
+    if m.left>0 then return false end
+    if last then return true end
+    m.leg,m.wait=m.leg+1,nil
+    return false
+end
+
+-- Reach the fire around the administration building. Each path ends on
+-- its own open vertex, clear of the five occupied places and the crate.
+local camp={
+    {vertices={722891,719312,658881,655664,581468,500034},pose="sit_knee",yaw=0.4105},
+    {vertices={722890,715805,662117,642815,598199,526148},pose="sit_ass",yaw=-1.5960}
+}
+
+local function to_fire(s,i,o,slot,now)
+    local route=camp[i]
+    local leg=s.fire_legs[i]
+    local vertex=route.vertices[leg]
+    if not slot.camp or slot.camp.vertex~=vertex then
+        local p=level.vertex_position(vertex)
+        slot.camp={x=p.x,y=p.y,z=p.z,vertex=vertex}
+    end
+    if not pf_skad_walk.walk_to(o,slot,slot.camp,now) then return false end
+    if leg<#route.vertices then
+        s.fire_legs[i]=leg+1
+        return false
+    end
+    return pf_skad_walk.orient(o,slot,route.pose,route.yaw,now)
+end
+
+local function regroup(s,o,a,q,b,now)
+    s.fire_legs=s.fire_legs or {1,1}
+    local med_ready=o and to_fire(s,1,o,a,now)
+    local pap_ready=q and to_fire(s,2,q,b,now)
+    rt.due=now+((med_ready and pap_ready) and 650 or (o or q) and 140 or 500)
+end
+
+local speakers={"ops_guard","medvedev","ops_guard","papazoglo","ops_guard","medvedev","ops_guard"}
+
+function update(s,runtime,now,dt)
+    if rt.due and now<rt.due and not (s.warehouse and not s.warehouse.done) then return end
+    if not rt.clear then rt.clear=pf_skad_walk.clear_previews(alife(),previews) end
+    local w=s.warehouse
+    if w and w.done and (w.blast==3 or not w.blast) then
+        if w.fuse then pf_skad_warehouse.update(w,runtime,now) end
+        return
+    end
+    local o,a=soldier(runtime,1)
+    local q,b=soldier(runtime,2)
+    if s.warehouse then
+        pf_skad_warehouse.update(s.warehouse,runtime,now,o,a,q,b)
+        if s.warehouse.done then rt.due=now+(s.warehouse.fuse and 75 or 500) end
+        return
+    end
+    if s.phase=="search" then return regroup(s,o,a,q,b,now) end
+    if not o or not q then rt.due=now+350 return end
+    local first=step(s,1,o,a,now,dt)
+    local second=step(s,2,q,b,now,dt)
+    if not first or not second then return end
+    if s.phase=="walk" then
+        s.phase,s.line,s.left="post",1,0
+    end
+    if s.phase=="post" then
+        s.left=math.max(0,s.left-dt)
+        if s.left>0 then return end
+        if s.line>#speakers then
+            s.phase="search"
+            runtime.next_at=now
+            return
+        end
+        pf_skad_warehouse.speak(s,"pf_skad_ops_post_"..s.line,3800,"pf_skad_"..speakers[s.line].."_name")
+        s.line,s.left=s.line+1,4000
+    end
+end

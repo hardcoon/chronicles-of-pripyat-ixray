@@ -1,0 +1,301 @@
+-- The four stops and the separate seated pose (5) come from the two
+-- editor exports. Only plain Lua values in the save, never binder handles.
+local points = {
+    { pos=vector():set(357.572601, 0.000009, 946.254272), yaw=-1.267259717, vertex=8860548, graph=550, pose="bloodsucker_search", wait=3000 },
+    { pos=vector():set(328.298615, 0.000072, 939.268982), yaw=-1.993984222, vertex=8700939, graph=550, pose="bloodsucker_search", wait=3000 },
+    { pos=vector():set(301.061920, 2.047191, 955.581543), yaw=-0.244352043, vertex=8555064, graph=27, pose="hide", wait=3000 },
+    { pos=vector():set(273.428314, 2.047153, 955.388245), yaw=-1.992384791, vertex=8411048, graph=27, pose="hide", wait=3000 },
+    { pos=vector():set(303.255157, 2.043917, 938.985107), yaw=-1.512618661, vertex=8566031, graph=27, pose="hide", wait=3000 },
+}
+local rt
+local function state()
+    return alife_storage_manager.get_state().pf_skad_march
+end
+
+function reset()
+    rt = {due=0}
+end
+
+function last_stop()
+    return points[4]
+end
+
+function waiting()
+    local s=state()
+    return s and s.phase=="boost" or false
+end
+
+function lift()
+    if waiting() then state().phase="fade" end
+end
+
+local function message(key,sender)
+    local tr=game.translate_string
+    xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+    db.actor:give_game_news(tr("pf_skad_"..(sender or "gunko").."_name"),
+        tr("pf_skad_"..key),"ui_inGame2_Dolg_2",0,7000,0)
+end
+
+local function enter(s,phase,delay)
+    s.phase,s.left=phase,delay
+    rt.command,rt.pose,rt.last_pos,rt.since=nil,nil,nil,nil
+end
+
+local function elapsed(s,ms)
+    s.left=math.max(0,s.left-ms)
+    return s.left==0
+end
+
+local function ready(o)
+    return o:weapon_unstrapped() or o:weapon_strapped()
+end
+
+local function cancel(executor)
+    local v=executor and executor.states
+    if v and (v.current_state or v.target_state or v.anim_marker) then
+        executor:set_state(nil,true)
+    end
+end
+
+local function stop(o)
+    o:set_movement_type(move.stand)
+    o:set_path_type(game_object.no_path)
+    o:set_desired_position()
+    o:set_desired_direction()
+end
+
+-- Keep invulnerability. Only release the combat lock during the two waves.
+local function combat(o,st,active)
+    if rt.combat==active and rt.ignore==st.combat_ignore then return end
+    rt.combat,rt.ignore=active,st.combat_ignore
+    -- Stock post_combat_idle locks the talk key for another 10-15 s.
+    -- Limit the override to this binder, including previously saved remarks.
+    if st.overrides then
+        st.overrides.min_post_combat_time=0
+        st.overrides.max_post_combat_time=0
+    end
+    st.combat_ignore.enabled=not active
+    o:set_visual_memory_enabled(active)
+    if active then
+        o:restore_sound_threshold()
+    else
+        o:set_sound_threshold(1000000)
+        local enemy=o:best_enemy()
+        if enemy then o:enable_memory_object(enemy,false) end
+    end
+    o:set_relation(game_object.neutral,db.actor)
+    o:force_set_goodwill(0,db.actor)
+    db.actor:set_relation(game_object.neutral,o)
+end
+
+local function walk(o,m,p,now)
+    local pos=o:position()
+    if not rt.last_pos or pos:distance_to_sqr(rt.last_pos)>0.16 then
+        rt.last_pos,rt.since=pos,now
+    end
+    if rt.command and now-rt.since<4500 then return end
+    if not ready(o) or not o:accessible(p.vertex) then return end
+    cancel(m.animation)
+    cancel(m.animstate)
+    m:set_state(o:active_item() and o:weapon_unstrapped() and "patrol" or "walk")
+    o:set_desired_direction()
+    o:set_desired_position(vector():set(p.pos))
+    o:set_dest_level_vertex_id(p.vertex)
+    o:set_path_type(game_object.level_path)
+    o:set_body_state(move.standing)
+    o:set_mental_state(anim.free)
+    o:set_sight(look.path_dir,nil,0)
+    o:set_movement_type(move.walk)
+    rt.since,rt.command=now,true
+end
+
+local function hold(o,m,p,now)
+    if not ready(o) then return false end
+    if not rt.pose or state_mgr.get_state(o)~=p.pose then
+        stop(o)
+        cancel(m.animation)
+        cancel(m.animstate)
+        local d=vector():set(math.sin(p.yaw),0,math.cos(p.yaw))
+        local target=o:position()
+        target.x,target.y,target.z=target.x+8*d.x,target.y+1.4,target.z+8*d.z
+        o:set_desired_direction(d)
+        m:set_state(p.pose,nil,nil,{look_position=target},{fast_set=true})
+        rt.pose,rt.posed_at=p.pose,now
+        return false
+    end
+    return now>rt.posed_at
+end
+
+local function march(s,o,st,now,dt)
+    local p=points[s.point]
+    if s.phase=="walk" then
+        if o:position():distance_to_sqr(p.pos)>0.65^2 then
+            walk(o,st.state_mgr,p,now)
+            return
+        end
+        stop(o)
+        enter(s,"pause",p.wait)
+    end
+    if not hold(o,st.state_mgr,p,now) or not elapsed(s,dt) then return end
+    if s.point==1 or s.point==3 then
+        s.point=s.point+1
+        enter(s,"walk")
+    elseif db.actor:position():distance_to_sqr(p.pos)<=12^2 then
+        stop(o)
+        cancel(st.state_mgr.animation)
+        cancel(st.state_mgr.animstate)
+        combat(o,st,true)
+        enter(s,"fight")
+        s.wave=pf_skad_wave.plan(s.point)
+    end
+end
+
+-- The normal "search" graph is a loop. Borrow its actual clip for each
+-- animation slot, but queue it as a single, stationary entrance.
+local function search_once()
+    local name="pf_skad_search_once"
+    if not state_lib.states[name] then
+        local src=state_lib.states.search
+        local slots={}
+        for slot,clip in pairs(state_mgr_animation_list.animations[src.animation].idle) do
+            slots[slot]={clip}
+        end
+        state_mgr_animation_list.animations[name]={prop={moving=false},into=slots}
+        state_lib.states[name]={weapon=src.weapon,movement=src.movement,
+            mental=src.mental,bodystate=src.bodystate,animation=name}
+    end
+    return name
+end
+
+local function regroup(s,o,m,now)
+    local p=points[4]
+    if s.phase~="search" then
+        if o:position():distance_to_sqr(p.pos)>0.65^2 then
+            walk(o,m,p,now)
+            return
+        end
+        stop(o)
+        enter(s,"search")
+    end
+    local name=search_once()
+    if not rt.pose then
+        if not ready(o) then return end
+        stop(o)
+        cancel(m.animation)
+        cancel(m.animstate)
+        local d=vector():set(math.sin(p.yaw),0,math.cos(p.yaw))
+        local target=vector():set(p.pos.x+d.x*8,p.pos.y+1.4,p.pos.z+d.z*8)
+        o:set_desired_direction(d)
+        m:set_state(name,nil,nil,{look_position=target},nil)
+        rt.pose,rt.searching,rt.started_at=name,false,now
+        return
+    end
+    local v=m.animation.states
+    if v.target_state==name and (o:animation_count()>0 or v.anim_marker~=nil) then
+        rt.searching=true
+    end
+    if rt.searching and v.current_state==name and v.anim_marker==nil and o:animation_count()==0 then
+        enter(s,"upstairs")
+        s.loft={phase="upstairs",from_x=p.pos.x,from_y=p.pos.y,from_z=p.pos.z}
+        message("upstairs")
+        hold(o,m,p,now)
+    elseif not rt.searching and now-rt.started_at>3500 then
+        -- An interrupted weapon transition may reject the initial request.
+        rt.pose=nil
+    end
+end
+
+
+local function climb(s,o,st,now,dt)
+    local seat=points[5]
+    if s.phase=="fade" then
+        if not rt.dark then
+            level.add_complex_effector("fade_in_out",105284)
+            rt.dark=now+1100
+        elseif now>=rt.dark then
+            stop(o)
+            o:set_npc_position(vector():set(seat.pos))
+            local a=db.actor
+            -- Keep him in view just to the left of the first-person model.
+            local behind=level.vertex_position(8576930)
+            behind.y=behind.y+0.05
+            a:set_actor_position(behind)
+            a:set_actor_direction(seat.yaw)
+            -- Power is an increment, consumed on the next physics update.
+            -- God mode suspends those updates; do not queue a delayed drain.
+            if not is_god_mode() then a.power=-a.power end
+            level.remove_pp_effector(105284)
+            rt.dark=nil
+            enter(s,"seated",3000)
+            hold(o,st.state_mgr,seat,now)
+        end
+        return
+    end
+    hold(o,st.state_mgr,seat,now)
+    if elapsed(s,dt) then
+        message("climbed")
+        s.point=3
+        enter(s,"walk")
+    end
+end
+
+function update(r,now)
+    if now<rt.due then return end
+    rt.due=now+100
+    if device().precache_frame>0 or device():is_paused() or not db.actor:alive() then return end
+    local o=level.object_by_id(r.id)
+    local st=o and db.storage[r.id]
+    if not st or not st.state_mgr or not st.combat_ignore or o:section()~=r.sec then
+        rt={due=now+400}
+        return
+    end
+    if o:is_talking() or db.actor:is_talking() then rt.last=nil;return end
+    local s=state()
+    if not s then
+        if o:position():distance_to_sqr(db.actor:position())>18^2 then return end
+        s={phase="walk",point=1}
+        alife_storage_manager.get_state().pf_skad_march=s
+    end
+    if not rawequal(rt.manager,st.state_mgr) then rt={manager=st.state_mgr,due=now+100} end
+    local dt=math.min(500,math.max(0,now-(rt.last or now)))
+    rt.last=now
+    combat(o,st,s.phase=="fight")
+    if s.phase=="boost" and not o:is_talk_enabled() then rt.topic=nil end
+    pf_skad_sweep.bind(o,st,r,rt)
+    if s.phase=="fight" then
+        rt.due=now+300
+        if pf_skad_wave.cleared(s.wave,o,now) then
+            s.wave=nil
+            combat(o,st,false)
+            -- Leave combat at once, but save the silence before the PDA call.
+            enter(s,"after_fight",3000)
+        end
+        return
+    end
+    if s.phase=="after_fight" and elapsed(s,dt) then
+        if s.point==2 then
+            enter(s,"boost")
+            message("ambush_clear")
+            pf_skad_sweep.bind(o,st,r,rt)
+        else
+            enter(s,"reply",4000)
+            message("rooms_clear")
+        end
+    elseif s.phase=="reply" and elapsed(s,dt) then
+        message("reply","ryleev")
+        enter(s,"regroup")
+    end
+    local top=o:motivation_action_manager()
+    if not top:initialized() or top:current_action_id()~=xr_actions_id.zmey_remark_base+1 then return end
+    if s.phase=="done" or s.phase=="regroup" or s.phase=="search" then
+        -- "done" is the end of the indoor fight on pre-loft saves.
+        regroup(s,o,st.state_mgr,now)
+    elseif s.phase=="walk" or s.phase=="pause" then
+        march(s,o,st,now,dt)
+    elseif s.phase=="fade" or s.phase=="seated" then
+        climb(s,o,st,now,dt)
+    else
+        hold(o,st.state_mgr,points[s.point],now)
+        if s.phase~="reply" and s.phase~="after_fight" then rt.due=now+500 end
+    end
+end

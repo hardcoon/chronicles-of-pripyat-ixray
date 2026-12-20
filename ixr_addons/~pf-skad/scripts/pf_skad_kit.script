@@ -1,0 +1,429 @@
+local gear={"pf_skad_mission_suit","helm_respirator","wpn_skad_colt"}
+local function kit()
+    local s=pf_skad_orders.state()
+    return s and s.kit
+end
+
+-- Engine slot 1 is the permanent knife. Binoculars, the knife and quest
+-- props with weapon visuals are not firearms and cannot block the exchange.
+local function clear()
+    local actor=db.actor
+    if actor:item_in_slot(2) or actor:item_in_slot(3) or actor:item_in_slot(7) or actor:item_in_slot(12) then return false end
+    local ok=true
+    actor:iterate_inventory(function(_,it)
+        if ok and (lz_nm_core.is_outfit_or_helmet(it) or lz_nm_core.is_weapon_mechanics_target(it)) then ok=false end
+    end)
+    return ok
+end
+
+function topic()
+    local k=kit()
+    if not k then return false end
+    if k.phase=="pack" then return "pf_skad_kit_pack" end
+    if k.phase=="empty" then return clear() and "pf_skad_kit_ready" or "pf_skad_kit_full" end
+    return false
+end
+
+function pack()
+    local k=kit()
+    if not k or k.phase~="pack" then return end
+    if not lz_nm_core.create_for_actor("itm_backpack") then return end
+    k.phase="empty"
+    news_manager.relocate_item(db.actor,"in","itm_backpack",1)
+end
+
+local function give(k)
+    while k.sent<#gear do
+        local section=gear[k.sent+1]
+        local server=lz_nm_core.create_for_actor(section)
+        if not server then return end
+        k.sent=k.sent+1
+        k.ids[k.sent]=server.id
+        news_manager.relocate_item(db.actor,"in",section,1)
+    end
+    k.phase="wait"
+end
+
+function issue()
+    local k=kit()
+    if not k or k.phase~="empty" or not clear() then return end
+    k.phase,k.sent,k.ids="issue",0,{}
+    give(k)
+end
+
+-- Quest sections prevent selling, dropping and putting these two items in
+-- containers. A move inside the owner's inventory is undone in the menu.
+local function restore(a,menu,k,i,slot)
+    local obj=level.object_by_id(k.ids[i])
+    if not obj or obj:section()~=gear[i] or not lz_nm_core.is_actor_owned_item(obj) then return end
+    local worn=a:item_in_slot(slot)
+    if worn and worn:id()==obj:id() then return end
+    if i==3 then
+        local alt=a:item_in_slot(3)
+        if alt and alt:id()==obj:id() then return end
+    end
+    menu:ToSlot(obj,true,slot)
+end
+
+-- Store the delivered count separately from the player's current stock.
+-- Existing saves with the Colt already issued also receive one allotment.
+local ammo="ammo_11.43x23_fmj"
+local total=100
+local function give_rounds(k,key,ammo,total)
+    if (k[key] or 0)>=total then return true end
+    local a=db.actor
+    local size=system_ini():r_u32(ammo,"box_size")
+    if size<1 then return end
+    k[key]=k[key] or 0
+    while k[key]<total do
+        local n=math.min(size,total-k[key])
+        if not alife():create_ammo(ammo,a:position(),a:level_vertex_id(),a:game_vertex_id(),a:id(),n) then return end
+        k[key]=k[key]+n
+    end
+    news_manager.relocate_item(a,"in",ammo,total)
+    return true
+end
+
+-- The assault kit is a separate, persistent delivery. Keep Kotov's receipt
+-- untouched. In particular his respirator and all player-owned gear survive.
+local capacity=3000
+local suit,pkm="pf_skad_zulus_exo","wpn_skad_zulus_pkm"
+
+local function owned(id,section)
+    local obj=id and level.object_by_id(id)
+    if obj and obj:section()==section and lz_nm_core.is_actor_owned_item(obj) then return obj end
+end
+
+local function secure_slots(g)
+    local menu=ActorMenu.get_actor_menu()
+    if not menu or not menu:IsShown() then return end
+    local a=db.actor
+    local worn=a:item_in_slot(7)
+    if g.suit and (not worn or worn:id()~=g.suit) then
+        local outfit=owned(g.suit,suit)
+        if outfit then menu:ToSlot(outfit,true,7) end
+    end
+    -- As with the Colt, either weapon slot is valid. Only restore the
+    -- issued gun from the backpack, never force it into the actor's hands.
+    local main,alt=a:item_in_slot(3),a:item_in_slot(2)
+    if not g.pkm or main and main:id()==g.pkm or alt and alt:id()==g.pkm then return end
+    local weapon=owned(g.pkm,pkm)
+    if weapon then menu:ToSlot(weapon,true,3) end
+end
+
+-- The standard menu can unload any magazine. The exclusive belt cannot
+-- be used in another weapon. Put back exactly the rounds the menu detached.
+local function lock_belt(g)
+    if not g.loaded then return end
+    local ammo=db.actor:object("ammo_skad_zulus_pkm")
+    if not ammo then g.locked=nil return end
+    if g.locked==ammo:id() or not lz_nm_core.is_actor_owned_item(ammo) then return end
+    local weapon=owned(g.pkm,pkm)
+    if not weapon then return end
+    local count=weapon:get_ammo_in_magazine()+ammo:ammo_get_count()
+    if count>capacity then return end
+    g.locked=ammo:id()
+    weapon:set_ammo_elapsed(count)
+    lz_nm_core.release_item(ammo)
+end
+
+local function return_item(id,section,g,key,deferred)
+    if not id then return true end
+    local server=alife():object(id,true)
+    if not server or server:section_name()~=section or server.parent_id~=db.actor:id() then return true end
+    if not g[key] and owned(id,section) then
+        local held=db.actor:active_item()
+        if held and held:id()==id then
+            db.actor:activate_slot(0)
+            return false
+        end
+        g[key]=true
+        alife():release(server,true)
+        if not deferred then news_manager.relocate_item(db.actor,"out",section,1) end
+    end
+    -- Wait for the engine to detach it before auto-equipping a replacement.
+    return false
+end
+
+local function issue_once(g,key,section)
+    if not g[key] then
+        local server=lz_nm_core.create_for_actor(section)
+        if not server then return end
+        g[key]=server.id
+    end
+    return owned(g[key],section)
+end
+
+-- The first line transfers the equipment. Only the player's answer
+-- releases the squad. Esc and re-entry reuse the existing receipts.
+function exchange()
+    local k=kit()
+    local f=k and k.scene and k.scene.front
+    if f and not f.free and not f.muster then f.exchanging=true end
+end
+
+
+function arm(k)
+    local front=k.scene and k.scene.front
+    if not front or front.combat_over or front.muster or not (front.free or front.exchanging) then return false end
+    if front.armed or front.delivered then return true end
+    local a=db.actor
+    if not a or not a:alive() or device().precache_frame>0 then return false end
+    front.gear=front.gear or {meds=0}
+    local g=front.gear
+    if not g.returned then
+        if not return_item(k.ids and k.ids[3],gear[3],g,"colt",true) or not return_item(k.ids and k.ids[1],gear[1],g,"wind",true) then return false end
+        local worn=a:item_in_slot(7)
+        if worn and k.ids and worn:id()==k.ids[1] then return false end
+        g.returned=true
+    end
+    -- Both sections use default_to_ruck=false. The built-in helmet pushes
+    -- any respirator into the backpack rather than deleting it.
+    if not issue_once(g,"suit",suit) then return false end
+    -- Give the outfit a full frame to finish its HUD and helmet callbacks.
+    if not g.fitted then
+        g.fitted=true
+        return false
+    end
+    local weapon=issue_once(g,"pkm",pkm)
+    if not weapon then return false end
+    if not g.loaded then
+        if weapon:get_ammo_in_magazine()~=capacity then weapon:set_ammo_elapsed(capacity) end
+        if weapon:get_ammo_in_magazine()~=capacity then return false end
+        g.loaded=true
+        -- Let the weapon finish binding before switching the active slot.
+        return false
+    end
+    if not g.selected then
+        -- Allow the engine to finish the suit and slot changes first.
+        -- Activating a slot which is already being drawn would holster it.
+        g.draw=true
+        g.selected=true
+    end
+    g.med_ids=g.med_ids or {}
+    -- Each ALife spawn also triggers inventory, weight and pickup callbacks.
+    -- Bound the batch per actor update. Persist every receipt for Esc and F9.
+    for i=1,math.min(2,30-g.meds) do
+        local med=lz_nm_core.create_for_actor("medkit_army")
+        if not med then return false end
+        g.med_ids[#g.med_ids+1]=med.id
+        g.meds=g.meds+1
+    end
+    if g.meds<30 then return false end
+    front.delivered=true
+    news_manager.relocate_item(a,"in",pkm,1)
+    news_manager.relocate_item(a,"in",suit,1)
+    news_manager.relocate_item(a,"in","medkit_army",g.meds)
+    if g.colt then news_manager.relocate_item(a,"out",gear[3],1) end
+    if g.wind then news_manager.relocate_item(a,"out",gear[1],1) end
+    return true
+end
+
+-- Keep the draw across failed attempts. Record the server receipt before
+-- the notification, even if the player leaves on the first line.
+function camp_reward()
+    local k=kit()
+    local f=k and k.scene and k.scene.front
+    if not f then return end
+    if f.art_reward then return f.art_reward end
+    if not f.art_section then
+        if not (f.radio or f.radio_pending) and (f.home or f.paying or f.paid) then return end
+        local pool=lz_nlc_anomaly_registry.artifacts_for_tier(4)
+        f.art_section=pool[math.random(#pool)]
+    end
+    -- Only exchange a previously issued placeholder, by receipt.
+    if f.radio and not return_item(f.radio,"pf_skad_duty_radio",f,"radio_out") then return end
+    local item=lz_nm_core.create_for_actor(f.art_section)
+    if not item then return end
+    f.art_reward=item.id
+    f.radio,f.radio_pending,f.radio_out=nil,nil,nil
+    news_manager.relocate_item(db.actor,"in",f.art_section,1)
+    return f.art_reward
+end
+
+-- Only reclaim issued medkits still in the actor's inventory. Remove the
+-- receipt once, even if holstering the PKM delays the rest of the exchange.
+local function recover_meds(a,g)
+    if not g.med_ids then return end
+    local count=0
+    for _,id in ipairs(g.med_ids) do
+        local med=owned(id,"medkit_army")
+        if med then
+            lz_nm_core.release_item(med)
+            count=count+1
+            if count==20 then break end
+        end
+    end
+    g.med_ids=nil
+    if count>0 then news_manager.relocate_item(a,"out","medkit_army",count) end
+end
+
+-- Return only the issued gear and the unique quest document.
+-- The dialogue can be closed while the engine is still holstering the PKM.
+local function hand_back(f)
+    if f.cleared then return true end
+    local a,g=db.actor,f.gear
+    if not g or not a or not a:alive() or device().precache_frame>0 then return false end
+    g.draw,g.draw_at=nil,nil
+    local codes=a:object("pf_skad_codes")
+    if codes and not g.codes_out then g.document=codes:id() end
+    local papers=return_item(g.document,"pf_skad_codes",g,"codes_out")
+    recover_meds(a,g)
+    local armor=return_item(g.suit,suit,g,"suit_out")
+    local weapon=return_item(g.pkm,pkm,g,"pkm_out")
+    local belt=a:object("ammo_skad_zulus_pkm")
+    if belt then
+        if belt:id()~=g.belt_out and lz_nm_core.is_actor_owned_item(belt) then
+            g.belt_out=belt:id()
+            lz_nm_core.release_item(belt)
+        end
+        return false
+    end
+    f.cleared=papers and armor and weapon
+    return f.cleared
+end
+
+function surrender()
+    local k=kit()
+    local f=k and k.scene and k.scene.front
+    if f and not f.home and f.muster and f.muster.line==7 then
+        f.returning_gear,f.recheck=true,true
+        hand_back(f)
+    end
+end
+
+-- Receiving the payment and finishing the conversation are separate events.
+function conclude()
+    local k=kit()
+    local f=k and k.scene and k.scene.front
+    if f and f.home and (f.paid or f.paying) then f.debrief,f.recheck=true,true end
+end
+
+local function finish_payment(f)
+    if not hand_back(f) then return false end
+    local a=db.actor
+
+    local section="wpn_skad_w1300"
+    if not f.winchester then
+        local gun=lz_nm_core.create_for_actor(section)
+        if not gun then return false end
+        f.winchester=gun.id
+        news_manager.relocate_item(a,"in",section,1)
+    end
+    if not give_rounds(f,"buckshot","ammo_12x70_buck",80) then return false end
+    a:give_money(20000)
+    f.paid,f.paying=true,nil
+    news_manager.relocate_money(a,"in",20000)
+    return true
+end
+
+function settle()
+    local k=kit()
+    local f=k and k.scene and k.scene.front
+    if not f or not f.home then return false end
+    f.recheck=true
+    if f.paid then return true end
+    f.paying=true
+    return finish_payment(f)
+end
+
+-- During the assault only, cap damage at 1% HP. A lethal hit reaches
+-- actor_before_death before the next update, so handle both paths.
+local minimum=0.01
+local protected
+local function active(f)
+    return f and not (f.muster or f.combat_over or f.leaving or f.home or f.returning_gear or f.paid)
+end
+
+local function survive(binder,who)
+    local k=kit()
+    if active(protected) and k and k.phase=="wait" and k.scene and k.scene.front==protected then
+        db.actor:set_health_ex(minimum)
+        return
+    end
+    return bind_stalker.actor_binder.on_actor_before_death(binder,who)
+end
+
+function release_floor()
+    if protected then
+        local binder=db.actor:binded_object()
+        if binder then
+            db.actor:set_callback(callback.actor_before_death,bind_stalker.actor_binder.on_actor_before_death,binder)
+            protected=nil
+        end
+    end
+end
+
+local function health_floor(front)
+    if not active(front) then return release_floor() end
+    local a=db.actor
+    if protected~=front then
+        local binder=a:binded_object()
+        if not binder then return end
+        a:set_callback(callback.actor_before_death,survive,binder)
+        protected=front
+    end
+    -- Native health is a float, round the comparison down by one ULP.
+    if a.health<0.009999999 then a:set_health_ex(minimum) end
+end
+
+RegisterScriptCallback("load",function() protected=nil end)
+
+
+function update(k,now,runtime)
+    local front=k.scene and k.scene.front
+    if front and (front.muster or front.home) and
+        (not front.combat_over or front.recheck and not db.actor:is_talking()) then
+        pf_skad_front.stand_down(runtime,k.scene)
+    end
+    health_floor(front)
+    if front then
+        if not front.art_reward and (front.art_section or front.radio or front.radio_pending) then camp_reward() end
+        if front.paid then return end
+        if front.paying then finish_payment(front) return end
+        if front.returning_gear then
+            if not front.cleared then hand_back(front) end
+            return
+        end
+    end
+    -- Continue at the frame rate after a quick answer. The front AI only
+    -- checks completion, otherwise its 150 ms poll would stretch this out.
+    if active(front) and (front.exchanging or front.free) and not front.armed and not front.delivered then
+        arm(k)
+    end
+    if front and front.exchanging and not front.free then
+        if front.gear then
+            secure_slots(front.gear)
+            lock_belt(front.gear)
+        end
+        return
+    end
+    if front and front.free then
+        local g=front.gear
+        if g then
+            secure_slots(g)
+            lock_belt(g)
+            if g.draw then
+                if not g.draw_at or g.draw_at>now+1500 then g.draw_at=now+1200
+                elseif now>=g.draw_at then
+                    g.draw,g.draw_at=nil,nil
+                    for n=3,2,-1 do
+                        local slot=db.actor:item_in_slot(n)
+                        if slot and slot:id()==g.pkm and not db.actor:active_item() then
+                            db.actor:activate_slot(n)
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        return
+    end
+    if k.phase=="issue" then give(k) end
+    if k.phase~="wait" then return end
+    if (k.colt_rounds or 0)<total and not db.actor:is_talking() then give_rounds(k,"colt_rounds",ammo,total) end
+    local menu=ActorMenu.get_actor_menu()
+    if not menu or not menu:IsShown() then return end
+    restore(db.actor,menu,k,1,7)
+    restore(db.actor,menu,k,3,2)
+end

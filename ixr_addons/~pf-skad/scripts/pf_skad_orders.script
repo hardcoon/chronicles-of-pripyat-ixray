@@ -1,0 +1,219 @@
+-- Two independent assignments after the outings. Persist decisions, never client objects.
+local rt
+local function root() return alife_storage_manager.get_state() end
+function state() return root().pf_skad_orders end
+
+function shield_earned()
+    local s=db.actor and state()
+    return s~=nil and s.kit~=nil and s.kit.phase=="done"
+end
+
+local function award_shield()
+    local tr=game.translate_string
+    xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+    db.actor:give_game_news(string.format(tr("pf_history_achievement_received"),tr("pf_skad_duty_shield_name")),
+        tr("pf_skad_duty_shield_descr"),"pf_skad_duty_shield_news",0,10000)
+end
+
+function reset()
+    rt={jobs={},next_at=0}
+    pf_skad_finders.reset()
+end
+
+local function unlocked()
+    local r=root()
+    return r.pf_skad_friend and r.pf_skad_friend.phase=="done"
+        and r.pf_skad_past and r.pf_skad_past.phase=="done"
+        and r.pf_skad_walk and r.pf_skad_walk.phase=="done"
+end
+
+function skull_topic()
+    local s=state()
+    if not s then return unlocked() and "pf_skad_orders_plan" or nil end
+    if shield_earned() then return "pf_skad_skull_dialog" end
+    if not s.tri then return "pf_skad_orders_continue" end
+    if s.tri=="back" then return "pf_skad_orders_report" end
+    if s.tri=="brief" then return "pf_skad_orders_brief" end
+end
+
+function medusa()
+    if state() or not unlocked() then return end
+    if lz_nm_core.create_for_actor("af_medusa") then
+        root().pf_skad_orders={gift=true}
+        news_manager.relocate_item(db.actor,"in","af_medusa",1)
+    end
+end
+
+function begin()
+    if not state() then medusa() end
+    local s=state()
+    if s and not s.tri then
+        s.tri="novikov"
+        s.tower={phase="offer"}
+    end
+end
+
+function ask_novikov()
+    local s=state()
+    return s~=nil and s.tri=="novikov" and db.actor:has_info("pf_novikov_upgrade_intro_done")
+end
+
+function devices()
+    local s=state()
+    if not ask_novikov() then return end
+    s.issued=s.issued or 0
+    while s.issued<3 do
+        if not lz_nm_core.create_for_actor("pf_skad_finder") then return end
+        s.issued=s.issued+1
+    end
+    s.tri,s.placed,s.count,s.markers="place",{},0,{}
+    news_manager.relocate_item(db.actor,"in","pf_skad_finder",3)
+end
+
+function ask_nitro()
+    local s=state()
+    return s~=nil and s.tri=="azot" and pf_yanov_nitro_services.intro_seen()
+end
+
+function note()
+    local s=state()
+    if s and s.tri=="azot" and not s.paper then
+        s.paper=true
+        lz_nm_core.message("pf_skad_tri_given")
+    end
+end
+
+function report()
+    local s=state()
+    if s and s.tri=="azot" and s.paper then s.tri="back" end
+end
+function commit()
+    local s=state()
+    if s and s.tri=="back" then s.tri="brief" end
+end
+function join()
+    local s=state()
+    if s and s.tri=="brief" and not s.kit then
+        s.tri="done"
+        s.kit={phase="pack"}
+    end
+end
+
+-- Cache the description and current marker independently. Changing an object's
+-- ALife id after a reload is not a new task stage.
+local function sync(give,name,phase,target,count)
+    local id="pf_skad_"..name
+    local key=phase..tostring(count or "")
+    local old=rt.jobs[name]
+    if old and old.key==key and old.target==target then return end
+    local actor=db.actor
+    local job=actor:get_task(id,true)
+    if phase=="done" then
+        if job then actor:set_task_state(task.completed,id) end
+    else
+        if not job and not actor:get_task(id,false) then
+            give(id,target)
+            job=actor:get_task(id,true)
+        end
+        if not job then return end
+        if target then job:change_map_location("secondary_task_location",target)
+        else job:remove_map_locations(false) end
+        local text=game.translate_string(id.."_"..phase)
+        if count then text=string.format(text,count) end
+        job:set_description(text)
+        if old and old.key~=key then news_manager.send_task(actor,"updated",job,text) end
+    end
+    rt.jobs[name]={key=key,target=target}
+end
+
+local function resident(ids,sec)
+    local obj=ids[sec] and alife():object(ids[sec],true)
+    if obj and obj:section_name()==sec then return obj.id end
+end
+
+function sync_task(ids,give)
+    local s=state()
+    if not s or not s.tri then return end
+    local tr=s.tri
+    local phase,target,count
+    if tr=="novikov" then
+        phase="desc"
+        target=pf_scientist_bunker.resident_id("pf_bunker_novikov") or resident(ids,"pf_bunker_novikov")
+    elseif tr=="place" then
+        phase,count="place",s.count
+        target=pf_skad_finders.target(s)
+    elseif tr=="wait" then phase="wait"
+    elseif tr=="azot" then phase,target="azot",resident(ids,"pf_yanov_nitro")
+    elseif tr=="done" then phase="done"
+    else phase,target="back",ids.pf_skad_skull end
+    if tr=="novikov" or tr=="azot" then target=pf_skad_finders.mechanic(s,tr,target) end
+    sync(give,"tri",phase,target,count)
+    pf_skad_finders.retire(s,target)
+    local z=s.tower
+    local p,at="back",ids.pf_skad_zulus_home
+    if z.phase=="offer" then p="desc"
+    elseif z.phase=="pick" then p,at="pick",z.id
+    elseif z.phase=="ammo" or z.phase=="pay" then p="pay"
+    elseif z.phase=="done" then p,at="done",nil end
+    sync(give,"tower",p,at)
+    if s.kit then
+        local k,earned=s.kit.phase,false
+        local post=ids.pf_skad_kotov
+        if k=="report" then
+            post=ids.pf_skad_skull
+            local f=s.kit.scene.front
+            if f.paid and f.debrief then s.kit.phase,k,earned="done","done",true end
+        end
+        if k=="wait" then k,post=pf_skad_formation.objective(s.kit,ids) end
+        local scene=s.kit.scene
+        local anchor
+        if k=="search" then
+            if scene.warehouse and scene.warehouse.done then
+                if scene.front and scene.front.muster then
+                    k,post=scene.front.muster.line==7 and "chief" or "muster",ids.pf_skad_skull
+                elseif scene.front and scene.front.armed then
+                    k,post="attack",nil
+                elseif scene.front and ids.pf_skad_zulus_home then
+                    k,post="front",ids.pf_skad_zulus_home
+                else
+                    k,post="front",pf_skad_finders.search_target(scene)
+                    anchor=post
+                end
+            elseif scene.codes_taken then
+                k,post="take",nil
+            elseif scene.sentry_dead then
+                k,post="take",ids.pf_skad_room_papers
+            elseif scene.sentry_active and ids.pf_skad_base_38 then
+                k,post="sentry",ids.pf_skad_base_38
+            else
+                post=pf_skad_finders.search_target(scene)
+                anchor=post
+            end
+        end
+        sync(give,"kit",k=="pack" and "desc" or k=="issue" and "empty" or k,post)
+        if earned then award_shield() end
+        if k=="done" and s.patrol then pf_skad_patrol.sync(s,ids.pf_skad_skull,rt.jobs) end
+        if scene then pf_skad_finders.bind_search(scene,anchor) end
+    end
+end
+
+function update(now,runtime)
+    if not db.actor:alive() or device().precache_frame>0 then return end
+    local s=state()
+    if not s or not s.tri then return end
+    if s.kit then
+        pf_skad_kit.update(s.kit,now,runtime)
+        if s.kit.scene and not s.kit.scene.codes_taken then pf_skad_base.check_sentry(s.kit.scene,runtime) end
+    end
+    if level.name()~="pripyat_full" or device():is_paused() then return end
+    local front=s.kit and s.kit.scene and s.kit.scene.front
+    if s.kit and s.kit.phase=="wait" and not (front and (front.muster or front.combat_over)) then
+        pf_skad_formation.update(s.kit,runtime,now)
+    end
+    if now<rt.next_at then return end
+    rt.next_at=now+200
+    local dt=math.min(400,math.max(0,now-(rt.last or now)))
+    rt.last=now
+    pf_skad_finders.update(s,dt)
+    pf_skad_tower.update(s.tower)
+end

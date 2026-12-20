@@ -1,0 +1,252 @@
+-- The rescue follows the "return" phase. The settlement owns the NPCs
+-- and map spots. The bloodsucker is an ordinary, one-off corpse.
+local ryl="pf_skad_field_ryleev"
+local gun="pf_skad_field_gunko"
+local prop="pf_skad_field_pda"
+local posts={}
+local rt
+local intervals={4500,8500,8500}
+
+local function scene()
+    local data=alife_storage_manager.get_state().pf_skad_march
+    local s=data and data.loft
+    if s and s.phase=="return" and s.back then return s end
+end
+
+function reset()
+    rt={due=0}
+end
+
+local function pose(name,clip,gear)
+    local anim_name="pf_skad_"..name
+    state_mgr_animation_list.animations[anim_name]={
+        prop={moving=false,maxidle=5,sumidle=3,rnd=0},idle={[0]=clip,[1]=clip}
+    }
+    state_lib.states[anim_name]={weapon=gear,movement=move.stand,mental=anim.free,
+        bodystate=move.standing,animation=anim_name,fast_set=true}
+    return anim_name
+end
+
+local function station(src,p,state)
+    local r={sec=src.sec,point=src.point,field=src.field,logic=src.logic,
+        state=state,rescue=true,sweep_dialog=src.field}
+    r.pos=vector():set(p.x,p.y,p.z)
+    r.dir=vector():set(math.sin(p.yaw),0,math.cos(p.yaw))
+    r.look=vector():set(p.x+10*r.dir.x,p.y+1.5,p.z+10*r.dir.z)
+    r.heading=-p.yaw
+    r.vertex,r.graph=p.vertex or src.vertex,p.graph or src.graph
+    return r
+end
+
+function register(points,cast)
+    -- Same metering clips as probe_stand. Its stock draw/hide callbacks
+    -- would equip a detector instead of the mission PDA.
+    local graph=state_mgr_animation_list.animations.probe_stand
+    local name=pose("probe_stand",graph.idle[0],"strapped")
+    local idle=state_mgr_animation_list.animations[name]
+    idle.prop={moving=false,maxidle=graph.prop.maxidle,sumidle=graph.prop.sumidle,rnd=graph.prop.rnd}
+    idle.rnd=graph.rnd
+    posts.radio=station(cast[ryl],points.field_gunko,name)
+    posts.floor=station(cast[gun],{x=270.756,y=2.046,z=945.414,yaw=0,vertex=8407419,graph=27},
+        pose("floor","wounded_idle_0","strapped"))
+    posts.side=station(cast[gun],{x=385.95,y=0,z=935.87,yaw=-2.08,vertex=9011610,graph=550},
+        pose("limp","dmg_norm_idle_0","strapped"))
+    posts.bed=station(cast.pf_skad_gunko,points[17],
+        pose("cot","cut_scene_0_actor_1","none"))
+end
+
+function bed()
+    return posts.bed
+end
+
+function topic(sec)
+    local s=scene()
+    if not s then return false end
+    if sec==ryl then
+        if not s.rescue then return "pf_skad_debrief" end
+        if s.rescue=="report" then return "pf_skad_evacuate" end
+    elseif sec==gun and (s.rescue=="find" or s.rescue=="aid") then
+        return "pf_skad_found"
+    end
+    return false
+end
+
+-- Actions belong to the last player reply. Cancelling an earlier line
+-- leaves that conversation available on the same actor.
+function call_gunko()
+    local s=scene()
+    if s and not s.rescue then
+        s.rescue,s.call,s.remaining="radio",1,intervals[1]
+    end
+end
+
+function help_gunko()
+    local s=scene()
+    if s and (s.rescue=="aid" or s.rescue=="find") then s.rescue="carry" end
+end
+
+function go_home()
+    local s=scene()
+    if s and s.rescue=="report" then s.rescue="home" end
+end
+
+-- The room is off the AI grid. Use Gunko's floor anchor, but keep the
+-- body by the side wall. Kill it on the server before it goes online.
+local function bloodsucker(s,sim)
+    local floor=posts.floor
+    if db.actor:position():distance_to_sqr(floor.pos)>25^2 then return end
+    local section="pf_skad_sweep_bloodsucker"
+    if s.bloodsucker_body then
+        -- A loaded ragdoll can fall through this floor. Only replace our
+        -- own fallen body, never a harvested, expired or reused object.
+        local old=sim:object(s.bloodsucker_body,true)
+        if not old or old:section_name()~=section or old:name()~=s.bloodsucker_name
+            or old:alive() or old.position.y>=floor.pos.y-1 then return end
+        sim:release(old,true)
+        s.bloodsucker_body,s.bloodsucker_name=nil,nil
+    end
+    local pos=vector():set(269.46,2.086,945.55)
+    local corpse=sim:create(section,pos,floor.vertex,floor.graph)
+    if not corpse then return end
+    corpse.m_smart_terrain_id=65535
+    corpse.position=pos
+    corpse.angle=vector():set(0,math.pi,0)
+    corpse:kill()
+    s.bloodsucker_body,s.bloodsucker_name=corpse.id,corpse:name()
+end
+
+-- Use the same task and the same off-mesh map anchor as the upper floor.
+-- A player who comes straight to the casualty can skip the search radius.
+function route(s,loft,sim,marker,loading,ids)
+    local phase=s.rescue
+    loft.reader,loft.injured=nil,nil
+    if not phase then return end
+    if phase=="radio" then
+        loft.reader=posts.radio
+        loft.target=nil
+        return
+    end
+    loft.gone=false
+    if phase=="report" or phase=="home" then
+        loft.injured=posts.side
+        loft.step,loft.target=8,ids[ryl]
+        return
+    end
+    loft.injured=posts.floor
+    if not loading and (phase=="find" or phase=="aid") then bloodsucker(s,sim) end
+    if phase=="find" then
+        local stop=pf_skad_march.last_stop()
+        local p=stop.pos
+        local a=db.actor:position()
+        if not loading and (a:distance_to_sqr(p)<3^2 and math.abs(a.y-p.y)<1.5
+            or a:distance_to_sqr(posts.floor.pos)<3^2) then
+            s.rescue="aid"
+        else
+            loft.step,loft.target=6,nil
+            if not loading then loft.target=marker(sim,s,stop) end
+            return
+        end
+    end
+    loft.step,loft.target=7,ids[gun]
+end
+
+local function pda(s,id,now,show)
+    if not id then return end
+    local sim=alife()
+    local se=s.reader and sim:object(s.reader,true)
+    if se and (se:section_name()~=prop or se.parent_id~=id) then se=nil end
+    local npc=level.object_by_id(id)
+    local item=npc and npc:object(prop)
+    if item and not se then
+        se=sim:object(item:id(),true)
+        if se and se.parent_id==id then s.reader=se.id end
+    end
+    if not show then
+        if item and item:attachable_item_enabled() then item:enable_attachable_item(false) end
+        if se and se.parent_id==id then sim:release(se,true) end
+        s.reader=nil
+        return
+    end
+    if not npc then return end
+    if not se and not item and now>=(rt.retry or 0) then
+        local owner=sim:object(id,true)
+        if not owner or owner:section_name()~=ryl then return end
+        se=sim:create(prop,npc:position(),owner.m_level_vertex_id,owner.m_game_vertex_id,id)
+        if se then s.reader=se.id end
+        rt.retry=now+1200
+    end
+    -- The manager's requested state may change before the old idle ends.
+    local st=db.storage[id]
+    local anim=st and st.state_mgr and st.state_mgr.animation
+    if item and anim and anim.states.current_state==posts.radio.state and npc:animation_count()>0 then
+        if not item:attachable_item_enabled() then item:enable_attachable_item(true) end
+        return true
+    end
+end
+
+local function radio(s,id,now)
+    local ready=pda(s,id,now,true)
+    if s.call==1 and not rt.started then
+        -- Start the first pause with the PDA up. Don't lock the story if
+        -- the player has already moved out of the sergeant's online range.
+        rt.until_ready=rt.until_ready or now+3500
+        if id and not ready and now<rt.until_ready then return end
+        rt.started=true
+    end
+    local last=rt.last or now
+    rt.last=now
+    s.remaining=s.remaining-math.min(500,math.max(0,now-last))
+    if s.remaining>0 then return end
+    local tr=game.translate_string
+    xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+    db.actor:give_game_news(tr("pf_skad_ryleev_name"),tr("pf_skad_call_"..s.call),
+        "ui_inGame2_Dolg_2",0,7000,0)
+    if s.call<#intervals then
+        s.call=s.call+1
+        s.remaining=intervals[s.call]
+    else
+        s.rescue,s.call,s.remaining="find",nil,nil
+        pda(s,id,now,false)
+    end
+end
+
+local function transfer(s,now)
+    if not rt.dark then
+        level.add_complex_effector("fade_in_out",105285)
+        rt.dark=now+1100
+        return
+    end
+    if now<rt.dark then return end
+    local a=db.actor
+    if s.rescue=="carry" then
+        -- Place the actor on the path directly in front of the sergeant.
+        a:set_actor_position(vector():set(384.87,0.05,936.55))
+        a:set_actor_direction(2.948)
+        s.rescue="report"
+    else
+        -- A clear patch on the cabin floor beside the reserved cot.
+        a:set_actor_position(vector():set(616.65,-5.135,1385.85))
+        a:set_actor_direction(2.60)
+        pf_skad_sweep.finish_rescue()
+        s.rescue="complete"
+    end
+    rt.dark=nil
+    level.remove_pp_effector(105285)
+end
+
+function update(ids,now)
+    if now<rt.due then return end
+    rt.due=now+100
+    local s=scene()
+    if not s or not s.rescue then return end
+    if device().precache_frame>0 or device():is_paused() or not db.actor:alive()
+        or db.actor:is_talking() or level.name()~="pripyat_full" then
+        rt.last=nil
+        return
+    end
+    if s.rescue=="radio" then
+        radio(s,ids[ryl],now)
+    elseif s.rescue=="carry" or s.rescue=="home" then
+        transfer(s,now)
+    end
+end

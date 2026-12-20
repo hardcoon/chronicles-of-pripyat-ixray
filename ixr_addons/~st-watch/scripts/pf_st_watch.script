@@ -1,6 +1,9 @@
 -- A shared binding distinguishes a tap (mode) from a hold (inspection).
 local state={registered=false,held=false,released=false,started=0,ready=0,last_data=0,opening=0,hold_key=0,pending_key=0,pending_at=0,bound=nil,satiety_threshold=.65}
 local hold_ms=167
+-- Display override only. The settings editor and the player's saved profile
+-- always use the original values, including when a save loads in this suit.
+local zulus_watch={enabled=1,exo_enabled=1,red=1,green=.10,blue=.10,brightness=4.40,backlight=8.50}
 local boosters={
     eBoostRadiationProtection=EBoostParams.eBoostRadiationProtection,
     eBoostRadiationRestore=EBoostParams.eBoostRadiationRestore,
@@ -47,6 +50,8 @@ local function mount_allowed(actor)
         end
         -- A suit screen occupies the native mount, not the independent watch.
         state.mount_allowed=state.mount_allowed and not state.inspect_section
+        state.profile=section=="pf_skad_zulus_exo" and zulus_watch or nil
+        state.last_data=-100 -- publish colour and power together on the first frame
         state.outfit_section=section
     end
     return state.mount_allowed
@@ -56,7 +61,7 @@ local function inspection_section(actor,for_editor)
     if not actor then return nil end
     local watch=mount_allowed(actor)
     if not for_editor and state.inspect_section then return state.inspect_section end
-    if watch and pf_st_watch_settings.get().enabled==1 then return "pf_st_watch_inspect" end
+    if watch and (state.profile or pf_st_watch_settings.get()).enabled==1 then return "pf_st_watch_inspect" end
 end
 local function available(actor,for_editor)
     if not actor or not actor:alive() or not inspection_section(actor,for_editor) then return false end
@@ -99,7 +104,7 @@ local function reset()
     pf_st_watch_editor.reset()
     state.held=false;state.released=false;state.started=0;state.ready=0;state.last_data=0;state.bound=nil
     state.pending_key=0;state.pending_at=0;state.pending_outfit=nil;state.visible=nil
-    state.outfit_section=nil;state.mount_allowed=nil;state.inspect_section=nil;state.inspect_opening=nil;state.exo_display=nil
+    state.profile=nil;state.outfit_section=nil;state.mount_allowed=nil;state.inspect_section=nil;state.inspect_opening=nil;state.exo_display=nil
     state.active_section=nil;state.active_opening=nil;state.active_outfit=nil
     state.actor_params=nil;state.drawer_progress=nil
     local exo=rawget(_G,"pf_exo_hud")
@@ -112,7 +117,8 @@ end
 local function publish(actor,now)
     local settings=pf_st_watch_settings.get()
     local mount=mount_allowed(actor)
-    local visible=settings.enabled==1 and mount
+    local display=state.profile or settings
+    local visible=display.enabled==1 and mount
     local display_visible=visible or state.inspect_section~=nil
     if state.visible~=display_visible and player_hud and type(player_hud.set_watch_visible)=="function" then
         if player_hud.set_watch_visible(display_visible) then state.visible=display_visible end
@@ -124,7 +130,7 @@ local function publish(actor,now)
         if exo and type(exo.display_state)=="function" then progress=exo.display_state(actor,now) end
         -- An opaque dark pane covers the old donor bitmap even when powered off.
         -- A powered-off screen turns on at the donor side-button contact, then stays on until treatment ends.
-        if state.inspect_section=="pf_exo_inspect" and settings.exo_enabled==0
+        if state.inspect_section=="pf_exo_inspect" and display.exo_enabled==0
            and not (exo and type(exo.medical_display_on)=="function" and exo.medical_display_on(actor,now)) then
             progress=progress+12
         end
@@ -145,7 +151,7 @@ local function publish(actor,now)
     local _,_,_,h,m,s=game.get_game_time():get()
     -- The watch-only vector's unused W carries the independent background level.
     -- Its XYZ remain hours/minutes/seconds; no global lighting commands are changed.
-    set_watch_shader_param("game_time",h,m,s,settings.backlight)
+    set_watch_shader_param("game_time",h,m,s,display.backlight)
     local radiation=math.max(0,actor.radiation)*500
     local protection=math.max(0,math.min(1,(500-radiation)/400))
     if boosted(actor,"eBoostRadiationProtection") or boosted(actor,"eBoostRadiationRestore") then protection=-1 end
@@ -169,11 +175,13 @@ local function publish(actor,now)
     local psy=(boosted(actor,"eBoostTelepaticProtection") or boosted(actor,"eBoostPsyHealthRestore")) and -1 or actor.psy_health
     local bleeding=boosted(actor,"eBoostBleedingRestore") and -1 or 1-math.max(0,math.min(1,actor.bleeding))
     set_watch_shader_param("watch_actor_params_2",needs,psy,overweight,bleeding)
-    set_watch_shader_param("watch_color_params",settings.red,settings.green,settings.blue,settings.brightness)
+    set_watch_shader_param("watch_color_params",display.red,display.green,display.blue,display.brightness)
 end
 local function cycle_mode(dik)
     local actor=db.actor
     local mount=mount_allowed(actor)
+    -- The temporary display stays powered. Neither key writes a user preference.
+    if state.profile then return false end
     local changed
     if state.inspect_section=="pf_exo_inspect" then
         -- Use the same configurable mode binding as the watch.

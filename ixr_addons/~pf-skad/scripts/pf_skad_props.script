@@ -1,0 +1,204 @@
+-- Furniture and lighting from dolg_mebel. All placements are ALife objects.
+-- World transforms are in X-Ray XYZ order, in radians. Emitters without a
+-- visual are placed at the original world position of bone_light.
+local places = {
+    pf_skad_radio = { vertex=10325786, graph=550,
+        pos=vector():set(624.952453613,-7.370759487,1376.974609375), rot=vector():set(0.000000000,1.563101888,0.000000000) },
+    pf_skad_burner = { vertex=10199368, graph=550,
+        pos=vector():set(602.511840820,-4.285798073,1381.752685547), rot=vector():set(0.000000000,-0.283738792,-0.000000000), light="gas", fire=vector():set(602.512505239,-4.115114033,1381.754964023) },
+    pf_skad_flame = { vertex=10237474, graph=550,
+        pos=vector():set(610.317377844,-3.795333683,1386.923259076), rot=vector():set(0.000000000,-0.338658959,-0.000000000), light="gas", fire=vector():set(610.317377844,-3.795333683,1386.923259076) },
+    pf_skad_bulb_a = { vertex=10229739, graph=550,
+        pos=vector():set(608.789001465,-2.977938652,1374.217407227), rot=vector():set(1.559537530,2.969166994,0.000000883), light="bulb" },
+    pf_skad_bulb_b = { vertex=10237474, graph=550,
+        pos=vector():set(619.329650879,-2.954053879,1385.313354492), rot=vector():set(1.570796251,0.000000000,-1.570796251), light="bulb" },
+    pf_skad_bar_light = { vertex=10237471, graph=550,
+        pos=vector():set(629.697455458,-4.191197503,1379.694573594), rot=vector():set(0.000023121,-1.559312224,3.141569853), light="bar" },
+}
+local lights = {
+    gas  = { color={0.925,0.588,0.294,0.5}, range=5, cone=120, volume=true },
+    bulb = { color={0.831,0.392,0.192,0.5}, range=4, cone=97, volume=false },
+    bar  = { color={1,222/255,182/255,1}, range=10.8, cone=120, volume=false }
+}
+
+-- The seven manually placed originals in the supplied save only. 10241
+-- (Starokon's experiment) has no replacement. Never use a radius cleanup.
+local original = {
+    [7173] = { sec="pf_hfs_transceiver", pos=vector():set(624.952453613,-7.370759487,1376.974609375) },
+    [7686] = { sec="pf_hfm_light7", pos=vector():set(608.789001465,-2.977938652,1374.217407227) },
+    [8192] = { sec="pf_hfm_light7", pos=vector():set(619.329650879,-2.954053879,1385.313354492) },
+    [8448] = { sec="pf_hf_gas_lamp", pos=vector():set(610.316589355,-3.966017723,1386.921020508) },
+    [8704] = { sec="pf_hfm_light5", pos=vector():set(629.697448730,-3.903460264,1379.694580078) },
+    [9217] = { sec="pf_hf_gas_lamp", pos=vector():set(602.511840820,-4.285798073,1381.752685547) },
+    [10241] = { sec="pf_hf_gas_lamp", pos=vector():set(617.808227539,-4.276610374,1387.224365234) },
+}
+local runtime
+local function reset()
+    runtime = { due=0, known={}, pending={}, done=false }
+end
+
+local function matches(s,ref)
+    return s and s.parent_id==65535 and s:section_name()==ref.sec
+        and s.position:distance_to_sqr(ref.pos)<0.02*0.02
+end
+
+local bar_key = "pf_skad_bar_soft_108"
+local function discover(sim)
+    local duplicate = {}
+    for _,s in sim:objects() do
+        local sec = s:section_name()
+        if places[sec] and s.parent_id==65535 then
+            if runtime.known[sec] then
+                duplicate[s.id] = sec
+            else
+                runtime.known[sec] = s.id
+            end
+        end
+    end
+    runtime.scanned = true
+    -- All removals are deferred until after enumeration and precache.
+    for id,sec in pairs(duplicate) do
+        local s = sim:object(id,true)
+        if s and s:section_name()==sec and id~=runtime.known[sec] then
+            runtime.pending[id] = sec
+            sim:release(s,true)
+        end
+    end
+    -- Saved lamps retain their previous colour or animation. Replace
+    -- only this fixture once, after precache, keeping the other lights intact.
+    local bar = runtime.known.pf_skad_bar_light
+    if bar and xr_logic.pstor_retrieve(db.actor,bar_key,"")~=tostring(bar) then
+        local s = sim:object(bar,true)
+        if s and s:section_name()=="pf_skad_bar_light" and s.parent_id==65535 then
+            runtime.known.pf_skad_bar_light = nil
+            runtime.pending[bar] = "pf_skad_bar_light"
+            sim:release(s,true)
+        end
+    end
+    for id,ref in pairs(original) do
+        local s = sim:object(id,true)
+        if matches(s,ref) then
+            runtime.pending[id] = ref.sec
+            pf_hf_furniture.forget(id)
+            sim:release(s,true)
+        end
+    end
+end
+
+local function create(sim,sec,p)
+    local s = sim:create(sec,vector():set(p.pos),p.vertex,p.graph)
+    if not s then return nil end
+    s:use_ai_locations(false)
+    s.position = vector():set(p.pos)
+    s.angle = vector():set(p.rot)
+    s.m_level_vertex_id = p.vertex
+    s.m_game_vertex_id = p.graph
+    if p.light then
+        local spec = lights[p.light]
+        local tint = fcolor():set(unpack(spec.color))
+        if not s:set_light_properties(tint,spec.range,spec.cone,"bone_light",false,true) then
+            runtime.pending[s.id] = sec
+            sim:release(s,true)
+            printf("! [pf_skad_props] light setup failed [%s]",sec)
+            return nil
+        end
+    end
+    if p.light=="bar" then
+        xr_logic.pstor_store(db.actor,bar_key,tostring(s.id))
+    end
+    return s.id
+end
+
+local function update()
+    if runtime.done or not db.actor then return end
+    local now = time_global()
+    if now<runtime.due then return end
+    runtime.due = now+500
+    if level.name()~="pripyat_full" or device().precache_frame>0 then return end
+    local a = db.actor:position()
+    if (a.x-620)^2+(a.z-1381)^2>150^2 then return end
+    local sim = alife()
+    if not sim or not sim:object(db.actor:id(),true) then return end
+    if not runtime.scanned then discover(sim) end
+    for id,sec in pairs(runtime.pending) do
+        local s = sim:object(id,true)
+        if s and s:section_name()==sec then return end
+        runtime.pending[id] = nil
+    end
+    -- Reuse the saved objects, including the receiver's own power state.
+    local complete = true
+    for sec,p in pairs(places) do
+        local id = runtime.known[sec]
+        local s = id and sim:object(id,true)
+        if not s or s:section_name()~=sec then
+            runtime.known[sec] = create(sim,sec,p)
+            if not runtime.known[sec] then complete = false end
+        end
+    end
+    runtime.done = complete
+end
+
+-- Fixtures are fixed. No portable item, furniture menu or interaction proxy.
+function bind_light(o) o:bind_object(pf_skad_fixed_light(o)) end
+class "pf_skad_fixed_light" (object_binder)
+
+function pf_skad_fixed_light:__init(o) super(o)
+    self.due = 0
+end
+
+function pf_skad_fixed_light:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    self.place = places[self.object:section()]
+    self.object:set_tip_text(nil)
+    self.object:set_nonscript_usable(false)
+    return true
+end
+
+function pf_skad_fixed_light:stop_effects()
+    if self.flame then self.flame:stop() self.flame=nil end
+    if self.hum then self.hum:stop() self.hum=nil end
+end
+
+function pf_skad_fixed_light:update(delta)
+    object_binder.update(self,delta)
+    local now = time_global()
+    if now<self.due or not db.actor then return end
+    self.due = now+400
+    local p = self.place
+    local lamp = self.object:get_hanging_lamp()
+    if not lamp then return end
+    if not self.configured then
+        self.configured = lamp:set_lighting_features(true,lights[p.light].volume)
+    end
+    local dist = db.actor:position():distance_to_sqr(p.pos)
+    local enabled = dist < (self.far and 95^2 or 100^2)
+    self.far = not enabled
+    if enabled~=lamp:is_on() then
+        if enabled then lamp:turn_on() else lamp:turn_off() end
+    end
+    if not p.fire then return end
+    if not enabled then self:stop_effects() return end
+    if not self.flame then self.flame=particles_object([[explosions\gas_light]]) end
+    if not self.flame:playing() then self.flame:play_at_pos(p.fire) end
+    -- Only Skull's actual appliance has a burner sound.
+    if p==places.pf_skad_burner and dist<25^2 then
+        if not self.hum then self.hum=sound_object([[pf_hf_furniture\ambient\gas_lamp\on_idle]]) end
+        if not self.hum:playing() then
+            self.hum:play_at_pos(self.object,p.fire,0,sound_object.s3d)
+            self.hum.volume=0.25
+        end
+    elseif self.hum then
+        self.hum:stop()
+        self.hum=nil
+    end
+end
+
+function pf_skad_fixed_light:net_destroy()
+    self:stop_effects()
+    object_binder.net_destroy(self)
+end
+function pf_skad_fixed_light:net_save_relevant() return true end
+
+reset()
+RegisterScriptCallback("load",reset)
+RegisterScriptCallback("update",update)

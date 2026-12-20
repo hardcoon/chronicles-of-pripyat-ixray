@@ -1,0 +1,151 @@
+-- Path and Requiem. Persist the track and its own playback cursor in the
+-- scene, never engine objects or absolute timers. A zero track is terminal.
+local lengths={186019,245629}
+local prefix={"s","r"}
+local key="pf_skad_score"
+local rt
+
+local function stop(sound)
+    if sound and sound:playing() then sound:stop() end
+end
+
+local function clear()
+    if not rt then return end
+    stop(rt.sound)
+    stop(rt.tail)
+    if rt.duck then pf_copyright_music.clear_level_duck(key) end
+    rt=nil
+end
+
+local function mix(now)
+    -- Script sounds use the effects bus. Follow the stock music compensation
+    -- when enabled. With ambient music off this is still a scripted cue.
+    local console=get_console()
+    local effects=console:get_float("snd_volume_eff")
+    local music=console:get_float("snd_volume_music")
+    rt.gain=effects<=.0001 and 0 or (music<=0 and .75 or math.min(.30,.48*music)/effects)
+    if pf_copyright_music and pf_copyright_music.set_level_duck and pf_copyright_music.clear_level_duck then
+        if rt.gain>0 then
+            pf_copyright_music.set_level_duck(key,0,1200)
+            rt.duck=true
+        elseif rt.duck then
+            pf_copyright_music.clear_level_duck(key)
+            rt.duck=nil
+        end
+    end
+    rt.mix_at=now+200
+end
+
+
+local function start(track,second)
+    local sound=sound_object(string.format([[pf_skad\score\%s%03d]],prefix[track],second))
+    sound:play(nil,0,sound_object.s2d)
+    if sound:playing() then
+        -- Keep the stereo emitter audible when gunfire fills the mixer.
+        sound.max_distance=3000
+        sound.min_distance=2500
+        sound.volume=0
+        return sound
+    end
+end
+
+local function enter(scene,now,position)
+    -- Only a reload needs the short lead-in and up to two overlapping
+    -- joins. Continuous playback always starts with the entire recording.
+    local second=math.floor(position/1000)
+    local track=scene.score_track
+    local ok,sound=pcall(start,track,second)
+    if not ok or not sound then
+        clear()
+        rt={scene=scene,disabled=true}
+        return
+    end
+    rt=rt or {scene=scene,mix_at=now}
+    rt.tail,rt.sound=rt.sound,sound
+    rt.start,rt.join,rt.volume=now-second*1000,now,nil
+    local period=second%6~=0 and 6 or 36
+    local edge=(second+period-second%period)*1000
+    -- The last 19 ms of Path are silence. No join at 186 s is necessary.
+    rt.boundary=second%36==0 and lengths[track] or math.min(lengths[track],edge)
+    if lengths[track]-rt.boundary<100 then rt.boundary=lengths[track] end
+    return true
+end
+
+local function finish(scene)
+    scene.score_ms=lengths[scene.score_track]
+    scene.score_track,scene.score_live=0,nil
+    clear()
+end
+
+function update(scene,now,ready,speaking)
+    -- Departure is cancellable until the actual teleport. Keep both tracks
+    -- playing through the victory dialogue, even when the fight ended early.
+    if scene and scene.front and scene.front.home then
+        scene.score_track,scene.score_live=0,nil
+        if rt then clear() end
+        return
+    end
+    if not ready or scene.score_track==0 then
+        if rt then clear() end
+        return
+    end
+    if rt and rt.scene~=scene then clear() end
+    if rt and rt.disabled or device().precache_frame>0 or device():is_paused() then return end
+    if not scene.score_track then
+        -- Old saves used a single track. Do not revive an already finished cue.
+        local f=scene.front
+        if (scene.score_ms or 0)>=186828 or f and (f.muster or f.combat_over or f.home or f.leaving) and not scene.score_live then
+            scene.score_track,scene.score_live=0,nil
+            return
+        end
+        scene.score_track=1
+    end
+    local pos=scene.score_ms or 0
+    local played=rt and now-rt.start or pos
+    if played>=lengths[scene.score_track] then
+        if scene.score_track~=1 then
+            finish(scene)
+            return
+        end
+        scene.score_track,scene.score_ms=2,0
+        pos,played=0,0
+        clear()
+    end
+    if not rt or played>=rt.boundary then
+        if not enter(scene,now,played) then return end
+        played=now-rt.start
+    end
+    scene.score_live=true
+    scene.score_ms=math.max(pos,played)
+    if now>=rt.mix_at then
+        mix(now)
+        if not rt.tail and played+250<rt.boundary and not rt.sound:playing() then
+            enter(scene,now,scene.score_ms)
+            return
+        end
+    end
+    local target=speaking and .54 or 1
+    local dt=math.min(100,math.max(0,now-(rt.mix_frame or now)))
+    rt.mix_frame=now
+    rt.duck_gain=target+((rt.duck_gain or 1)-target)*math.exp(-dt/(speaking and 65 or 235))
+    if math.abs(rt.duck_gain-target)<.0001 then rt.duck_gain=target end
+    local level_gain=rt.gain*rt.duck_gain
+    local gain=played<pos and 0 or level_gain
+    if rt.tail then
+        local fade=math.min(1,(now-rt.join)/90)
+        if fade==1 or not rt.tail:playing() then
+            stop(rt.tail)
+            rt.tail=nil
+        else
+            rt.tail.volume=level_gain*(1-fade)
+        end
+        gain=level_gain*fade
+    end
+    if gain~=rt.volume and rt.sound:playing() then
+        rt.sound.volume=gain
+        rt.volume=gain
+    end
+end
+
+RegisterScriptCallback("net_destroy",clear)
+RegisterScriptCallback("load",clear)

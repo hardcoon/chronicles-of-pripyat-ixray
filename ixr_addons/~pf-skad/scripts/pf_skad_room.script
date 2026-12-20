@@ -1,0 +1,165 @@
+-- Dedicated sections, never registered as portable furniture or usable stashes.
+-- The layout comes from flame.pfint. Vertices are offline anchors only.
+fixtures={
+    pf_skad_room_door={-1545.44556,0.522143126,1434.61047,-2.60295019e-12,0.707867563,-5.15194204e-14,30731,477},
+    pf_skad_room_table={-1549.07483,0.483325005,1437.08911,0,-0.863803804,-0,27117,479},
+    pf_skad_room_crates={-1550.8728,0.49153924,1434.63062,0,0.682685018,-0,26154,477},
+    pf_skad_room_box={-1548.90137,0.495392203,1433.53369,0,1.44868219,-0,26631,477},
+    pf_skad_room_papers={-1549.06836,1.3964839,1437.01453,0,-2.70690989,-0,27117,479},
+    pf_skad_room_side1={-1549.9425,0.494205713,1433.80518,0,2.3691256,-0,26631,477},
+    pf_skad_room_side2={-1549.81689,0.494920135,1436.30518,0,0.715513825,-0,26632,479},
+    pf_skad_room_locker={-1547.37036,0.491639048,1436.77466,0,-0.881985307,-0,28105,479},
+    pf_skad_room_case={-1549.10144,0.494286269,1436.89661,0,0.756051838,-0,27117,479},
+}
+local papers="pf_skad_room_papers"
+local door="pf_skad_room_door"
+local codes="pf_skad_codes"
+local task_id="pf_skad_kit"
+local moving,impact,pain
+
+local function create(sim,sec,p)
+    local pos=vector():set(p[1],p[2],p[3])
+    local obj=sim:create(sec,pos,p[7],p[8])
+    if not obj then return end
+    obj:use_ai_locations(false)
+    obj.position=pos
+    obj.angle=vector():set(p[4],p[5],p[6])
+    return obj.id
+end
+
+-- Share the garrison scan and spawn pass. Never release an object merely
+-- because it is near the room or because its id was once in this table.
+function sync(runtime,sim,kit)
+    local s=kit and kit.scene
+    local active=s and s.deployed and not (s.front and s.front.home) and kit.phase~="done" and db.actor:get_task(task_id,true)
+    runtime.has_room=false
+    for sec,p in pairs(fixtures) do
+        local id=runtime.ids[sec]
+        local obj=id and sim:object(id,true)
+        if obj and (obj:section_name()~=sec or obj.parent_id~=65535) then obj=nil end
+        if active and (sec~=papers or not s.codes_taken) then
+            runtime.ids[sec]=obj and id or create(sim,sec,p)
+            runtime.has_room=true
+        else
+            runtime.ids[sec]=nil
+            if obj then sim:release(obj,true) end
+        end
+    end
+end
+
+local function current()
+    local orders=pf_skad_orders.state()
+    local kit=orders and orders.kit
+    local s=kit and kit.scene
+    if s and s.deployed and not (s.front and s.front.home) and kit.phase~="done" and db.actor and db.actor:get_task(task_id,true) then return s end
+end
+
+local function can_take(s)
+    return s and s.phase=="search" and s.search_step==4 and s.sentry_dead and s.door_open and not s.codes_taken
+end
+
+local function collect(o,s)
+    if not can_take(s) then return end
+    local actor=db.actor
+    local held=actor:object(codes)
+    if not held and not lz_nm_core.create_for_actor(codes) then return end
+    -- Commit before any feedback. The next sync removes just the world
+    -- pile, outside the engine's use callback.
+    s.codes_taken=true
+    o:set_tip_text(nil)
+    s.warehouse={receipt=not held}
+    local ini=system_ini()
+    local sounds=ini:r_string(ini:r_string(actor:section(),"hit_sounds"),"strike")
+    impact=sound_object([[pf_skad\head_blow]])
+    pain=sound_object(sounds:match("[^,%s]+"))
+    impact:play(nil,0,sound_object.s2d)
+    pain:play(nil,0.085,sound_object.s2d)
+    level.add_cam_effector("camera_effects\\hit_back.anm",105291,false,"")
+    level.add_pp_effector("black.ppe",105292,false)
+    level.remove_pp_effector(105292)
+end
+
+-- The sliding model has looping motions. Match its native animated shell
+-- to the saved frame, then advance only while the door is actually moving.
+local opened=3.3
+local function door_tip(o,s)
+    if not (s.sentry_dead or s.codes_taken) then o:set_tip_text("pf_skad_room_locked") return end
+    o:set_tip_text(s.door_open and "pf_skad_room_close" or "pf_skad_room_open")
+end
+
+local function prepare(b,s)
+    if b.physics then return true end
+    local ph=b.object:get_physics_object()
+    if not ph then return false end
+    local target=s.door_open and opened or 0
+    s.door_time=s.door_time or target
+    ph:stop_anim()
+    ph:anim_time_set(s.door_time)
+    b.physics,b.last=ph,time_global()
+    if s.door_time~=target then moving=b end
+    door_tip(b.object,s)
+    return true
+end
+
+function advance(now)
+    if not moving then return end
+    local s=current()
+    if not s then moving=nil return end
+    local dt=math.max(0,math.min(66,now-moving.last))*0.002
+    moving.last=now
+    s.door_time=s.door_open and math.min(opened,s.door_time+dt) or math.max(0,s.door_time-dt)
+    moving.physics:anim_time_set(s.door_time)
+    if s.door_time==(s.door_open and opened or 0) then moving=nil end
+end
+
+function bind(o) o:bind_object(pf_skad_fixture(o)) end
+class "pf_skad_fixture" (object_binder)
+function pf_skad_fixture:__init(o) super(o)
+end
+function pf_skad_fixture:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    local o=self.object
+    self.sec=o:section()
+    o:set_tip_text(nil)
+    o:set_nonscript_usable(false)
+    if self.sec==papers or self.sec==door then
+        o:set_callback(callback.use_object,self.use_callback,self)
+    end
+    return true
+end
+function pf_skad_fixture:update(delta)
+    object_binder.update(self,delta)
+    if self.sec==door then
+        local s=current()
+        if s and prepare(self,s) and self.cleared~=s.sentry_dead then
+            self.cleared=s.sentry_dead
+            door_tip(self.object,s)
+        end
+    elseif self.sec==papers then
+        local show=can_take(current()) or false
+        if show~=self.shown then
+            self.object:set_tip_text(show and "pf_skad_codes_take" or nil)
+            self.shown=show
+        end
+    end
+end
+function pf_skad_fixture:use_callback(o,who)
+    if not db.actor or not who or who:id()~=db.actor:id() or not who:alive() then return end
+    local s=current()
+    if not s then return end
+    if self.sec==papers then
+        collect(self.object,s)
+    elseif self.sec==door and (s.sentry_dead or s.codes_taken) and prepare(self,s) then
+        s.door_open=not s.door_open
+        self.last=time_global()
+        moving=self
+        door_tip(self.object,s)
+    end
+end
+function pf_skad_fixture:net_destroy()
+    if moving==self then moving=nil end
+    if self.sec==papers or self.sec==door then self.object:set_callback(callback.use_object,nil) end
+    self.physics=nil
+    object_binder.net_destroy(self)
+end
+function pf_skad_fixture:net_save_relevant() return true end

@@ -1,0 +1,167 @@
+-- The approach lists are divided into 30-degree sectors. These outdoor
+-- vertices have two-way paths to the meeting, clear neighbours and brush
+-- between them and the meeting / lookout. Selection happens on spawn, so a
+-- player walking ahead or looking back changes the available approaches.
+local sectors={
+    {11246694,11238665,11254857,11230679},
+    {11179644,11195333,11214976},
+    {11041875,11091153,11070636,11025763,11103319,11037822},
+    {10903255,10911156,10934811,10903266,10922969,10962351,10942691,10922974},
+    {10891317,10883224,10879167,10855084,10863083,10843063,10843075,10843068},
+    {10775763,10755969,10767821,10771797,10736331,10775776,10717216,10755977},
+    {10759882,10740210,10763822,10744160,10759892,10724835,10740232,10740220},
+    {10775731,10755937,10807495,10744146,10791636,10763806,10787670,10744141},
+    {10855034,10823093,10863020,10843009,10863015,10811386,10843003,10815253},
+    {10907140,10922896,10899185,10942618,10926848,10942613,10903169,10922885},
+    {11062268,11058145,11037739,11066401,11025678,11029668,11066395,11049943},
+    {11203018,11195273}
+}
+local prefix="pf_skad_walk_"
+local spot="red_location"
+
+local function hidden(ray,eye,p,height)
+    local d=vector():set(p.x-eye.x,p.y+height-eye.y,p.z-eye.z)
+    local distance=math.sqrt(d.x*d.x+d.y*d.y+d.z*d.z)
+    ray:set_direction(d:normalize())
+    ray:set_range(distance-1)
+    return ray:query() and ray:get_distance()<distance-1
+end
+
+local function choose_sites(wave)
+    local actor=db.actor:position()
+    local cam=device()
+    local eye,forward=cam.cam_pos,cam.cam_dir
+    local used,missing={},{}
+    for _,p in ipairs(wave) do
+        if p.id or p.dead then
+            if p.vertex then used[p.vertex]=true end
+        else
+            p.vertex=nil
+            missing[#missing+1]=p
+        end
+    end
+    local start=math.random(#sectors)
+    local ray=ray_pick()
+    ray:set_flags(2)
+    ray:set_position(vector():set(eye))
+    ray:set_ignore_object(db.actor)
+    local height=#wave==1 and 2.2 or 1.15
+    local ranks={{},{},{}}
+    -- Leave a wide margin outside both edges of the camera. Prefer bushes
+    -- outside the frame, then other off-camera sites. Only allow a site in
+    -- the forward cone if two rays are blocked by actual level geometry.
+    for offset=0,#sectors-1 do
+        local group=sectors[(start+offset-1)%#sectors+1]
+        local lists={{},{},{}}
+        for _,vertex in ipairs(group) do
+            if not used[vertex] then
+                local p=level.vertex_position(vertex)
+                local x,z=p.x-eye.x,p.z-eye.z
+                local dist=math.sqrt(x*x+z*z)
+                if (p.x-actor.x)^2+(p.z-actor.z)^2>=32^2 and dist>=32 then
+                    local outside=(x*forward.x+z*forward.z)<0.31*dist
+                    local covered=hidden(ray,eye,p,height) and hidden(ray,eye,p,0.42)
+                    if outside or covered then
+                        local list=lists[outside and (covered and 1 or 2) or 3]
+                        list[#list+1]=vertex
+                    end
+                end
+            end
+        end
+        for n=1,3 do
+            local list=lists[n]
+            if #list>0 then ranks[n][#ranks[n]+1]=list end
+        end
+    end
+    local index=1
+    for _,groups in ipairs(ranks) do
+        for row=1,8 do
+            for _,list in ipairs(groups) do
+                if list[row] then
+                    missing[index].vertex=list[row]
+                    index=index+1
+                    if index>#missing then return end
+                end
+            end
+        end
+    end
+end
+
+local function kind(stage,i)
+    if stage==1 then return i%3==0 and "flesh" or "dog" end
+    if stage==2 then return i%2==0 and i<=8 and "pseudodog" or "boar" end
+    return "gigant"
+end
+
+function plan(stage)
+    local wave={}
+    local count=stage==1 and 15 or stage==2 and 10 or 1
+    for i=1,count do wave[i]={section=prefix..kind(stage,i)} end
+    return wave
+end
+
+local function mark(p)
+    if level.map_has_object_spot(p.id,spot)==0 then
+        level.map_add_object_spot(p.id,spot,game.translate_string(p.section))
+    end
+end
+
+local function dead(p)
+    if level.map_has_object_spot(p.id,spot)~=0 then
+        level.map_remove_object_spot(p.id,spot)
+    end
+    p.dead=true
+    return false
+end
+
+local function active(sim,p,team,now)
+    if p.dead then return false end
+    if not p.id then
+        if not p.vertex then return true end
+        local pos=level.vertex_position(p.vertex)
+        local server=sim:create(p.section,pos,p.vertex,242)
+        if server then
+            server.m_smart_terrain_id=65535
+            server:visible_for_map(true)
+            p.id,p.name=server.id,server:name()
+            mark(p)
+        end
+        return true
+    end
+    local server=sim:object(p.id,true)
+    if not server or server:section_name()~=p.section or server:name()~=p.name then
+        if not server then return dead(p) end
+        p.dead=true
+        return false
+    end
+    local o=level.object_by_id(p.id)
+    if o and not o:alive() or not o and not server:alive() then return dead(p) end
+    mark(p)
+    local st=o and db.storage[p.id]
+    if st and (not st.pf_walk_alert or now>=st.pf_walk_alert) then
+        o:force_detect_actor()
+        for _,ally in pairs(team) do
+            if not st.pf_walk_alert or not ally:best_enemy() then
+                ally:enable_memory_object(o,true)
+                ally:make_object_visible_somewhen(o)
+            end
+        end
+        st.pf_walk_alert=now+1500
+    end
+    return true
+end
+
+function cleared(wave,team,now)
+    local sim=alife()
+    for _,p in ipairs(wave) do
+        if not p.dead and not p.id then
+            choose_sites(wave)
+            break
+        end
+    end
+    local clear=true
+    for _,p in ipairs(wave) do
+        if active(sim,p,team,now) then clear=false end
+    end
+    return clear
+end

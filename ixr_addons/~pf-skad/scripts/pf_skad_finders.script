@@ -1,0 +1,256 @@
+-- Exact world-space triggers. Navigation anchors are only for the offline spots.
+local sites={
+    {x=273.110,y=12.151,z=912.442,vertex=8407373,graph=27},
+    {x=1354.007,y=15.122,z=-771.054,vertex=14419653,graph=627},
+    {x=-765.625,y=46.036,z=-597.604,vertex=3329570,graph=751}
+}
+local device_section="pf_skad_finder"
+local anchor="pf_skad_loft_anchor"
+local spot="secondary_task_location"
+local hint="pf_skad_install_hint"
+local rt,previous
+local function remove_hint()
+    if not rt or not rt.shown then return end
+    local hud=get_hud()
+    if hud then hud:RemoveCustomStatic(hint) end
+    rt.shown=nil
+end
+
+function reset()
+    rt={ready=0,extra={}}
+end
+
+local function own(id)
+    local obj=id and alife():object(id,true)
+    return obj and obj:section_name()==anchor and obj
+end
+local function create_marker(p)
+    local sim=alife()
+    local pos=vector():set(p.x,p.y,p.z)
+    local v=p.vertex or level.vertex_id(pos)
+    if not level.valid_vertex_id(v) then v=db.actor:level_vertex_id() end
+    local obj=sim:create(anchor,pos,v,p.graph or db.actor:game_vertex_id())
+    if not obj then return end
+    sim:set_switch_online(obj.id,false)
+    sim:set_switch_offline(obj.id,true)
+    obj.position=pos
+    return obj.id
+end
+
+-- Those two settlements normally instantiate residents only on approach.
+-- Use a stationary point until the actual server exists.
+function mechanic(s,key,id)
+    if id then return id end
+    if not own(s.guidance) or s.guide_key~=key then
+        local p=key=="azot" and {x=-952.125,y=0.015,z=-1373.582,vertex=2474848,graph=376}
+            or {x=1274.679,y=-0.073,z=74.459,vertex=13998324,graph=584}
+        s.guidance=create_marker(p)
+        s.guide_key=key
+    end
+    return s.guidance
+end
+
+local function remove_spot(id)
+    if level.map_has_object_spot(id,spot)~=0 then level.map_remove_object_spot(id,spot) end
+    rt.extra[id]=nil
+end
+
+-- Called after moving the native task pointer away from an obsolete anchor.
+function retire(s,current)
+    local sim=alife()
+    if s.guidance and s.guidance~=current then
+        local obj=own(s.guidance)
+        if obj then sim:release(obj,true) end
+        s.guidance=nil
+    end
+    if not s.markers then return end
+    for i=1,#sites do
+        local id=s.markers[i]
+        if id and id~=current and s.placed[i] then
+            local obj=own(id)
+            if obj then remove_spot(id);sim:release(obj,true) end
+            s.markers[i]=nil
+        end
+    end
+end
+
+-- These are the actor's world coordinates. In particular, the first room
+-- is almost eight metres from the navigation vertex recorded at the door.
+local search_sites={
+    {x=-1352.707,y=0.533,z=1418.099,vertex=646018,graph=488},
+    {x=-1426.357,y=-0.003,z=1436.860,vertex=287502,graph=475},
+    {x=-1506.272,y=0.622,z=1455.040,vertex=86274,graph=476},
+    {x=-1543.342,y=0.489,z=1430.899,vertex=32444,graph=477}
+}
+
+-- Rendezvous only. No NPC is relocated by this objective.
+local front={x=-1461.0,y=0.2433,z=1407.99,vertex=178396,graph=475}
+local function search_key(scene)
+    if scene.warehouse and scene.warehouse.done then return "front" end
+    return scene.search_step or 1
+end
+
+function search_target(scene)
+    if not db.actor:get_task("pf_skad_kit",true) then return end
+    local i=search_key(scene)
+    local p=i=="front" and front or search_sites[i]
+    if not p then return end
+    local obj=own(scene.guidance)
+    if obj and scene.guide_key==i then
+        local pos=vector():set(p.x,p.y,p.z)
+        if obj.position:distance_to_sqr(pos)>0.01 then obj.position=pos end
+        return obj.id
+    end
+    return create_marker(p)
+end
+
+-- Switch the native quest pointer before retiring its previous object.
+function bind_search(scene,id)
+    if scene.guidance==id then return end
+    retire(scene,id)
+    scene.guidance=id
+    scene.guide_key=id and search_key(scene)
+end
+
+local function check_search(scene,a)
+    if not scene or not scene.deployed or scene.phase~="search" then return end
+    local i=scene.search_step or 1
+    if scene.sentry_active or scene.codes_taken or scene.guide_key~=i or a:is_talking() then return end
+    local p=search_sites[i]
+    local pos=a:position()
+    if (pos.x-p.x)^2+(pos.y-p.y)^2+(pos.z-p.z)^2>25 then return end
+    if i==#search_sites then scene.sentry_active=true return end
+    scene.search_step=i+1
+    xr_sound.set_sound_play(a:id(),"pda_tips")
+    a:give_game_news(a:character_name(),game.translate_string("pf_skad_kit_thought_"..i),
+        "pf_actor_thought_icon",0,5200,0)
+end
+
+function target(s)
+    local first
+    for i,p in ipairs(sites) do
+        if not s.placed[i] then
+            local id=s.markers[i]
+            local old=own(id)
+            if not old then
+                id=create_marker(p)
+                s.markers[i]=id
+            elseif old.position:distance_to_sqr(vector():set(p.x,p.y,p.z))>0.01 then
+                old.position=vector():set(p.x,p.y,p.z)
+                old.m_level_vertex_id=p.vertex or level.vertex_id(old.position)
+                old.m_game_vertex_id=p.graph or db.actor:game_vertex_id()
+            end
+            if id and not first then
+                if rt.extra[id] then remove_spot(id) end
+                first=id
+            elseif id and not rt.extra[id] then
+                if level.map_has_object_spot(id,spot)==0 then
+                    level.map_add_object_spot(id,spot,game.translate_string("pf_skad_tri_site"))
+                end
+                rt.extra[id]=true
+            end
+        end
+    end
+    return first
+end
+
+local function near(s)
+    if not s or s.tri~="place" or level.name()~="pripyat_full" then return end
+    local a=db.actor:position()
+    local best,min=nil,100
+    for i,p in ipairs(sites) do
+        if not s.placed[i] then
+            local d=(p.x-a.x)^2+(p.y-a.y)^2+(p.z-a.z)^2
+            if d<=min then best,min=i,d end
+        end
+    end
+    return best
+end
+
+local function tell(name,key,icon)
+    xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+    db.actor:give_game_news(name,game.translate_string("pf_skad_tri_"..key),icon,0,6200,0)
+end
+
+-- Inventory callbacks run inside the actor menu. Resolve the item and create
+-- the world object from the following actor update, outside that callback.
+function install(item)
+    local s=pf_skad_orders.state()
+    if not item or item:section()~=device_section or not lz_nm_core.is_actor_owned_item(item) then return false end
+    if not near(s) then lz_nm_core.message("pf_skad_tri_far");return false end
+    if not rt.request and time_global()>=rt.ready and not s.thought then rt.request=item:id() end
+    return false
+end
+
+local function place(s,now)
+    local i=near(s)
+    local it=level.object_by_id(rt.request)
+    rt.request=nil
+    if not i or not it or it:section()~=device_section or not lz_nm_core.is_actor_owned_item(it) then return end
+    local point=pf_anomaly_scanner.placement_context()
+    if not point then lz_nm_core.message("pf_scanner_place_failed");return end
+    local a=db.actor
+    local world=alife():create("pf_skad_finder_world",point.position,sites[i].vertex,sites[i].graph)
+    if not world then return end
+    world.angle=point.angle
+    s.placed[i]=world.id
+    s.count=s.count+1
+    s.thought=1100
+    if s.count==#sites then s.tri="wait";s.remaining=10000 end
+    lz_nm_core.release_item(it)
+    rt.ready=now+3500
+    remove_hint()
+end
+
+local function pressed(dik)
+    if rt and rt.shown and dik_to_bind(dik)==key_bindings.kUSE and db.actor and not db.actor:is_talking()
+        and not device():is_paused() and not ActorMenu.get_actor_menu():IsShown() then
+        install(db.actor:object(device_section))
+        return
+    end
+    return previous(dik)
+end
+
+function update(s,dt)
+    local a=db.actor
+    if s.kit then check_search(s.kit.scene,a) end
+    local now=time_global()
+    if s.thought and not a:is_talking() then
+        s.thought=s.thought-dt
+        if s.thought<=0 then
+            s.thought=nil
+            tell(a:character_name(),s.count,"pf_actor_thought_icon")
+        end
+    end
+    if s.tri=="place" then
+        if not previous then
+            previous=lz_new_mechanics.beacon_on_key_press
+            lz_new_mechanics.beacon_on_key_press=pressed
+        end
+        if rt.request then place(s,now) end
+        if now>=rt.ready and not s.thought and near(s) and not a:is_talking() and a:object(device_section) and not ActorMenu.get_actor_menu():IsShown() then
+            if not rt.shown then
+                local hud=get_hud()
+                if hud then
+                    hud:AddCustomStatic(hint,true)
+                    rt.shown=true
+                end
+            end
+        else remove_hint() end
+    else
+        remove_hint()
+        if previous and lz_new_mechanics.beacon_on_key_press==pressed then
+            lz_new_mechanics.beacon_on_key_press=previous
+            previous=nil
+        end
+        if s.tri=="wait" and not a:is_talking() then
+            s.remaining=s.remaining-dt
+            if s.remaining<=0 then
+                s.tri="azot"
+                a:give_money(6000)
+                tell(game.translate_string("jup_b6_scientist_novikov"),"signal","ui_inGame2_Novikov")
+                news_manager.relocate_money(a,"in",6000)
+            end
+        end
+    end
+end

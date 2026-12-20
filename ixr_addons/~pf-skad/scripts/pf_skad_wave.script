@@ -1,0 +1,97 @@
+-- Snorks keep their original random approach. The indoor wave uses three
+-- zombied and four bloodsucker positions from the editor export.
+local snork="pf_skad_sweep_snork"
+local zombie="pf_skad_sweep_zombied"
+local blood="pf_skad_sweep_bloodsucker"
+local outside={
+    {8776316,8784066},{8776320,8784070},{8791708},{8795546},{8818828},{8807124,8822666}
+}
+local indoor={
+    {section=zombie, vertex=8506772, graph=27, x=291.621918, y=2.043837, z=959.447571, yaw=0.000000000},
+    {section=zombie, vertex=8381742, graph=27, x=268.231750, y=2.047144, z=961.768982, yaw=-1.668823481},
+    {section=zombie, vertex=8421894, graph=27, x=275.964081, y=2.047196, z=929.354858, yaw=1.463068128},
+    {section=blood, vertex=8381733, graph=27, x=268.099976, y=-0.372494, z=950.599976, yaw=3.033219099},
+    {section=blood, vertex=8381736, graph=27, x=268.099976, y=-0.372494, z=952.700073, yaw=3.097120047},
+    {section=blood, vertex=8370258, graph=27, x=266.000000, y=2.045895, z=960.400024, yaw=-0.027950453},
+    {section=blood, vertex=8443862, graph=27, x=280.000000, y=2.045895, z=952.700073, yaw=-1.240649939},
+}
+
+function plan(point)
+    local wave={}
+    if point==2 then
+        for _,g in ipairs(outside) do
+            wave[#wave+1]={section=snork,graph=550,vertex=g[math.random(#g)]}
+        end
+    else
+        for i,p in ipairs(indoor) do
+            wave[i]={section=p.section,vertex=p.vertex,graph=p.graph,
+                x=p.x,y=p.y,z=p.z,yaw=p.yaw}
+        end
+    end
+    return wave
+end
+
+local function alert(o,gunko,section)
+    local actor=db.actor
+    if section==zombie then
+        o:set_relation(game_object.enemy,actor)
+        o:force_set_goodwill(-1000,actor)
+        o:enable_vision(true)
+        o:make_object_visible_somewhen(actor)
+        o:enable_memory_object(actor,true)
+        o:register_in_combat()
+    else
+        o:force_detect_actor()
+    end
+    gunko:enable_memory_object(o,true)
+    gunko:make_object_visible_somewhen(o)
+end
+
+local function alive(sim,p,gunko,now)
+    if p.dead then return false end
+    if not p.id then
+        -- Old saves and the outdoor wave store only a navigation vertex.
+        local pos=p.x and vector():set(p.x,p.y,p.z) or level.vertex_position(p.vertex)
+        local server=sim:create(p.section,pos,p.vertex,p.graph)
+        if server then
+            server.m_smart_terrain_id=65535
+            if p.yaw then
+                server.angle=vector():set(0,-p.yaw,0)
+                if p.section==zombie then server:o_torso().yaw=-p.yaw end
+            end
+            p.id,p.name=server.id,server:name()
+        end
+        return true
+    end
+    local server=sim:object(p.id,true)
+    if not server or server:section_name()~=p.section or server:name()~=p.name then
+        -- Corpses may already be cleaned up or the ID reused.
+        p.dead=true
+        return false
+    end
+    local o=level.object_by_id(p.id)
+    if o and not o:alive() or not o and not server:alive() then
+        p.dead=true
+        return false
+    end
+    if o then
+        local st=db.storage[p.id]
+        if st and (not st.pf_skad_alert or now>=st.pf_skad_alert) then
+            local enemy=o:best_enemy()
+            if not st.pf_skad_alert or not enemy or enemy:id()~=db.actor:id() then
+                alert(o,gunko,p.section)
+            end
+            st.pf_skad_alert=now+1800
+        end
+    end
+    return true
+end
+
+function cleared(wave,gunko,now)
+    local sim=alife()
+    local clear=true
+    for _,p in ipairs(wave) do
+        if alive(sim,p,gunko,now) then clear=false end
+    end
+    return clear
+end

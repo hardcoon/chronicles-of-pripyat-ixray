@@ -1,0 +1,208 @@
+-- Only the accepted assignment and the current offer are serialized, under
+-- pf_skad_orders. A day's offer survives Esc. Only confirmation spends it.
+local sites={
+    {504,3853558,3835775,3870940,3846474,3860576,3864070,3839385,3857085,3849980,3814420,3881412,3884944,3824856,3821315},
+    {523,5067581,5050244,5084876,5060660,5074379,5077892,5053708,5064140,5029973,5105108,5060666,5088382,5036756,5050252},
+    {786,2983616,2967835,2999280,2977391,2989810,2992891,2971074,2980495,2986731,3008722,3018064,2948221,3008735,2954760},
+    {769,2714052,2698177,2729901,2707723,2720354,2723543,2701358,2710883,2739405,2749021,2717217,2682388,2694980,2742632},
+    {34,10561396,10542376,10580425,10553809,10568946,10572779,10546145,10565168,10595806,10595798,10527279,10546139,10523447,10568940},
+    {363,5010900,4993742,5027442,5004221,5017634,5020980,4997222,5014258,5037377,5047651,4972553,4997216,5037390,5017628}
+}
+local profiles={"3","2","2_mask","4","3","2_mask","2","3","4","2","2_mask","3","2","4"}
+local rewards={5000,6000,7000,7500,8500,9500,10500,11000,12000}
+local marker="secondary_task_location"
+local function day()
+    local y,m,d=game.get_game_time():get(0,0,0,0,0,0,0)
+    return string.format("%04d%02d%02d",y,m,d)
+end
+
+local function state()
+    if pf_skad_orders.shield_earned() and pf_skad_sweep.introduced() then
+        return pf_skad_orders.state()
+    end
+end
+
+function before_finale()
+    return pf_skad_sweep.regular_topics() and not pf_skad_orders.shield_earned()
+end
+
+function ready()
+    local s=state()
+    return s~=nil and s.patrol~=nil and s.patrol.clear==true
+end
+
+function ask()
+    return state()~=nil and not ready()
+end
+
+-- Check the area only when asking for an offer, never on a frame tick.
+-- Avoid sending the player back to the last site while another is free.
+local function select_site(previous)
+    local places,occupied={},{}
+    for i,site in ipairs(sites) do places[i]=level.vertex_position(site[2]) end
+    for _,obj in alife():objects() do
+        if (IsStalker(obj) or IsMonster(obj)) and obj:alive() then
+            local at=obj.position
+            for i,pos in ipairs(places) do
+                if not occupied[i] and at:distance_to_sqr(pos)<100^2 then occupied[i]=true end
+            end
+        end
+    end
+    local free={}
+    for i=1,#sites do
+        if not occupied[i] and i~=previous then free[#free+1]=i end
+    end
+    if #free>0 then return free[math.random(#free)] end
+    if previous and not occupied[previous] then return previous end
+end
+
+function available()
+    local s=state()
+    if not s or s.patrol or level.name()~="pripyat_full" then return false end
+    local today=day()
+    if s.patrol_day==today then return false end
+    if not s.offer or s.offer.day~=today then
+        local site=select_site(s.last_site)
+        local n=math.random(6,14)
+        s.offer={day=today,site=site,n=n,pay=rewards[n-5]}
+    end
+    return s.offer.site~=nil
+end
+
+function busy()
+    return not available()
+end
+
+function accept()
+    local s=state()
+    local offer=s and s.offer
+    if not offer or not offer.site or s.patrol or s.patrol_day==day() then return end
+    local id="pf_skad_patrol_"..day()
+    if db.actor:get_task(id,false) then return end
+    s.patrol={id=id,site=offer.site,n=offer.n,pay=offer.pay,men={}}
+    s.offer,s.patrol_day,s.last_site=nil,day(),offer.site
+end
+
+local function spawn(sim,site,i)
+    local sec="pf_skad_patrol_"..profiles[i]
+    local vertex=site[i+1]
+    local obj=sim:create(sec,level.vertex_position(vertex),vertex,site[1])
+    if not obj then return end
+    obj.m_smart_terrain_id=65535
+    local yaw=2.4*i
+    obj.angle=vector():set(0,yaw,0)
+    obj:o_torso().yaw=yaw
+    obj:visible_for_map(true)
+    return {id=obj.id,name=obj:name(),section=sec}
+end
+
+-- These actors stay in the job's roster. Only their corpse supplies share
+-- the regular A-Life queue, after the engine has rolled weapons and PDAs.
+local function living(sim,rec)
+    if rec.dead and not rec.loot_pending and not rec.mark then return false end
+    local obj=sim:object(rec.id,true)
+    local same=obj and obj:section_name()==rec.section and obj:name()==rec.name
+    if rec.mark and obj then
+        -- An old save could have an extra red spot on the last pair.
+        if same and level.map_has_object_spot(rec.id,"red_location")~=0 then
+            level.map_remove_object_spot(rec.id,"red_location")
+        end
+        rec.mark=nil
+    end
+    if not rec.dead then
+        local o=same and level.object_by_id(rec.id)
+        if same and ((o and o:alive()) or (not o and obj:alive())) then
+            rec.missing=nil
+            return true
+        end
+        -- Allow one sync for a temporarily absent server. Never count a
+        -- different object reusing this id as a member of the squad.
+        if not obj and not rec.missing then rec.missing=true return true end
+        rec.dead,rec.loot_pending=true,same or nil
+    end
+    if rec.loot_pending then
+        if not same or rec.loot_done then
+            rec.loot_pending=nil
+        elseif obj.death_droped and not obj:alive() then
+            pf_pa_world.queue_quest_corpse(rec,obj)
+        end
+    end
+    return false
+end
+
+local function objective(order,skull)
+    local sim=alife()
+    local site=sites[order.site]
+    local first,pending
+    for i=1,order.n do
+        local rec=order.men[i]
+        if not rec and not order.clear then
+            rec=spawn(sim,site,i)
+            order.men[i]=rec
+        end
+        if not rec then pending=true
+        elseif living(sim,rec) then
+            if rec.missing then pending=true
+            elseif not first then first=rec.id end
+        end
+    end
+    if order.clear then return skull end
+    if first then return first end
+    if not pending then order.clear=true return skull end
+end
+
+function sync(s,skull,cache)
+    local order=s.patrol
+    if not order then return end
+    local a=db.actor
+    local job=a:get_task(order.id,true)
+    if not job and a:get_task(order.id,false) then return end
+    local target=objective(order,skull)
+    if not target then return end
+    -- The task owns one moving spot, including when only two men remain.
+    -- The existing order cache is reset on load. Do not refresh it or send
+    -- news when an unmarked member dies.
+    local view=cache.patrol
+    if view and view.id~=order.id then view=nil end
+    if job and view and view.target==target and view.clear==order.clear
+        and level.map_has_object_spot(target,marker)~=0 then return end
+    if not order.clear then
+        local obj=alife():object(target,true)
+        if not obj then return end
+        obj:visible_for_map(true)
+    end
+    local tr=game.translate_string
+    local text=order.clear and tr("pf_skad_patrol_back") or string.format(tr("pf_skad_patrol_desc"),order.pay)
+    if not job then
+        job=CGameTask()
+        job:set_id(order.id)
+        job:set_type(task.additional)
+        job:set_priority(15)
+        job:set_icon_name("ui_inGame2_PD_Diplomat")
+        job:set_title(tr("pf_skad_patrol_title"))
+        job:set_description(text)
+        job:set_map_location(marker)
+        job:set_map_object_id(target)
+        a:give_task(job,0,false,0)
+    else
+        if not view then job:set_title(tr("pf_skad_patrol_title")) end
+        job:set_description(text)
+        job:change_map_location(marker,target)
+        if order.clear and view and not view.clear then
+            news_manager.send_task(a,"updated",job,text)
+        end
+    end
+    cache.patrol={id=order.id,target=target,clear=order.clear}
+end
+
+function pay()
+    if not ready() then return end
+    local s=state()
+    local order=s.patrol
+    local a=db.actor
+    if not a:get_task(order.id,true) then return end
+    s.patrol=nil
+    a:set_task_state(task.completed,order.id)
+    a:give_money(order.pay)
+    news_manager.relocate_money(a,"in",order.pay)
+end

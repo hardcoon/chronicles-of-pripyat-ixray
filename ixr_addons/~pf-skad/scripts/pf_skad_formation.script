@@ -1,0 +1,265 @@
+-- The eleven original people own their places in the bar. Only the two
+-- undercover soldiers have separate field sections after departure.
+local chief="pf_skad_skull"
+local zulus="pf_skad_zulus_home"
+local tr=game.translate_string
+local officers={
+    {"ryleev","rpd"},{"starokon","pkm"},{"gunko","rpd"},{"vakutagin","rpk"},{"sokolov","rpd"},
+    {"medvedev","rpk",true},{"papazoglo","rpk",true},{"kurenkov","pkm"},{"kotov","rpd"},{"kabanov","pkm"},
+    {"skull","pkm"}
+}
+local previews={
+    {12289,"pf_ne_npc_0002","jup_b10_stalker_drunk_dead",629.091675,-8.591079,1381.785400},
+    {12545,"pf_ne_npc_0240","zat_b7_bandit_boss_sultan",624.037292,-8.571239,1380.562256},
+    {12801,"pf_ne_npc_0240","zat_b7_bandit_boss_sultan",624.208740,-8.571643,1384.690430}
+}
+local positions={}
+local seat
+local rt
+
+local function scene()
+    local s=pf_skad_orders.state()
+    return s and s.kit and s.kit.scene
+end
+
+function reset()
+    rt={due=0}
+    pf_skad_undercover.reset()
+end
+
+function register(by_section)
+    -- Kurenkov stands in the front row. Only his seat passes to Zulus,
+    -- who keeps his own identity, outfit and dialogue outside the ranks.
+    local home,chair=by_section[zulus],by_section.pf_skad_kurenkov
+    seat={
+        sec=zulus,point=home.point,logic=home.logic,friend=home.friend,formation=true,sweep_dialog=true,
+        pos=chair.pos,dir=chair.dir,look=chair.look,heading=chair.heading,
+        vertex=chair.vertex,graph=chair.graph,state=chair.state
+    }
+    -- Interpolate between the two rear corners, then step perpendicular
+    -- towards the commander. Deck positions are independent of AI vertices.
+    for i,rec in ipairs(officers) do
+        local sec="pf_skad_"..rec[1]
+        local base=by_section[sec]
+        local t=((i-1)%5)/4
+        local front=i>5 and 1 or 0
+        local x=624.037292+(624.208740-624.037292)*t+front*1.35
+        local y=-8.571239-0.000404*t
+        local z=1380.562256+(1384.690430-1380.562256)*t-front*0.056
+        local yaw=1.522498250+(1.563584924-1.522498250)*t
+        if sec==chief then x,y,z,yaw=629.091675,-8.591079,1381.785400,-1.556130409 end
+        local d=vector():set(math.sin(yaw),0,math.cos(yaw))
+        positions[sec]={
+            sec=sec,point=base.point,logic=base.logic,friend=base.friend,important=sec==chief,
+            formation=true,sweep_dialog=true,weapon="wpn_"..rec[2],cover=rec[3],
+            visual=rec[3] and [[actors\stalker_freedom\stalker_freedom_2]] or [[actors\stalker_dolg\stalker_dolg_4]],
+            vertex=sec==chief and 10443914 or t<0.5 and 10501739 or 10509463,graph=550,
+            pos=vector():set(x,y,z),dir=d,look=vector():set(x+d.x*10,y+1.5,z+d.z*10),heading=-yaw
+        }
+    end
+end
+
+function station(r,s)
+    if r.sec==zulus then return seat end
+    local p=positions[r.sec]
+    if not p then return r end
+    local saluting=s.phase=="salute" or (s.phase=="chief" and r.sec==chief)
+    p.state=saluting and "salut" or r.sec==chief and "ward" or "wait"
+    return p
+end
+
+function topic(sec)
+    local s=scene()
+    if not s then return false end
+    if s.front and sec==chief then
+        local f=s.front
+        if f.home then return not f.debrief and "pf_skad_front_pay" or false end
+        if f.muster and f.muster.line==7 then
+            return (f.waited or f.returning_gear) and "pf_skad_front_ready" or "pf_skad_front_thanks"
+        end
+        return false
+    end
+    if s.front and sec==zulus then
+        return not s.front.free and "pf_skad_front_here" or false
+    end
+    if sec==chief and s.phase=="brief" then return "pf_skad_ops_brief" end
+    -- Do not lose an unfinished independent assignment from Zulus.
+    if sec==zulus and (s.phase=="brief" or s.deployed) then return pf_skad_tower.topic() end
+    return false
+end
+
+function depart()
+    local s=scene()
+    if s and s.phase=="brief" then s.phase="depart" end
+end
+
+function friendly(o)
+    o:set_relation(game_object.friend,db.actor)
+    db.actor:set_relation(game_object.friend,o)
+    o:force_set_goodwill(1000,db.actor)
+end
+
+-- Keep the issued weapon id while the inventory is streaming in on load.
+-- Never create a second gun on reconnect, including after a quickload.
+local function equip(o,r,s)
+    local sim=alife()
+    s.guns=s.guns or {}
+    local id=s.guns[r.sec]
+    local item=id and sim:object(id,true)
+    if item and item:section_name()==r.weapon and item.parent_id==o:id() then return true end
+    local held=o:object(r.weapon)
+    if held then s.guns[r.sec]=held:id() return true end
+    item=sim:create(r.weapon,o:position(),o:level_vertex_id(),o:game_vertex_id(),o:id())
+    if not item then return false end
+    s.guns[r.sec]=item.id
+    local ammo=r.weapon=="wpn_pkm" and "ammo_pkm_100" or "ammo_7.62x39_fmj"
+    sim:create(ammo,o:position(),o:level_vertex_id(),o:game_vertex_id(),o:id())
+    return true
+end
+
+function pose(o,st,r,slot,now,loading)
+    local s=scene()
+    if not s then return end
+    if not slot.formed then
+        friendly(o)
+        if r.weapon then
+            o:can_select_weapon(true)
+            if o:get_visual_name()~=r.visual then o:set_visual_name(r.visual,true) end
+        end
+        slot.formed=true
+    end
+    if r.weapon and not loading and not slot.equipped then slot.equipped=equip(o,r,s) end
+    local follow=r.sec==chief and s.phase=="brief"
+    if slot.pose==r.state and slot.follow==follow and now<slot.turn_due then return end
+    local change=slot.pose~=r.state
+    if change and st.remark then st.remark.anim=xr_logic.parse_condlist(o,r.logic,"anim",r.state) end
+    local d=vector():set(r.dir)
+    if follow then
+        local p=db.actor:position()
+        if (p.x-r.pos.x)^2+(p.z-r.pos.z)^2>0.01 then d:set(p.x-r.pos.x,0,p.z-r.pos.z):normalize() end
+    end
+    if change or slot.follow~=follow or state_mgr.get_state(o)~=r.state or o:direction():dotproduct(d)<0.98 then
+        -- Cut the random idle before starting the salute, otherwise each
+        -- man waits for the remainder of his individual idle clip.
+        if change and r.state=="salut" and slot.manager.animation then
+            slot.manager.animation:set_state(nil,true)
+        end
+        local target=follow and {look_object=db.actor} or {look_position=vector():set(r.look)}
+        o:set_desired_direction(d)
+        slot.manager:set_state(r.state,nil,nil,target,not slot.pose and {fast_set=true} or nil)
+        o:set_sight(look.direction,vector():set(d),true)
+    end
+    slot.turn_due,slot.pose,slot.follow=now+(follow and 350 or 1200),r.state,follow
+end
+
+local function send(n)
+    pf_skad_warehouse.speak(scene(),"pf_skad_ops_call_"..n,4500)
+end
+
+local function assembled(runtime,check_pose)
+    for sec,p in pairs(positions) do
+        local id=runtime.ids[sec]
+        local slot=id and runtime.slots[id]
+        if not slot or not slot.equipped or not runtime.online[id] then return false end
+        local o=level.object_by_id(id)
+        if not o or o:position():distance_to_sqr(p.pos)>0.6^2 then return false end
+        -- The object can be on the deck while its previous seated animation
+        -- still puts the skeleton below it. Only gate the initial reveal.
+        if check_pose and (slot.pose~=p.state or state_mgr.get_state(o)~=p.state
+            or math.abs(o:position().y-p.pos.y)>0.15
+            or o:bone_position("bip01_head").y<p.pos.y+1.35) then return false end
+    end
+    return true
+end
+
+local function fade(k,runtime,now)
+    if not rt.dark then
+        level.add_complex_effector("fade_in_out",105289)
+        rt.dark=now+1100
+        return
+    end
+    if now<rt.dark then return end
+    if not k.scene then
+        k.scene={phase="address",line=1,left=2200}
+        db.actor:set_actor_position(vector():set(629.10,-8.53,1378.05))
+        db.actor:actor_look_at_point(vector():set(626.53,-7.36,1382.14))
+        rt.forming=now
+    else
+        pf_skad_undercover.arrive(k.scene)
+        level.remove_pp_effector(105289)
+    end
+    rt.dark=nil
+    runtime.next_at=now
+end
+
+local function reveal(runtime,now)
+    local elapsed=now-rt.forming
+    if assembled(runtime,true) then
+        rt.stable=rt.stable or now
+    else
+        rt.stable=nil
+    end
+    -- fade_in_out is opaque from 1 to 4 seconds. Overlap one more
+    -- finite fade only on a slow assembly. Neither can strand a black screen.
+    if elapsed<4900 and (not rt.stable or now-rt.stable<300) then
+        if elapsed>=1700 and not rt.extended then
+            level.add_complex_effector("fade_in_out",105290)
+            rt.extended=true
+        end
+        return
+    end
+    level.remove_pp_effector(105289)
+    if rt.extended then level.remove_pp_effector(105290) end
+    rt.forming,rt.stable,rt.extended=nil,nil,nil
+end
+
+function update(k,runtime,now)
+    if now<rt.due then return end
+    local dt=math.min(300,math.max(0,now-(rt.last or now)))
+    rt.last,rt.due=now,now+75
+    if k.scene then runtime.gate_due=nil end -- Kabanov has left the entrance.
+    if rt.forming then reveal(runtime,now) return end
+    if db.actor:is_talking() or not runtime.scanned then return end
+    local s=k.scene
+    if not s then
+        -- A pre-update save may be anywhere on the map with the kit issued.
+        if (k.colt_rounds or 0)<100 or db.actor:position():distance_to_sqr(vector():set(623,-8.59,1381))>26^2 then return end
+        if not rt.cleared then rt.cleared=pf_skad_walk.clear_previews(alife(),previews) end
+        if rt.cleared then fade(k,runtime,now) end
+        return
+    end
+    if s.deployed then pf_skad_undercover.update(s,runtime,now,dt) return end
+    if s.phase=="depart" then fade(k,runtime,now) return end
+    if s.phase=="brief" then rt.due=now+500 return end
+    if db.actor:position():distance_to_sqr(positions[chief].pos)>15^2 then return end
+    if not rt.ready then
+        rt.ready=assembled(runtime)
+        if not rt.ready then rt.due=now+200 return end
+    end
+    s.left=math.max(0,s.left-dt)
+    if s.left>0 then return end
+    if s.phase=="address" then
+        send(s.line)
+        s.line=s.line+1
+        if s.line<=6 then s.left=5000 else s.phase,s.left="oath",1400 end
+    elseif s.phase=="oath" then
+        s.phase,s.left="chief",1000
+    elseif s.phase=="chief" then
+        s.phase,s.left="salute",3200
+    elseif s.phase=="salute" then
+        s.phase,s.left="stand",1400
+    elseif s.phase=="stand" then
+        send(7)
+        s.phase="brief"
+    end
+    runtime.next_at=now
+end
+
+function objective(k,ids)
+    local s=k.scene
+    if not s then return "wait" end
+    if s.phase=="brief" or s.phase=="depart" then return "brief",ids[chief] end
+    if s.phase=="search" then return "search" end
+    if s.deployed then return "follow",ids.pf_skad_under_medvedev end
+    return "wait"
+end

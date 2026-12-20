@@ -1,0 +1,346 @@
+-- Не поминай прошлое. Only plain values, including the remaining pauses,
+-- belong to the save. Online handles live until the current binder changes.
+local home,field,brother="pf_skad_kurenkov","pf_skad_past_kurenkov","pf_skad_past_private"
+local job="pf_skad_talk_kurenkov"
+local intro=home.."_intro"
+local gate={x=900.301514,y=-7.652568,z=1440.829224,yaw=-0.352800250,vertex=11868571,graph=550,pose="wait"}
+local room={x=912.089294,y=-7.002373,z=1428.010498,yaw=1.188460112,vertex=11936077,graph=550,pose="wait"}
+local post={x=914.782349,y=-7.002373,z=1429.377930,yaw=-2.373529196,vertex=11952035,graph=550,pose="wait_trade"}
+local dest=vector():set(room.x,room.y,room.z)
+local rt
+local function state()
+    return alife_storage_manager.get_state().pf_skad_past
+end
+
+function reset()
+    rt={due=0}
+end
+
+function add_posts(points,residents)
+    points[field],points[brother]=gate,post
+    residents[#residents+1]={point=field,sec=field,past=true,sweep_dialog=true}
+    residents[#residents+1]={point=brother,sec=brother,past=true,sweep_dialog=true}
+end
+
+local function met()
+    return pf_skad_dialogs.introduced(nil,nil,intro)
+end
+
+local topics={arrival="arrival",explain="explain",story="story",back="back"}
+function topic(sec)
+    local s=state()
+    if sec==home then
+        if not met() then return intro end
+        if s and s.phase=="home" then return "pf_skad_past_home" end
+        if not s and db.actor:get_task(job,true) then return "pf_skad_past_offer" end
+    elseif s and sec==field and topics[s.phase] then
+        return "pf_skad_past_"..topics[s.phase]
+    elseif s and sec==brother and s.phase=="token" then
+        return "pf_skad_past_token"
+    end
+    return false
+end
+
+function leave()
+    if not state() and met() and db.actor:get_task(job,true) then
+        alife_storage_manager.get_state().pf_skad_past={phase="depart"}
+    end
+end
+
+local function advance(from,to,choice)
+    local s=state()
+    if not s or s.phase~=from then return end
+    s.phase=to
+    if choice then s.choice=choice end
+end
+
+function follow() advance("arrival","walk") end
+function ask() advance("explain","token") end
+function recognize() advance("token","story") end
+function lieutenant() advance("story","aim","lieutenant") end
+function player() advance("story","player","player") end
+function spare() advance("story","return","spare") end
+function go_back() advance("back","return") end
+function finish() advance("home","done") end
+
+-- The export contains four discarded model trials on the roof. Only match
+-- the author's own records at these exact points, never generic residents.
+local previews={
+    {11776,"0066","duty_4_default_4",911.537354,-7.003225,1428.064697},
+    {12033,"0195","zombied_4_default_2",913.283813,-4.628632,1427.932495},
+    {12289,"0194","zombied_4_default_1",914.656006,-4.628632,1429.021240},
+    {12545,"0193","zombied_4_default_0",914.603027,-4.628632,1429.328857},
+    {12801,"0192","zombied_3_default_3",914.595459,-4.628632,1429.359863},
+    {13057,"0192","zombied_3_default_3",post.x,post.y,post.z}
+}
+local function clear_previews(sim)
+    local editor=alife_storage_manager.get_state().pf_npc_editor
+    local records=editor and editor.npcs
+    local done=true
+    if records then
+        for _,p in ipairs(previews) do
+            local id=p[1]
+            local rec=records[tostring(id)]
+            if rec and rec.id==id and rec.wrapper=="pf_ne_npc_"..p[2] and rec.scene_static_owner
+                and rec.level=="pripyat_full" and not rec.pending_delete
+                and rec.specific=="sim_default_"..p[3] and math.abs(rec.x-p[4])<0.02
+                and math.abs(rec.y-p[5])<0.02 and math.abs(rec.z-p[6])<0.02 then
+                local server=sim:object(id,true)
+                if server and server:section_name()==rec.wrapper and server.parent_id==65535 then
+                    local o=level.object_by_id(id)
+                    if o then
+                        if not o:is_talking() and not rt[id] then
+                            sim:set_switch_online(id,false)
+                            sim:set_switch_offline(id,true)
+                            rt[id]=true
+                        end
+                        done=false
+                    else
+                        records[tostring(id)]=nil
+                        sim:release(server,true)
+                    end
+                end
+            end
+        end
+    end
+    return done
+end
+
+function station(sim,runtime,loading)
+    local s=state()
+    -- Old saves can be between the return trip and the former payout.
+    if s and s.phase=="reward" then s.phase="home" end
+    runtime.past_active=s and s.phase~="done" and s.phase~="home"
+    if not s then return false,false end
+    if not loading and not rt.previews then rt.previews=clear_previews(sim) end
+    local away=runtime.past_active and s.phase~="depart"
+    local present=(away and s.phase~="arrival" or s.choice=="spare") and not s.dead
+    return away,present
+end
+
+local function travel(s,runtime,now)
+    if not rt.fade then
+        level.add_complex_effector("fade_in_out",105287)
+        rt.fade=now+1100
+        return
+    end
+    if now<rt.fade then return end
+    local a=db.actor
+    if s.phase=="depart" then
+        a:set_actor_position(vector():set(899.50,-7.60,1442.00))
+        a:actor_look_at_point(vector():set(gate.x,gate.y+1.5,gate.z))
+        s.phase="arrival"
+    else
+        a:set_actor_position(vector():set(625.49,-8.51,1386.60))
+        a:actor_look_at_point(vector():set(624.65,-7.31,1388.31))
+        s.phase="home"
+    end
+    level.remove_pp_effector(105287)
+    rt.fade=nil
+    runtime.next_at=now
+end
+
+local function stop(o)
+    o:set_movement_type(move.stand)
+    o:set_path_type(game_object.no_path)
+    o:set_desired_position()
+    o:set_desired_direction()
+end
+
+local function cancel(executor)
+    local st=executor and executor.states
+    if st and (st.current_state or st.target_state or st.anim_marker) then executor:set_state(nil,true) end
+end
+
+local function approach(o,m,now)
+    local pos=o:position()
+    local distance=pos:distance_to_sqr(dest)
+    if distance<=0.65^2 or rt.on_post and distance<=0.90^2 then
+        if not rt.on_post then stop(o) end
+        rt.on_post,rt.walking,rt.last=true,nil,nil
+        return true
+    end
+    rt.on_post,rt.pose=nil,nil
+    if not rt.last or pos:distance_to_sqr(rt.last)>0.16 then rt.last,rt.moved=pos,now end
+    if rt.walking and now-rt.moved<4000 then return false end
+    if not (o:weapon_unstrapped() or o:weapon_strapped()) or not o:accessible(room.vertex) then return false end
+    cancel(m.animation)
+    cancel(m.animstate)
+    m:set_state(o:active_item() and o:weapon_unstrapped() and "patrol" or "walk")
+    o:set_desired_direction()
+    o:set_desired_position(vector():set(dest))
+    o:set_dest_level_vertex_id(room.vertex)
+    o:set_path_type(game_object.level_path)
+    o:set_body_state(move.standing)
+    o:set_mental_state(anim.free)
+    o:set_sight(look.path_dir,nil,0)
+    o:set_movement_type(move.walk)
+    rt.walking,rt.moved=true,now
+    return false
+end
+
+local function face(o,m,pose,target,now)
+    local pos=o:position()
+    local p=target and target:position() or vector():set(pos.x+math.sin(room.yaw),pos.y,pos.z+math.cos(room.yaw))
+    local d=vector():set(p.x-pos.x,0,p.z-pos.z)
+    if d:dotproduct(d)<0.0001 then return false end
+    d:normalize()
+    local changed=pose~=rt.pose or (target and target:id())~=rt.target
+    if changed or now>=rt.turn and (state_mgr.get_state(o)~=pose or o:direction():dotproduct(d)<0.985) then
+        if not (o:weapon_unstrapped() or o:weapon_strapped()) then return false end
+        if changed then
+            stop(o)
+            cancel(m.animation)
+            cancel(m.animstate)
+        end
+        local look_at=target and {look_object=target} or {look_position=p}
+        o:set_desired_direction(d)
+        m:set_state(pose,nil,nil,look_at,changed and {fast_set=true} or nil)
+        o:set_sight(look.direction,vector():set(d),true)
+        rt.pose,rt.target,rt.turn=pose,target and target:id(),now+1250
+    end
+    return true
+end
+
+local function neutral(o)
+    o:set_visual_memory_enabled(false)
+    o:set_sound_threshold(1000000)
+    local enemy=o:best_enemy()
+    if enemy then o:enable_memory_object(enemy,false) end
+    o:set_relation(game_object.neutral,db.actor)
+    db.actor:set_relation(game_object.neutral,o)
+    o:force_set_goodwill(0,db.actor)
+end
+
+-- Keep the military man invulnerable to stray fire and the environment.
+-- Only a fresh hit by the actor after committing to the second option counts.
+local function actor_hit(s,o)
+    local st=db.storage[o:id()]
+    local h=st and st.hit
+    if not h or not h.who then return false end
+    local valid=s.phase=="player" and h.who==db.actor:id()
+    h.who,h.bone_index,h.deadly_hit=nil,nil,false
+    if not valid then neutral(o) end
+    return valid
+end
+
+local function kill(s,o,killer)
+    o:invulnerable(false)
+    o:kill(killer)
+    s.dead=true
+    s.phase="after"
+    s.left=s.choice=="lieutenant" and 2000 or 0
+end
+
+local function aim(s,k,m,o,now,dt)
+    if not face(k,m,"threat",o,now) or not k:active_item() or not k:weapon_unstrapped() then return end
+    s.left=(s.left or 1500)-dt
+    if s.left>0 then return end
+    if not s.message then
+        s.message,s.left=true,3000
+        xr_sound.set_sound_play(db.actor:id(),"pda_tips")
+        db.actor:give_game_news(game.translate_string("pf_skad_kurenkov_name"),
+            game.translate_string("pf_skad_past_farewell"),"ui_inGame2_Dolg_2",0,6500,0)
+        return
+    end
+    -- A scripted single shot cannot hit the intervening player.
+    local sound=sound_object([[weapons\ak\ak_shoot]])
+    sound:play_at_pos(k,k:bone_position("bip01_r_hand"),0,sound_object.s3d)
+    rt.shot=sound
+    local h=hit()
+    h.draftsman=k
+    h.type=hit.fire_wound
+    h.direction=vector():set(o:position()):sub(k:position()):normalize()
+    h:bone("bip01_spine1")
+    h.power=0.1
+    h.impulse=8
+    o:hit(h)
+    kill(s,o,k)
+end
+
+function update(runtime,now,bind)
+    if now<rt.due then return end
+    rt.due=now+100
+    local dt=math.max(0,math.min(250,now-(rt.last_time or now)))
+    rt.last_time=now
+    local s=state()
+    if not s or device().precache_frame>0 or device():is_paused() or not db.actor:alive()
+        or level.name()~="pripyat_full" or db.actor:is_talking() then return end
+    if s.phase=="depart" or s.phase=="return" then
+        travel(s,runtime,now)
+        return
+    end
+    local bid=runtime.ids[brother]
+    local o=bid and level.object_by_id(bid)
+    if o and o:section()==brother and o:alive() and not s.dead then
+        if actor_hit(s,o) then kill(s,o,db.actor) end
+    else
+        o=nil
+    end
+    local id=runtime.ids[field]
+    local k=id and level.object_by_id(id)
+    local st=k and k:section()==field and db.storage[id]
+    if not st or not st.state_mgr or not st.combat_ignore or not runtime.past_post or k:is_talking() then return end
+    local m=st.state_mgr
+    if not rawequal(rt.manager,m) then
+        rt.manager,rt.slot=m,{}
+        rt.pose,rt.walking,rt.last,rt.on_post=nil,nil,nil,nil
+        neutral(k)
+    end
+    if s.phase=="arrival" then
+        face(k,m,"wait",db.actor,now)
+    elseif approach(k,m,now) then
+        if s.phase=="walk" and o then
+            s.phase="explain"
+            runtime.next_at=now
+        end
+        if s.phase=="aim" and o then
+            aim(s,k,m,o,now,dt)
+        elseif s.phase=="after" then
+            s.left=s.left-dt
+            if s.left<=0 then s.phase="back" end
+        end
+        if s.phase=="back" then
+            face(k,m,"wait",db.actor,now)
+        elseif s.phase~="aim" and s.phase~="after" then
+            face(k,m,"wait",nil,now)
+        end
+    end
+    if not k:is_talk_enabled() and topics[s.phase] then rt.slot.topic=nil end
+    bind(k,st,runtime.past_post,rt.slot)
+end
+
+local objectives={arrival="arrival",walk="walk",explain="explain",token="token",
+    story="story",aim="wait",player="player",back="back",home="home"}
+function sync_task(ids,give)
+    local s=state()
+    local a=db.actor
+    if s and s.phase=="done" then
+        if rt.objective~="done" then
+            if a:get_task(job,true) then a:set_task_state(task.completed,job) end
+            rt.objective="done"
+        end
+        return
+    end
+    local key=s and objectives[s.phase] or not s and "offer"
+    if not key then return end
+    local sec=home
+    if key=="token" or key=="player" then sec=brother
+    elseif key~="offer" and key~="home" then sec=field end
+    local id=ids[sec]
+    if not id or rt.objective==key and rt.mark==id then return end
+    local t=a:get_task(job,true)
+    if not t and not a:get_task(job,false) then
+        give(job,id)
+        t=a:get_task(job,true)
+    end
+    if not t then return end
+    t:set_title(game.translate_string(job.."_title"))
+    t:change_map_location("secondary_task_location",id)
+    local desc=game.translate_string(key=="offer" and job.."_desc" or "pf_skad_past_"..key)
+    t:set_description(desc)
+    if rt.objective and key~=rt.objective and key~="wait" then
+        news_manager.send_task(a,"updated",t,desc)
+    end
+    rt.objective,rt.mark=key,id
+end

@@ -1,0 +1,467 @@
+-- Skadovsk transceiver, using the Yanov power switch. This object-local binder owns one 3D sound at a time and
+-- performs no world scans or global callback registration.
+
+local settings = {
+	save_version = 2,
+	near_distance_sqr = 69.9 * 69.9,
+	far_distance_sqr = 70 * 70,
+	active_poll_ms = 100,
+	off_poll_ms = 250,
+	far_poll_ms = 1000,
+	silence_ms = 1000,
+	sound_min_distance = 5.0,
+	sound_max_distance = 32,
+	sound_volume = 0.2625,
+	status_off = "st_pf_skad_radio_status_off",
+	status_silence = "st_pf_skad_radio_status_silence",
+	fixed_bone = "link"
+}
+
+local tracks = {}
+for i,entry in ipairs(pf_hf_radio_playlists.mix_2k7) do
+    tracks[i] = {sound=entry.sound, title=string.format("st_pf_skad_radio_track_%02d",i)}
+end
+
+-- Only the Skadovsk set can tune this station. Use the same save-owned
+-- story record as the shield, independent of the receiver's online lifetime.
+local gothic={}
+for i=1,19 do
+    gothic[i]={sound=string.format("pf_skad\\radio\\g%02d",i),
+        title=string.format("st_pf_skad_radio_gothic_track_%02d",i)}
+end
+
+local function completed()
+    return pf_skad_orders.shield_earned() and pf_skad_orders.state() or nil
+end
+
+function can_fix()
+    local s=completed()
+    return s~=nil and not s.radio
+end
+
+function resume_fix()
+    local s=completed()
+    return s~=nil and s.radio~=nil and not s.radio.finished
+end
+
+function can_switch()
+    local s=completed()
+    return s~=nil and s.radio~=nil and s.radio.finished==true
+end
+
+function knock()
+    local s=completed()
+    if s and not s.radio then
+        s.radio={gothic=true,pending=true}
+    end
+end
+
+function finish_fix()
+    if resume_fix() then pf_skad_orders.state().radio.finished=true end
+end
+
+function switch_station()
+    if not can_switch() then return end
+    local radio=pf_skad_orders.state().radio
+    radio.gothic=not radio.gothic
+    radio.pending=true
+end
+
+local impl = {}
+
+-- Each station has its own Yanov-style shuffle bag. The quest only
+-- selects the station. Both bags belong to this particular receiver.
+function impl.new_bag()
+    return {queue={}, cursor=1, last=0}
+end
+
+function impl.shuffle(bag, count)
+    local queue={}
+    for i=1,count do queue[i]=i end
+    for i=count,2,-1 do
+        local j=math.random(1,i)
+        queue[i],queue[j]=queue[j],queue[i]
+    end
+    if count>1 and queue[1]==bag.last then
+        local j=math.random(2,count)
+        queue[1],queue[j]=queue[j],queue[1]
+    end
+    bag.queue,bag.cursor=queue,1
+end
+
+function impl.playlist_index(self)
+    local bag=self.tracks==gothic and self.gothic_bag or self.mix_bag
+    local count=#self.tracks
+    if #bag.queue~=count or bag.cursor>count then impl.shuffle(bag,count) end
+    bag.last=bag.queue[bag.cursor]
+    bag.cursor=bag.cursor+1
+    return bag.last
+end
+
+function impl.write_bag(packet,bag)
+    packet:w_u8(#bag.queue)
+    packet:w_u8(bag.cursor)
+    packet:w_u8(bag.last)
+    for i=1,#bag.queue do packet:w_u8(bag.queue[i]) end
+end
+
+function impl.read_bag(reader,count)
+    local n,cursor,last=reader:r_u8(),reader:r_u8(),reader:r_u8()
+    local bag=impl.new_bag()
+    if last<=count then bag.last=last end
+    local valid=n==count and cursor>=1 and cursor<=count+1
+    local seen,queue={},{}
+    -- Always consume the stored length, including after a playlist update.
+    for i=1,n do
+        local id=reader:r_u8()
+        if id<1 or id>count or seen[id] then valid=false end
+        seen[id],queue[i]=true,id
+    end
+    if valid then bag.queue,bag.cursor=queue,cursor end
+    return bag
+end
+
+function impl.legacy_last(index,count)
+    if type(index)~="number" or index<1 or index>count then return 0 end
+    return (index-2)%count+1
+end
+
+function impl.migrate(self,radio)
+    -- v1 stored the next sequential index, not a random queue. Use
+    -- its predecessor to avoid immediately replaying the old song.
+    local old=self.legacy_index
+    if radio then
+        local mix,other=radio.next_2k7,radio.next_gothic
+        if radio.gothic and not radio.pending then
+            other=other or old
+        else
+            mix=mix or old
+        end
+        self.mix_bag.last=impl.legacy_last(mix,#tracks)
+        self.gothic_bag.last=impl.legacy_last(other,#gothic)
+        radio.next_2k7,radio.next_gothic=nil,nil
+    else
+        self.mix_bag.last=impl.legacy_last(old,#tracks)
+    end
+    self.legacy_index=nil
+end
+
+function impl.stop_sound(self)
+	if self.sound then
+		-- stop() is immediate (not deferred) and is safe even after the
+		-- sample reached its natural end. Always call it before dropping the handle.
+		self.sound:stop()
+		self.sound = nil
+	end
+end
+
+function impl.clear_music_duck(self)
+	if not self.music_duck_key or type(pf_copyright_music) ~= "table" then return end
+	if type(pf_copyright_music.clear_level_duck) == "function" then
+		pf_copyright_music.clear_level_duck(self.music_duck_key)
+	end
+end
+
+function impl.update_music_duck(self, distance_sqr)
+	if not self.music_duck_key or type(pf_copyright_music) ~= "table" then return end
+	if type(pf_copyright_music.set_media_active) ~= "function" then return end
+
+	-- Keep the station in control during its one-second gap between songs.
+	local radius = settings.sound_max_distance
+	pf_copyright_music.set_media_active(self.music_duck_key, self.powered and distance_sqr < radius * radius)
+end
+
+function impl.update_tip(self)
+	local tip_id = self.tracks==gothic and "st_pf_skad_radio_gothic_silence" or settings.status_silence
+
+	if not self.powered then
+		tip_id = self.tracks==gothic and "st_pf_skad_radio_gothic_off" or settings.status_off
+	elseif self.phase == "track" and self.current_track > 0 and self.tracks[self.current_track] then
+		tip_id = self.tracks[self.current_track].title
+	end
+
+	-- Pass a string-table ID, not a Lua-concatenated translation. The engine
+	-- then owns key-binding substitution, UTF-8 handling, line breaks and color.
+	self.object:set_tip_text(tip_id)
+end
+
+function impl.play_sound(self, path)
+	impl.stop_sound(self)
+
+	local sound = sound_object(path)
+	sound:play_at_pos(self.object, self.object:position(), 0, sound_object.s3d)
+	-- play_at_pos reloads OGG metadata, so runtime limits are applied afterwards.
+	sound.min_distance = settings.sound_min_distance
+	sound.max_distance = settings.sound_max_distance
+	sound.volume = settings.sound_volume
+	self.sound = sound
+end
+
+function impl.play_next_track(self)
+	local track_id = impl.playlist_index(self)
+	self.current_track = track_id
+	self.phase = "track"
+	self.silence_deadline_ms = 0
+	impl.play_sound(self, self.tracks[track_id].sound)
+	impl.update_tip(self)
+end
+
+function impl.begin_silence(self, now)
+	impl.stop_sound(self)
+	self.current_track = 0
+	self.phase = "silence"
+	self.silence_deadline_ms = now + settings.silence_ms
+	impl.update_tip(self)
+end
+
+function impl.ensure_fixed(self)
+	if self.physics_fixed then return true end
+
+	local shell = self.object:get_physics_shell()
+	if not shell then return false end
+	local element = shell:get_element_by_bone_name(settings.fixed_bone)
+	if not element then return false end
+
+	if not element:is_fixed() then element:fix() end
+	self.physics_fixed = true
+	return true
+end
+
+function impl.sync_station(self)
+    local s=completed()
+    local radio=s and s.radio
+    if self.legacy_index then impl.migrate(self,radio) end
+    self.tracks=radio and radio.gothic and gothic or tracks
+    if radio and radio.pending then
+        -- A physical knock or Beard tuning it also wakes a powered-off set.
+        radio.pending=nil
+        self.powered=true
+        impl.stop_sound(self)
+        self.phase="silence"
+        self.current_track=0
+        self.silence_deadline_ms=0
+        self.loaded=false
+        self.start_with_silence=false
+        self.runtime_ready=false
+    end
+end
+
+function impl.enter_far_state(self)
+	impl.stop_sound(self)
+	self.near = false
+	self.current_track = 0
+	self.phase = "far"
+	self.silence_deadline_ms = 0
+	impl.update_tip(self)
+end
+
+function impl.enter_off_state(self)
+	impl.stop_sound(self)
+	self.current_track = 0
+	self.phase = "off"
+	self.silence_deadline_ms = 0
+	impl.update_tip(self)
+end
+
+function impl.initialize_runtime(self, now, distance_sqr)
+
+	self.runtime_ready = true
+	self.near = distance_sqr <= settings.near_distance_sqr
+
+	if not self.powered then
+		impl.enter_off_state(self)
+	elseif not self.near then
+		impl.enter_far_state(self)
+	elseif self.loaded or self.start_with_silence then
+		-- A playhead cannot be restored by the Lua sound API. Continue after a
+		-- one-second silent gap and then play the next track. The same
+		-- transition is used if the player toggles the receiver before its
+		-- first scheduled update.
+		impl.begin_silence(self, now)
+	else
+		-- A newly created radio is already switched on and starts immediately.
+		impl.play_next_track(self)
+	end
+
+	self.loaded = false
+	self.start_with_silence = false
+end
+
+function impl.update_range(self, now, distance_sqr)
+	if self.near and distance_sqr >= settings.far_distance_sqr then
+		impl.enter_far_state(self)
+	elseif not self.near and distance_sqr <= settings.near_distance_sqr then
+		self.near = true
+		if self.powered then
+			-- Returning into the lamp-style lifecycle radius always advances.
+			impl.begin_silence(self, now)
+		else
+			impl.enter_off_state(self)
+		end
+	end
+end
+
+function impl.update_playback(self, now)
+	if self.phase == "track" then
+		if not self.sound or not self.sound:playing() then impl.begin_silence(self, now) end
+	elseif self.phase == "silence" then
+		if now >= self.silence_deadline_ms then impl.play_next_track(self) end
+	else
+		impl.begin_silence(self, now)
+	end
+end
+
+class "pf_skad_radio_binder" (object_binder)
+
+function pf_skad_radio_binder:__init(object) super(object)
+	self.powered = true
+	self.loaded = false
+	self.start_with_silence = false
+	self.runtime_ready = false
+	self.near = false
+	self.phase = "idle"
+	self.current_track = 0
+	self.tracks = tracks
+	self.mix_bag = impl.new_bag()
+	self.gothic_bag = impl.new_bag()
+	self.sound = nil
+	self.silence_deadline_ms = 0
+	self.next_update_ms = 0
+	self.physics_fixed = false
+	self.music_duck_key = nil
+end
+
+function pf_skad_radio_binder:net_spawn(data)
+	if not object_binder.net_spawn(self, data) then return false end
+	self.music_duck_key = "pf_skad_radio:" .. tostring(self.object:id())
+	impl.clear_music_duck(self)
+	self.object:set_nonscript_usable(false)
+	self.object:set_callback(callback.use_object, self.use_callback, self)
+	impl.ensure_fixed(self)
+	impl.update_tip(self)
+	return true
+end
+
+function pf_skad_radio_binder:net_destroy()
+	impl.clear_music_duck(self)
+	impl.stop_sound(self)
+	self.object:set_callback(callback.use_object, nil)
+	object_binder.net_destroy(self)
+end
+
+function pf_skad_radio_binder:update(delta)
+	object_binder.update(self, delta)
+	if not self.physics_fixed then impl.ensure_fixed(self) end
+
+	local now = time_global()
+	if now < self.next_update_ms then return end
+	if not db.actor then
+		-- A level transition can temporarily remove the actor before the
+		-- object's net_destroy. Do not retain a playing source in that window.
+		impl.clear_music_duck(self)
+		if self.runtime_ready and (self.near or self.sound) then impl.enter_far_state(self) end
+		self.next_update_ms = now + settings.far_poll_ms
+		return
+	end
+
+	local distance_sqr = self.object:position():distance_to_sqr(db.actor:position())
+	impl.sync_station(self)
+	if not self.runtime_ready then
+		impl.initialize_runtime(self, now, distance_sqr)
+	else
+		impl.update_range(self, now, distance_sqr)
+	end
+	impl.update_music_duck(self, distance_sqr)
+
+	if not self.near then
+		self.next_update_ms = now + settings.far_poll_ms
+		return
+	end
+
+	if not self.powered then
+		self.next_update_ms = now + settings.off_poll_ms
+		return
+	end
+
+	impl.update_playback(self, now)
+	self.next_update_ms = now + settings.active_poll_ms
+end
+
+function pf_skad_radio_binder:use_callback(object, who)
+	self.powered = not self.powered
+	local now = time_global()
+
+	if not self.powered then
+		impl.clear_music_duck(self)
+		impl.enter_off_state(self)
+	elseif self.runtime_ready and self.near then
+		-- Manual re-enable never resumes the interrupted track.
+
+		impl.begin_silence(self, time_global())
+	elseif self.runtime_ready then
+		impl.enter_far_state(self)
+	else
+		self.phase = "idle"
+		self.start_with_silence = true
+		impl.update_tip(self)
+	end
+
+	if self.powered and db.actor then
+		impl.update_music_duck(self, self.object:position():distance_to_sqr(db.actor:position()))
+	end
+	self.next_update_ms = now + settings.active_poll_ms
+end
+
+function pf_skad_radio_binder:net_save_relevant()
+	return true
+end
+
+function pf_skad_radio_binder:save(packet)
+	object_binder.save(self, packet)
+    -- If streamed out before the very first update, preserve the v1
+    -- cursor until the actor's saved station can be read.
+    packet:w_u8(self.legacy_index and 1 or settings.save_version)
+    packet:w_u8(self.powered and 1 or 0)
+    if self.legacy_index then
+        packet:w_u8(self.legacy_index)
+        return
+    end
+    impl.write_bag(packet,self.mix_bag)
+    impl.write_bag(packet,self.gothic_bag)
+end
+
+function pf_skad_radio_binder:load(reader)
+    impl.clear_music_duck(self)
+    object_binder.load(self, reader)
+    self.tracks = tracks
+    self.legacy_index = nil
+    self.powered = true
+    local version = reader:r_u8()
+    if version == settings.save_version then
+        self.powered = reader:r_u8() ~= 0
+        self.mix_bag = impl.read_bag(reader,#tracks)
+        self.gothic_bag = impl.read_bag(reader,#gothic)
+    else
+        self.mix_bag = impl.new_bag()
+        self.gothic_bag = impl.new_bag()
+        if version == 1 then
+            self.powered = reader:r_u8() ~= 0
+            self.legacy_index = reader:r_u8()
+        end
+    end
+	impl.stop_sound(self)
+	self.loaded = true
+	self.start_with_silence = true
+	self.runtime_ready = false
+	self.near = false
+	self.phase = self.powered and "idle" or "off"
+	self.current_track = 0
+	self.silence_deadline_ms = 0
+	self.next_update_ms = 0
+	self.physics_fixed = false
+	impl.update_tip(self)
+end
+
+function bind(object)
+	object:bind_object(pf_skad_radio_binder(object))
+end
