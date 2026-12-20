@@ -595,6 +595,7 @@ CUICellContainer::~CUICellContainer()
 
 bool CUICellContainer::AddSimilar(CUICellItem* itm)
 {
+	xrCriticalSectionGuard guard(csUi); // COP_ENGINE_PATCH: COP-ENG-327
 	if (!m_pParentDragDropList->IsGrouping())
 	{
 		return false;
@@ -638,6 +639,7 @@ CUICellItem* CUICellContainer::FindSimilar(CUICellItem* itm)
 
 void CUICellContainer::PlaceItemAtPos(CUICellItem* itm, Ivector2& cell_pos)
 {
+	xrCriticalSectionGuard guard(csUi); // COP_ENGINE_PATCH: COP-ENG-327
 	// A former hidden stack child becomes a fully initialized visible root.
 	itm->EnsureWidgets();
 	Ivector2 cs				= itm->GetGridSize();
@@ -686,18 +688,17 @@ void CUICellContainer::PlaceItemAtPos(CUICellItem* itm, Ivector2& cell_pos)
 
 CUICellItem* CUICellContainer::RemoveItem(CUICellItem* itm, bool force_root)
 {
+	// COP_ENGINE_PATCH: COP-ENG-327 - keep the root and all of its grid slots together.
+	xrCriticalSectionGuard guard(csUi);
+	for (WINDOW_LIST_it it = m_ChildWndList.begin(); m_ChildWndList.end() != it; ++it)
 	{
-		xrCriticalSectionGuard guard(csUi);
-		for (WINDOW_LIST_it it = m_ChildWndList.begin(); m_ChildWndList.end() != it; ++it)
-		{
-			CUICellItem* i = (CUICellItem*)(*it);
+		CUICellItem* i = (CUICellItem*)(*it);
 
-			if (i->HasChild(itm))
-			{
-				CUICellItem* iii = i->PopChild(itm);
-				R_ASSERT(0 == iii->ChildsCount());
-				return				iii;
-			}
+		if (i->HasChild(itm))
+		{
+			CUICellItem* iii = i->PopChild(itm);
+			R_ASSERT(0 == iii->ChildsCount());
+			return				iii;
 		}
 	}
 
@@ -830,6 +831,7 @@ void CUICellContainer::GetTexUVLT(Fvector2& uv, u32 col, u32 row, u8 select_mode
 
 void CUICellContainer::SetCellsCapacity(const Ivector2& c)
 {
+	xrCriticalSectionGuard guard(csUi); // COP_ENGINE_PATCH: COP-ENG-327
 	m_cellsCapacity				= c;
 	m_cells.resize				(c.x*c.y);
 	ReinitSize					();
@@ -912,6 +914,8 @@ bool CUICellContainer::ValidCell(const Ivector2& pos) const
 // FFx0001 add support ignore items by ids
 void CUICellContainer::ClearAll(bool bDestroy, xr_vector<u16> IgnoredItemsIds)
 {
+	// COP_ENGINE_PATCH: COP-ENG-327 - protect both cell references and child lifetime.
+	xrCriticalSectionGuard guard(csUi);
 	bool DeepSearch = false;
 	size_t cnt = IgnoredItemsIds.size();
 
@@ -948,23 +952,17 @@ void CUICellContainer::ClearAll(bool bDestroy, xr_vector<u16> IgnoredItemsIds)
 		}
 	}
 
-	xrCriticalSectionGuard guard(csUi);
-
-	auto it = m_ChildWndList.rbegin();
-
-	while (it != m_ChildWndList.rend())
+	// DetachChild erases from the vector and invalidates reverse iterators.
+	for (size_t index = m_ChildWndList.size(); index > 0; --index)
 	{
-		CUIWindow* w = *it;
-		CUICellItem* wc = w != nullptr ? w->ui_cast_cell_item() : nullptr;
-		VERIFY(!wc->IsAutoDelete());
-		
-		if (!wc) {
-			++it;
+		CUIWindow* w = m_ChildWndList[index - 1];
+		CUICellItem* wc = w ? w->ui_cast_cell_item() : nullptr;
+		if (!wc)
 			continue;
-		}
 
+		VERIFY(!wc->IsAutoDelete());
 		bool IsIgnored = false;
-		if (DeepSearch) {
+		if (DeepSearch && wc->m_pData) {
 			u16 ItemId = ((PIItem)(wc->m_pData))->object_id();
 			for (size_t i = 0; i < cnt; i++)
 			{
@@ -1002,8 +1000,6 @@ void CUICellContainer::ClearAll(bool bDestroy, xr_vector<u16> IgnoredItemsIds)
 				delete_data(wc);
 			}
 		}
-
-		++it;
 	}
 }
 
@@ -1024,6 +1020,10 @@ Ivector2 CUICellContainer::PickCell(const Fvector2& abs_pos)
 
 void CUICellContainer::Draw()
 {
+	// COP_ENGINE_PATCH: COP-ENG-327
+	// GetCellsInRange copies non-owning item pointers. Pin the grid and its
+	// children until the last virtual Draw, including the grid highlight pass.
+	xrCriticalSectionGuard guard(csUi);
 	Frect clientArea;
 	m_pParentDragDropList->GetClientArea(clientArea);
 
@@ -1138,6 +1138,7 @@ void CUICellContainer::Draw()
 		}
 	}
 
+	m_cells_to_draw.clear();
 	UI().PopScissor			();
 }
 

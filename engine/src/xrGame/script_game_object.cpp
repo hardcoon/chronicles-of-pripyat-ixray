@@ -983,6 +983,10 @@ bool CScriptGameObject::Use(CScriptGameObject* obj)
 		return ret;
 	}
 
+	// COP_ENGINE_PATCH: COP-ENG-327 - a detector can open a box from the scheduler.
+	// Serialize the whole menu rebuild with RenderUI after the object use callback.
+	extern xrCriticalSection ui_lock;
+	xrCriticalSectionGuard hudGuard(ui_lock);
 	CUIActorMenu& ActorMenu = CurrentGameUI()->ActorMenu();
 
 	if (CInventoryBox* pBox = object().cast_inventory_box())

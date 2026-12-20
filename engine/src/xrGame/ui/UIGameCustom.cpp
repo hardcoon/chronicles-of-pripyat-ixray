@@ -229,8 +229,13 @@ void CUIGameCustom::RemoveCustomStatic(LPCSTR id)
 	}
 }
 
+// COP_ENGINE_PATCH: COP-ENG-327 - the HUD lock in HUDManager.cpp also covers
+// RenderUI and OnFrameMT. The member ui_lock only protects custom statics.
+extern xrCriticalSection ui_lock;
+
 void CUIGameCustom::OnInventoryAction(PIItem item, u16 action_type)
 {
+	xrCriticalSectionGuard hudGuard(::ui_lock);
 	if ( m_ActorMenu->IsShown() )
 		m_ActorMenu->OnInventoryAction( item, action_type );
 }
@@ -242,6 +247,7 @@ extern CUISequencer* g_tutorial2;
 
 bool CUIGameCustom::ShowActorMenu()
 {
+	xrCriticalSectionGuard hudGuard(::ui_lock);
 	if ( m_ActorMenu->IsShown() )
 	{
 		m_ActorMenu->HideDialog();
@@ -272,6 +278,7 @@ bool CUIGameCustom::ShowActorMenu()
 
 void CUIGameCustom::HideActorMenu()
 {
+	xrCriticalSectionGuard hudGuard(::ui_lock);
 	if ( m_ActorMenu->IsShown() )
 	{
 		m_ActorMenu->HideDialog();
