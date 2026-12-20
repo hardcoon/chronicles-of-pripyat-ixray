@@ -1,5 +1,19 @@
 # Журнал локализации игровых файлов
 
+## 2026.12.20-dev.150
+
+<details>
+<summary>Файлы локализации — 2026.12.20-dev.150</summary>
+
+4 изменённых файла. Добавлена одна реплика Черепа в каждом языке.
+
+- M `ixr_addons/~pf-skad/configs/text/chs/st_pf_skadovsk.xml`
+- M `ixr_addons/~pf-skad/configs/text/eng/st_pf_skadovsk.xml`
+- M `ixr_addons/~pf-skad/configs/text/fra/st_pf_skadovsk.xml`
+- M `ixr_addons/~pf-skad/configs/text/rus/st_pf_skadovsk.xml`
+
+</details>
+
 ## 2026.12.20-dev.149
 
 <details>
