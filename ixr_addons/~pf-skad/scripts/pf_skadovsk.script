@@ -405,20 +405,34 @@ local function update()
     if runtime.friend_active then pf_skad_friend.update(runtime,now,pf_skad_sweep.bind) end
     if runtime.past_active then pf_skad_past.update(runtime,now,pf_skad_sweep.bind) end
     if runtime.walk_active then pf_skad_walk.update(runtime,now,pf_skad_sweep.bind) end
-    pf_skad_orders.update(now,runtime)
-    if runtime.has_room then pf_skad_room.advance(now) end
-    if runtime.front and runtime.formation then
-        if runtime.formation.front.leaving then pf_skad_front.return_home(runtime,now)
-        elseif runtime.formation.front.muster then pf_skad_muster.update(runtime,now)
-        else pf_skad_front.update(runtime,now,pf_skad_sweep.bind) end
+    -- Only Skull's paid, closed debrief completes the campaign. reset() drops
+    -- this reference on load, including when returning to an earlier save.
+    local orders=runtime.finished_orders
+    if not orders then
+        orders=pf_skad_orders.state()
+        local kit=orders and orders.kit
+        if kit and kit.phase=="done" then
+            runtime.finished_orders=orders
+            runtime.returned=kit.scene and kit.scene.front
+            runtime.front,runtime.formation=nil,nil
+            if orders.tower and orders.tower.phase~="done" then runtime.tower=orders.tower end
+        else
+            if orders then pf_skad_orders.update(now,runtime,orders) end
+            if runtime.has_room then pf_skad_room.advance(now) end
+            if runtime.front and runtime.formation then
+                if runtime.formation.front.leaving then pf_skad_front.return_home(runtime,now)
+                elseif runtime.formation.front.muster then pf_skad_muster.update(runtime,now)
+                else pf_skad_front.update(runtime,now,pf_skad_sweep.bind) end
+            end
+            -- The home teleport stops the score before the final conversation.
+            local scene=kit and kit.scene
+            local speaking=pf_skad_comms.update(scene and scene.front,now)
+            local ready=pf_skad_warehouse.score_ready(scene,runtime,now)
+            pf_skad_score.update(scene,now,ready,speaking)
+            pf_skad_warehouse.update_speech(runtime.formation,now)
+        end
     end
-    -- Use persistent quest state to stop the score at the home teleport.
-    local orders=pf_skad_orders.state()
-    local scene=orders and orders.kit and orders.kit.scene
-    local speaking=pf_skad_comms.update(scene and scene.front,now)
-    local ready=pf_skad_warehouse.score_ready(scene,runtime,now)
-    pf_skad_score.update(scene,now,ready,speaking)
-    pf_skad_warehouse.update_speech(runtime.formation,now)
+    if runtime.tower and runtime.tower.phase~="offer" then pf_skad_orders.update_tower(now,runtime) end
     if now<runtime.next_at then return end
     runtime.next_at = now+500
     if level.name()~="pripyat_full" then return end
@@ -451,14 +465,14 @@ local function update()
     local mission,private=false,false
     if step==6 then mission,private=pf_skad_past.station(sim,runtime,loading) end
     local outing=step==6 and pf_skad_walk.station(sim,runtime,loading)
-    runtime.formation=orders and orders.kit and orders.kit.scene
+    if not runtime.finished_orders then runtime.formation=orders and orders.kit and orders.kit.scene end
     local deployed=runtime.formation and runtime.formation.deployed
     local front=runtime.formation and runtime.formation.front
     if front and front.home then
         runtime.returned,runtime.formation,runtime.front=front,nil,nil
         deployed=false
-        pf_skad_front.check_leave(runtime,a,loading)
     end
+    if runtime.returned and not runtime.returned.changed then pf_skad_front.check_leave(runtime,a,loading) end
     local capture=deployed and runtime.formation.warehouse
     if capture and (capture.blast or capture.done) then
         pf_skad_front.deploy(runtime,sim,pin,now,loading)
@@ -586,7 +600,7 @@ local function update()
         end
     end
     if not loading then
-        pf_skad_sweep.sync_task(runtime.ids,step,loft)
+        pf_skad_sweep.sync_task(runtime.ids,step,loft,runtime)
         if loft then pf_skad_loft.after_task(sim) end
         -- Let the post bind promptly even on an old save without any residents.
         if runtime.gate_due and not runtime.slots[runtime.ids.pf_skad_kabanov]

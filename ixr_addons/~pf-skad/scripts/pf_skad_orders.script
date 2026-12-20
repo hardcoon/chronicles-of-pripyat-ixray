@@ -131,7 +131,31 @@ local function resident(ids,sec)
     if obj and obj:section_name()==sec then return obj.id end
 end
 
-function sync_task(ids,give)
+local function sync_tower(z,ids,give)
+    if not z or z.phase=="done" and rt.jobs.tower and rt.jobs.tower.key=="done" then return end
+    local p,at="back",ids.pf_skad_zulus_home
+    if z.phase=="offer" then p="desc"
+    elseif z.phase=="pick" then p,at="pick",z.id
+    elseif z.phase=="ammo" or z.phase=="pay" then p="pay"
+    elseif z.phase=="done" then p,at="done",nil end
+    sync(give,"tower",p,at)
+end
+
+-- Only independent jobs can still change after the campaign. Do not lose a
+-- pending artifact exchange if the inventory was full at the hand-in.
+function sync_followups(pending,ids,give)
+    local s=pending.orders
+    if pending.exchange then
+        if pf_skad_kit.camp_reward() then pending.exchange=nil end
+    end
+    if pending.tower then
+        sync_tower(pending.tower,ids,give)
+        if pending.tower.phase=="done" then pending.tower=nil end
+    end
+    if s.patrol then pf_skad_patrol.sync(s,ids.pf_skad_skull,rt.jobs) end
+end
+
+function sync_task(ids,give,runtime)
     local s=state()
     if not s or not s.tri then return end
     local tr=s.tri
@@ -149,13 +173,7 @@ function sync_task(ids,give)
     if tr=="novikov" or tr=="azot" then target=pf_skad_finders.mechanic(s,tr,target) end
     sync(give,"tri",phase,target,count)
     pf_skad_finders.retire(s,target)
-    local z=s.tower
-    local p,at="back",ids.pf_skad_zulus_home
-    if z.phase=="offer" then p="desc"
-    elseif z.phase=="pick" then p,at="pick",z.id
-    elseif z.phase=="ammo" or z.phase=="pay" then p="pay"
-    elseif z.phase=="done" then p,at="done",nil end
-    sync(give,"tower",p,at)
+    sync_tower(s.tower,ids,give)
     if s.kit then
         local k,earned=s.kit.phase,false
         local post=ids.pf_skad_kotov
@@ -194,12 +212,28 @@ function sync_task(ids,give)
         if earned then award_shield() end
         if k=="done" and s.patrol then pf_skad_patrol.sync(s,ids.pf_skad_skull,rt.jobs) end
         if scene then pf_skad_finders.bind_search(scene,anchor) end
+        if k=="done" then
+            local f=scene and scene.front
+            if f and runtime and (f.recheck or not f.combat_over) then pf_skad_front.stand_down(runtime,scene) end
+            local pending={orders=s}
+            pending.exchange=f and not f.art_reward and (f.art_section or f.radio or f.radio_pending)
+            if s.tower and s.tower.phase~="done" then pending.tower=s.tower end
+            return pending
+        end
     end
 end
 
-function update(now,runtime)
+function update_tower(now,runtime)
+    if now<rt.next_at then return end
+    rt.next_at=now+200
+    if not db.actor:alive() or device().precache_frame>0 or level.name()~="pripyat_full" or device():is_paused() then return end
+    pf_skad_tower.update(runtime.tower)
+    if runtime.tower.phase=="done" then runtime.tower=nil end
+end
+
+function update(now,runtime,s)
     if not db.actor:alive() or device().precache_frame>0 then return end
-    local s=state()
+    s=s or state()
     if not s or not s.tri then return end
     if s.kit then
         pf_skad_kit.update(s.kit,now,runtime)
@@ -215,5 +249,5 @@ function update(now,runtime)
     local dt=math.min(400,math.max(0,now-(rt.last or now)))
     rt.last=now
     pf_skad_finders.update(s,dt)
-    pf_skad_tower.update(s.tower)
+    if s.tower and s.tower.phase~="done" then pf_skad_tower.update(s.tower) end
 end
