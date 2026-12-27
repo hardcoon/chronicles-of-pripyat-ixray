@@ -1,0 +1,365 @@
+-- The window owns the controls and hit targets. All highlights are level models.
+-- All models live in the level. This window owns no game state or ALife IDs.
+local dialog
+local camera_a,camera_b=73310,73311
+local function tr(key) return game.translate_string("pf_tbl_"..key) end
+
+class "pf_tbl_window" (CUIScriptWnd)
+function pf_tbl_window:__init() super()
+    self:SetAutoDelete(false)
+    self:SetWndRect(Frect():set(0,0,1024,768))
+    local xml=CScriptXmlInit()
+    xml:ParseFile("ui_pf_table.xml")
+    xml:InitWindow("main",0,self)
+    self:SetWindowName("pf_tbl_match")
+    self.parts={}
+    self.fade=xml:InitStatic("main:fade",self)
+    self.fade:Enable(false)
+    -- Same vertical ramp as beacon travel. Keep the table usable without that addon.
+    local ramp="ui\\pf_travel_fade"
+    if getFS():exist("$game_textures$",ramp..".dds") then
+        self.fade:InitTexture(ramp)
+        self.fade:SetTextureRect(Frect():set(.5,.5,3.5,1023.5))
+    else
+        self.fade:SetTextureRect(Frect():set(510,664,514,767))
+    end
+    for _,id in ipairs({"title","players","turn","status","dice"}) do
+        self.parts[id]=xml:InitTextWnd("main:"..id,self)
+        self.parts[id]:Enable(false)
+    end
+    self.faces={}
+    for i=1,4 do
+        local face=xml:InitStatic("main:face",self)
+        face:Enable(false)
+        face:Show(false)
+        self.faces[i]=face
+    end
+    self.parts.panel=xml:InitStatic("main:panel",self)
+    self.parts.panel:Enable(false)
+    local function button(id)
+        local btn=xml:Init3tButton("main:"..id,self)
+        self.parts[id]=btn
+        self:Register(btn,id)
+        local event=id=="exit" and "close" or id=="action" and "button" or id
+        self:AddCallback(id,ui_events.BUTTON_CLICKED,function(w)
+            if w.dispatch then w.dispatch(event) end
+        end,self)
+    end
+    for _,id in ipairs({"exit","action","settings","style","color","side","auto","rug"}) do button(id) end
+    self.parts.confirm_panel=xml:InitStatic("main:confirm_panel",self)
+    self.parts.confirm_panel:Enable(false)
+    self.parts.question=xml:InitTextWnd("main:question",self)
+    self.parts.question:Enable(false)
+    button("resume")
+    button("leave")
+    self.parts.exit:SetText(tr("exit"))
+    self.curtain=xml:InitStatic("main:curtain",self)
+    self.curtain:Enable(false)
+    self.curtain:Show(false)
+end
+
+function pf_tbl_window:Layout(nardy,guest)
+    local v=device()
+    -- Centre the feathered background behind three or four settings rows.
+    local top=nardy and 412 or 458
+    if guest then
+        top=top-46
+        local y=nardy and 438 or 480
+        self.parts.rug:SetWndRect(Frect():set(742,y,1002,y+38))
+    end
+    self.parts.panel:SetWndRect(Frect():set(662,top,1082,nardy and 712 or 708))
+    local ratio=v.height/v.width
+    -- Frame the wider board on 4:3 / 5:4 screens.
+    local span=(nardy and 492 or 396)*ratio
+    self.lens=span<=318 and 44 or math.deg(2*math.atan(math.tan(math.rad(22))*span/318))
+    -- Begin lower than the travel map to keep the near row bright.
+    local ux,uy=1024/v.width,768/v.height
+    self.fade:SetWndRect(Frect():set(-ux,math.floor(v.height*2/3+.5)*uy,1024+ux,768+uy))
+end
+
+function pf_tbl_window:Players()
+    local label=self.parts.players
+    if self.mine=="" then label:SetText("");return end
+    local white,black=self.mine,self.theirs
+    if self.dark then white,black=black,white end
+    label:SetText(string.format(tr("tally"),white,black))
+end
+
+-- The two prompts share the same controls. Only an unfinished game can resume.
+function pf_tbl_window:Prompt(confirm,outcome)
+    local p=self.parts
+    self.confirm,self.result=confirm,outcome~=nil
+    local visible=confirm or self.result
+    if visible then
+        p.question:SetText(tr(outcome or "question"))
+        p.resume:SetText(tr(self.result and "again" or "resume"))
+        p.leave:SetText(tr(self.result and "finish" or "leave"))
+    end
+    for _,id in ipairs({"confirm_panel","question","resume","leave"}) do p[id]:Show(visible) end
+    for _,id in ipairs({"action","settings","exit"}) do p[id]:Enable(not visible) end
+    p.settings:Show(not self.result)
+    p.exit:Show(not self.result)
+end
+
+-- The same six tiles as the dice in the level. Fit up to four moves on a
+-- double, leaving the bottom row available for the bear-off button.
+function pf_tbl_window:Dice(values,button,ratio)
+    local n=values and #values or 0
+    local label=self.parts.dice
+    label:SetText(n>0 and tr("remain") or "")
+    local y=button=="off" and 688 or 724
+    local size,step=22,28
+    local left=512+(54-(step*n-6))*.5*ratio
+    if n>0 then
+        local edge=left-9*ratio
+        label:SetWndRect(Frect():set(edge-120,y-13,edge,y+13))
+    end
+    for i,face in ipairs(self.faces) do
+        if i<=n then
+            local slot=values[i]-1
+            local sx,sy=(slot%3)*256,512+math.floor(slot/3)*256
+            local x=left+(i-1)*step*ratio
+            face:SetTextureRect(Frect():set(sx+1,sy+1,sx+255,sy+255))
+            face:SetWndRect(Frect():set(x,y-size*.5,x+size*ratio,y+size*.5))
+        end
+        face:Show(i<=n)
+    end
+end
+
+function pf_tbl_window:Refresh(turn,status,white,black,dice,button,marks)
+    local p=self.parts
+    local result=button=="new"
+    if result or self.result then self:Prompt(false,result and status or nil) end
+    p.turn:SetText(result and "" or string.format(tr(turn),self.rival))
+    local detail=status=="pass" or status=="pass_bot"
+    p.status:SetText(detail and string.format(tr(status),self.rival) or "")
+    self.mine,self.theirs=white,black
+    self:Players()
+    local ratio=(4/3)*device().height/device().width
+    self:Dice(dice,button,ratio)
+    self.button=button
+    p.action:Show(button~=nil and not result)
+    if button and not result then p.action:SetText(tr("space").."    "..tr("button_"..button)) end
+    self.targets={}
+    for j,m in ipairs(marks) do
+        self.targets[j]={index=m.index,x=m.pos.x,y=m.pos.y,ratio=ratio}
+    end
+end
+
+function options(t,saved,key)
+    local p=dialog.parts
+    dialog.panel=t.panel==true
+    dialog.dark=t.preferred==-1
+    dialog:Players()
+    for _,id in ipairs({"panel","style","color","side"}) do p[id]:Show(dialog.panel) end
+    p.auto:Show(dialog.panel and t.nardy)
+    p.rug:Show(dialog.panel and t.guest~=nil)
+    if t.guest then p.rug:SetText(tr("rug_"..t.rug)) end
+    p.auto:SetText(tr(t.auto and "auto_on" or "auto_off"))
+    p.settings:SetText(tr(dialog.panel and "done" or "settings"))
+    p.style:SetText(tr(t.radiation and "style_rad" or "style_stars"))
+    p.color:SetText(tr("color_"..t.color))
+    p.side:SetText(tr(dialog.dark and "side_black" or "side_white"))
+    if saved==false then p[key]:SetText(tr("style_error")) end
+end
+
+function confirmation(visible)
+    dialog:Prompt(visible)
+end
+
+local function anchor(id,pos,look,lens)
+    local name=lens and "camera_effects\\pf_table_focus.anm" or "camera_effects\\pf_hf_campfire_view.anm"
+    local duration=level.add_cam_effector_at(name,id,false,"",pos,look)
+    assert(duration and duration>0,"camera unavailable")
+    if lens then assert(level.set_cam_effector_fov(id,lens),"lens unavailable") end
+end
+
+function shade(f)
+    f=math.max(0,math.min(1,f))
+    dialog.curtain:SetTextureColor(GetARGB(math.floor(255*f*f*(3-2*f)+.5),0,0,0))
+    dialog.curtain:Show(f>0)
+end
+
+local function hide_board()
+    dialog.fade:Show(false)
+    for _,part in pairs(dialog.parts) do part:Show(false) end
+    for _,face in ipairs(dialog.faces) do face:Show(false) end
+end
+
+function blackout()
+    if not dialog then dialog=pf_tbl_window() end
+    hide_board()
+    shade(0)
+    dialog:ShowDialog(true)
+end
+
+function withdraw()
+    hide_board()
+    dialog.camera=nil
+    level.remove_cam_effector_at(camera_a)
+    level.remove_cam_effector_at(camera_b)
+end
+
+function pf_tbl_window:Open(nardy,eye,aim,dispatch,rival,guest)
+    self.dispatch=dispatch
+    self.rival=guest and guest.name or game.translate_string("pf_rkt_"..rival.."_name")
+    self.keys={}
+    self:Layout(nardy,guest)
+    self.fade:Show(true)
+    for _,id in ipairs({"title","players","turn","status","dice"}) do self.parts[id]:Show(true) end
+    self.parts.title:SetText(tr(nardy and "nardy" or "checkers"))
+    self:Refresh("start","start","","",nil,nil,{})
+    local v=device()
+    self.camera={id=camera_a,start=vector():set(v.cam_pos),look=vector():set(v.cam_dir),
+        eye=eye,aim=aim,lens=self.lens,elapsed=0,frame=v.frame}
+    if guest then
+        self.camera.start,self.camera.look=guest.eye,guest.look
+        self.camera.intro=true
+    end
+    self.saved_slot=db.actor:active_slot()
+    self.actor_id=db.actor:id()
+    anchor(camera_a,self.camera.start,self.camera.look,false)
+    local hud=get_hud()
+    if hud then hud:HideActorMenu() end
+    level.show_weapon(false)
+    if self.saved_slot and self.saved_slot~=0 then db.actor:activate_slot(0) end
+    if not guest then self:ShowDialog(true) end
+end
+
+local function approach(cam,now)
+    if cam.settle then
+        if cam.cleanup then
+            level.remove_cam_effector_at(cam.cleanup)
+            cam.cleanup=nil
+        end
+        return now>=cam.settle
+    end
+    -- Alternate camera IDs because additions become active on the next frame.
+    cam.elapsed=cam.elapsed+math.max(0,math.min(50,now-(cam.last or now)))
+    cam.last=now
+    if cam.intro then shade(1-(cam.elapsed-80)/400) end
+    local f=math.max(0,math.min(1,cam.intro and (cam.elapsed-1350)/720 or cam.elapsed/480))
+    local t=f*f*(3-2*f)
+    local function mix(a,b) return a+(b-a)*t end
+    local a,b=cam.start,cam.eye
+    local pos=vector():set(mix(a.x,b.x),mix(a.y,b.y),mix(a.z,b.z))
+    local function heading(v) return math.atan2(v.x,v.z) end
+    local function pitch(v) return math.atan2(v.y,math.sqrt(v.x*v.x+v.z*v.z)) end
+    local yaw=heading(cam.look)
+    yaw=yaw+((heading(cam.aim)-yaw+math.pi)%(2*math.pi)-math.pi)*t
+    local p=mix(pitch(cam.look),pitch(cam.aim))
+    local look=vector():set(math.sin(yaw)*math.cos(p),math.sin(p),math.cos(yaw)*math.cos(p))
+    local prior=cam.id
+    cam.id=prior==camera_a and camera_b or camera_a
+    anchor(cam.id,pos,look,f>=1 and cam.lens)
+    if f>=1 then
+        cam.cleanup=prior
+        cam.settle=now+470
+    end
+    return false
+end
+
+function pf_tbl_window:Update()
+    CUIScriptWnd.Update(self)
+    local cam=self.camera
+    if not self.dispatch or not cam or cam.frame==device().frame then return end
+    cam.frame=device().frame
+    local now=time_global()
+    if not cam.ready then
+        local ok,ready=pcall(approach,cam,now)
+        if not ok then self.dispatch("error",ready);return end
+        if not ready then return end
+        cam.ready=true
+        if cam.intro then
+            self.fade:Show(true)
+            for _,id in ipairs({"title","players","turn","status","dice","settings","exit"}) do
+                self.parts[id]:Show(true)
+            end
+        end
+    end
+    self.dispatch("tick",now)
+end
+
+function pf_tbl_window:Click(p)
+    -- A mouse press bound to a footer button must not deselect a piece.
+    if self.panel or self.confirm or self.result then return end
+    if p.y>=705 and p.y<=743 and p.x>=728 then return end
+    if self.button=="roll" then
+        self.dispatch("button")
+        return
+    end
+    -- A target on a tall stack can be a few pixels above its footprint.
+    local nearest,limit=nil,27*27
+    for _,m in ipairs(self.targets) do
+        local distance=((p.x-m.x)/m.ratio)^2+(p.y-m.y)^2
+        if distance<limit then nearest,limit=m.index,distance end
+    end
+    if nearest then self.dispatch("square",nearest);return end
+    self.dispatch("pick",p)
+end
+
+function pf_tbl_window:OnKeyboard(key,action)
+    if not self.dispatch then return true end
+    if action==ui_events.WINDOW_KEY_RELEASED then self.keys[key]=nil;return true end
+    -- The footer's native buttons can consume the release after a board click.
+    if key==DIK_keys.MOUSE_1 and action==ui_events.WINDOW_KEY_PRESSED then
+        self:Click(GetCursorPosition())
+        return true
+    end
+    if action~=ui_events.WINDOW_KEY_PRESSED or self.keys[key] then return true end
+    self.keys[key]=true
+    if key==DIK_keys.DIK_ESCAPE or dik_to_bind(key)==key_bindings.kQUIT then
+        self.dispatch("close")
+    elseif key==DIK_keys.MOUSE_2 then self.dispatch("clear")
+    elseif key==DIK_keys.DIK_SPACE and self.button then self.dispatch("button") end
+    return true
+end
+
+function open(nardy,eye,aim,dispatch,rival,t)
+    if not dialog then dialog=pf_tbl_window() end
+    dialog:Open(nardy,eye,aim,dispatch,rival,t.guest)
+    options(t)
+    confirmation(false)
+    if t.guest then hide_board() end
+end
+
+function shown()
+    local receiver=level.main_input_receiver()
+    return dialog and dialog:IsShown() and receiver and receiver:WindowName()=="pf_tbl_match"
+end
+
+function refresh(t,status,button,marks)
+    local s=t.state
+    local white,black,dice=0,0,nil
+    if t.nardy then
+        white,black=s.off[1],s.off[-1]
+        if #s.dice>0 and not t.rolling and not s.winner then dice=s.dice end
+    else
+        for _,n in ipairs(s.board) do
+            if n>0 then white=white+1 elseif n<0 then black=black+1 end
+        end
+    end
+    local turn=s.winner and "end" or status=="open" and "first" or
+        status=="rolling" and "rolling" or s.turn==1 and "moving" or "thinking"
+    dialog:Refresh(turn,status,white,black,dice,button,marks)
+end
+
+function close(unloading)
+    if not dialog then return end
+    local opened=dialog.dispatch~=nil
+    dialog.dispatch=nil
+    dialog.camera=nil
+    dialog.targets={}
+    if dialog:IsShown() then dialog:HideDialog() end
+    dialog.curtain:Show(false)
+    if unloading or not opened then return end
+    level.remove_cam_effector_at(camera_a)
+    level.remove_cam_effector_at(camera_b)
+    local slot=dialog.saved_slot
+    if db.actor and db.actor:id()==dialog.actor_id then
+        level.show_weapon(true)
+        if db.actor:alive() and slot and slot~=0 and db.actor:item_in_slot(slot) then
+            db.actor:activate_slot(slot)
+        end
+    end
+end

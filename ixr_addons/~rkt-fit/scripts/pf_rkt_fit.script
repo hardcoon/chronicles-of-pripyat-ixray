@@ -1,0 +1,254 @@
+-- The Raketa test cast owns static seats. Do not start the quest animation's
+-- entry, wake-up event or exit when replaying Senka's idle at a fixed point.
+local function register_pose()
+    local graphs = state_mgr_animation_list.animations
+    local states = state_lib.states
+    pf_rkt_guests.register_poses(graphs, states)
+    graphs.pf_rkt_senka = {
+        prop = {maxidle=1, sumidle=1, rnd=100, moving=false},
+        idle = {[0]="zat_b3_tech_drunk_idle"}
+    }
+    states.pf_rkt_senka = {
+        weapon="none", movement=move.stand, mental=anim.free,
+        bodystate=move.standing, animation="pf_rkt_senka"
+    }
+end
+
+local function static_seat(r)
+    return r and r.scene_static_owner and not r.pending_delete and not r.route
+        and r.level == "pripyat_full"
+        and type(r.label) == "string" and string.sub(r.label,1,7) == "raketa_"
+end
+
+local function occupies_point(npc)
+    if not npc or level.name() ~= "pripyat_full" or not npc:alive() then return false end
+    local id = npc:id()
+    local storage = db.storage[id]
+    if storage and storage.raketa_occupied then return true end
+
+    -- Read only. Do not initialize the NPC editor in ordinary saves.
+    local root = alife_storage_manager.get_state()
+    local editor = root and root.pf_npc_editor
+    local r = editor and editor.npcs and editor.npcs[tostring(id)]
+    return static_seat(r) and r.wrapper == npc:section()
+end
+
+local function inside(n)
+    local p=n:position()
+    return (p.x-934.5)^2+(p.y+5.366)^2+(p.z+161)^2<=2500
+end
+-- xr_motivator refreshes this flag from the active scheme on every update.
+-- Keep it local to the occupied object; the same section is used elsewhere.
+local normal_protection=stalker_generic.is_need_invulnerability
+stalker_generic.is_need_invulnerability=function(npc)
+    if occupies_point(npc) then return true end
+    return normal_protection(npc)
+end
+-- Scope the ceasefire to this base. Neither faction nor personal goodwill changes.
+local normal_enemy=xr_combat_ignore.is_enemy
+xr_combat_ignore.is_enemy=function(n,enemy,...)
+    if n and enemy and level.name()=="pripyat_full" and pf_rkt_visits.open() then
+        if occupies_point(n) or occupies_point(enemy) then return false end
+        if inside(n) and inside(enemy) and IsStalker(n) and (enemy==db.actor or IsStalker(enemy)) then return false end
+    end
+    return normal_enemy(n,enemy,...)
+end
+
+local function dark(npc)
+    local torch = npc:object("device_torch")
+    if not torch then return end
+    if torch:torch_enabled() then torch:enable_torch(false) end
+    if torch:attachable_item_enabled() then torch:enable_attachable_item(false) end
+end
+
+-- xr_motivator calls this at spawn and again at night. Keep inventory intact.
+local normal_light = sr_light.check_light
+sr_light.check_light = function(npc)
+    if occupies_point(npc) then return dark(npc) end
+    return normal_light(npc)
+end
+
+-- For non-editor residents, bind again on going online, release on departure.
+-- db.storage belongs to this online instance and does not outlive its ID.
+function set_occupied(npc, occupied)
+    local storage = npc and db.storage[npc:id()]
+    if not storage or level.name() ~= "pripyat_full" then return false end
+    if not level.set_scene_occupant(npc,occupied==true) then return false end
+    storage.raketa_occupied = occupied or nil
+    sr_light.check_light(npc)
+    return true
+end
+
+-- On load, GOAP can settle with the head facing the target but the body
+-- still angled across the seat. A direct look inside the torso limits only
+-- moves the head. Start a turn, then restore the seat heading as soon as the
+-- body moves. Never move a seat, restart an idle or own an editing session.
+local function align_seat(api, npc, r, now)
+    local storage = db.storage[r.id]
+    if not storage then return end
+    local turn = storage.rkt_align
+    local d = npc:direction()
+    local x,z = math.sin(r.yaw), math.cos(r.yaw)
+    local dot = d.x*x + d.z*z
+    if turn and turn.yaw ~= r.yaw then turn = nil; storage.rkt_align = nil end
+    if not (turn and turn.start) and dot >= .9998 then
+        storage.rkt_align = nil
+        return
+    end
+    if not (r.key and pf_rkt_people.ready(npc) or api.ready_remark_object(npc,true)) or state_mgr.get_state(npc) ~= r.state
+        or npc:best_enemy() or npc:best_danger() then
+        storage.rkt_align = nil
+        return
+    end
+    if not turn then
+        -- Allow the normal entry/turn to finish first.
+        storage.rkt_align = {yaw=r.yaw, retry=now+900, attempts=0}
+        return true
+    end
+    if turn.start then
+        local moved = turn.x*d.x + turn.z*d.z < .99995
+        if not moved and now-turn.start < 800 and dot < .9998 then
+            api.command_placement_direction(npc, storage, turn.aim)
+        else
+            api.command_placement_direction(npc, storage, r.yaw)
+            turn.start, turn.retry = nil, now+800
+        end
+        return true
+    end
+    if turn.attempts >= 3 then return end
+    if now >= turn.retry then
+        turn.attempts = turn.attempts+1
+        turn.x,turn.z,turn.start = d.x,d.z,now
+        -- 110 degrees exceeds both stock torso limits (90 and 60).
+        local step = x*d.z-z*d.x > 0 and 1.92 or -1.92
+        turn.aim = dot < -.3 and r.yaw or api.direction_yaw(d)+step
+        api.command_placement_direction(npc, storage, turn.aim)
+    end
+    return true
+end
+
+local function silent_seat(r)
+    return r.label == "raketa_roof" or r.label == "raketa_26"
+        or r.label == "raketa_13" or r.label == "raketa_21"
+        or r.state == "pf_rkt_sleep" or r.state == "sleep" or r.state == "pf_rkt_senka"
+end
+
+-- Sound masks live on the client object. A new online instance has fresh storage.
+local function quiet_seat(npc, r)
+    local storage = db.storage[r.id]
+    if not storage then return end
+    local mute = silent_seat(r)
+    if mute and not storage.rkt_silent then
+        npc:set_sound_mask(4294967295)
+        storage.rkt_silent = true
+    elseif not mute and storage.rkt_silent then
+        npc:set_sound_mask(0)
+        storage.rkt_silent = nil
+    end
+end
+
+-- Scope zero in the STCoP SVD list is PSO-1M2. Attach the actual item
+-- before handing the weapon to the stock binocular (strapped) state.
+-- Pending server IDs cover the gap between creation and inventory delivery.
+local function watch_roof(npc,r,now)
+    local storage = db.storage[r.id]
+    if not storage or storage.rkt_watch == true or device().precache_frame > 0 then return end
+    local pending = storage.rkt_watch or {}
+    storage.rkt_watch = pending
+    local sim = alife()
+    local function get(section)
+        local item = npc:object(section)
+        if item then return item end
+        local se = pending[section] and sim:object(pending[section])
+        if not se or se.parent_id ~= r.id or se:section_name() ~= section then
+            se = sim:create(section,npc:position(),npc:level_vertex_id(),npc:game_vertex_id(),r.id)
+            pending[section] = se and se.id
+        end
+    end
+    local glass = get("wpn_binoc")
+    local rifle = get("wpn_svd")
+    local ammo = get("ammo_7.62x54_7h1")
+    if rifle and not rifle:weapon_is_scope() then
+        local scope = get("pso1m2")
+        if scope then rifle:weapon_addon_attach(scope) end
+    end
+    if not glass or not rifle or not ammo or not rifle:weapon_is_scope() then return true end
+    if r.state == "guard" then
+        r.state = pf_rkt_zones.posts.roof[2]
+        pf_npc_editor.scene_invalidate(r.id)
+    end
+    -- A saved post can resume straight in the idle loop, skipping the draw action.
+    if state_mgr.get_state(npc) ~= "binocular" or not npc:weapon_strapped() then return end
+    if not glass:attachable_item_enabled() then
+        pending.draw = pending.draw or now+2400
+        if now < pending.draw then return end
+        glass:enable_attachable_item(true)
+    end
+    storage.rkt_watch = true
+end
+
+local function check_seats(now)
+    if level.name() ~= "pripyat_full" then return end
+    local root = alife_storage_manager.get_state()
+    local editor = root and root.pf_npc_editor
+    if not editor or not editor.npcs then return end
+    local owner=editor
+    editor=pf_rkt_visits.scene(owner)
+    local visit = pf_rkt_guests.update(editor, db.actor:position(), static_seat)
+    owner.rkt_bar_visit=editor.rkt_bar_visit
+    local active
+    for _,r in pairs(editor.npcs) do
+        if static_seat(r) and r.id and r.yaw then
+            local npc = level.object_by_id(r.id)
+            if npc and npc:alive() and npc:section() == r.wrapper then
+                local api = pf_npc_editor.scene_api()
+                -- Apply the contact mask to the current controller, including
+                -- a newly online resident or a model replaced in the same slot.
+                level.set_scene_occupant(npc,true)
+                if r.label=="raketa_m" and math.abs(r.z+163.35641)<0.001 then
+                    r.z=pf_rkt_zones.posts.m[5]
+                    api.pin_server_record(alife():object(r.id),r)
+                    pf_npc_editor.scene_invalidate(r.id)
+                end
+                if visit then pf_rkt_guests.apply(visit, r, api, npc) end
+                if r.key then pf_rkt_people.pose(r,npc,api) end
+                local st=db.storage[r.id]
+                if st and r.rkt_extra then
+                    pf_rkt_board_dialog.bind_guest(npc,st.meet,not silent_seat(r))
+                end
+                if st and not npc:invulnerable() then
+                    npc:invulnerable(true)
+                    st.rkt_protected=true
+                end
+                quiet_seat(npc, r)
+                if r.label=="raketa_roof" and watch_roof(npc,r,now) then active = true end
+                if api.scene_target_id == r.id then
+                    if db.storage[r.id] then db.storage[r.id].rkt_align = nil end
+                elseif align_seat(api,npc,r,now) then
+                    active = true
+                end
+            end
+        end
+    end
+    pf_rkt_voices.update(now, editor, static_seat)
+    return active
+end
+
+-- Scenario graphs load quest effects that need a live game level.
+local registered, next_check = false, 0
+RegisterScriptCallback("load", function()
+    registered, next_check = false, 0
+    pf_rkt_voices.reset()
+end)
+RegisterScriptCallback("update", function()
+    if not db.actor or not alife() then return end
+    if not registered then
+        register_pose()
+        registered = true
+    end
+    local now = time_global()
+    pf_rkt_voices.update_faces()
+    if now >= next_check then
+        next_check = now + (check_seats(now) and 65 or 1000)
+    end
+end)

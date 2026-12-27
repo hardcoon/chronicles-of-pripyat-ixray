@@ -1,0 +1,90 @@
+-- The active bartender owns the counter. Everyone else needs a guest table.
+local vendors={barman=true,holod=true,ashot=true}
+
+-- Only the Raketa seating controller calls this for its static guests.
+-- Leave their trade, animation and shared editor scheme untouched.
+function bind_guest(npc,meet,awake)
+    if not meet or not meet.meet_set or not meet.meet_manager or
+        device().precache_frame>0 or npc:is_talking() then return end
+    local original=meet.rkt_board
+    if original and original.bound~=meet.use then
+        -- A new scheme has replaced these condition lists.
+        original=nil
+        meet.rkt_board=nil
+    end
+    -- Board ownership controls the game offer inside the greeting.
+    local root=alife_storage_manager.get_state()
+    if awake and pf_rkt_zones.open_for_guests(root and root.pf_rkt_stages)
+        and not xr_wounded.is_wounded(npc) then
+        if original then return end
+        local function cond(key,value)
+            return xr_logic.parse_condlist(npc,"meet@pf_npc_editor",key,value)
+        end
+        local use=cond("use","true")
+        meet.rkt_board={bound=use,use=meet.use,allow=meet.allow_break,
+            dialog=meet.meet_dialog,sound=meet.snd_on_use}
+        meet.use=use
+        meet.meet_dialog=cond("meet_dialog","pf_rkt_guest_dialog")
+        meet.snd_on_use=cond("snd_on_use","nil")
+        meet.allow_break=cond("allow_break","true")
+    elseif original then
+        meet.use,meet.allow_break=original.use,original.allow
+        meet.meet_dialog,meet.snd_on_use=original.dialog,original.sound
+        meet.rkt_board=nil
+        if not original.dialog then
+            meet.meet_manager.startdialog=nil
+            npc:restore_default_start_dialog()
+        end
+    else return end
+    meet.meet_manager:update()
+    xr_meet.process_npc_usability(npc)
+end
+
+local function opponent(a,b,topic)
+    local actor=db.actor
+    if not actor or not a or not b then return end
+    local id=actor:id()
+    local npc=a:id()==id and b or b:id()==id and a
+    if not npc or npc:id()==id or not npc:alive() then return end
+    local section=npc:section()
+    if section=="pf_rkt_vendor" then
+        if topic then return end
+        local root=alife_storage_manager.get_state()
+        local data=root and root.pf_rkt_stages
+        if not data or not data.done or (data.done.board or 0)<1 then return end
+        local key=data.bartender
+        local ids=vendors[key] and data.ids and data.ids[key]
+        if ids and npc:id()==ids[1] then return npc,key end
+        return
+    end
+    -- Their own greeting already offers the game. Never offer it twice.
+    local st=topic and db.storage[npc:id()]
+    if st and st.meet and st.meet.rkt_board then return end
+    if topic and (section=="pf_rkt_mech" or section:match("^pf_pa_s_")
+        or section:match("^pf_paq_") or section:match("^pf_irc_npc_")) then return end
+    if pf_table_guest.available(actor,npc) then return npc,"guest" end
+end
+
+function available(a,b)
+    return opponent(a,b,false)~=nil
+end
+
+function topic_available(a,b)
+    return opponent(a,b,true)~=nil
+end
+
+-- Recheck on selection. The following XML action closes the conversation.
+local function choose(a,b,dialog,start)
+    local npc,key=opponent(a,b,dialog=="pf_rkt_board_topic")
+    if npc and db.actor:is_talking() and npc:is_talking() then
+        start(db.actor,npc,key)
+    end
+end
+
+function checkers(a,b,dialog)
+    choose(a,b,dialog,pf_table_game.start_checkers)
+end
+
+function nardy(a,b,dialog)
+    choose(a,b,dialog,pf_table_game.start_nardy)
+end

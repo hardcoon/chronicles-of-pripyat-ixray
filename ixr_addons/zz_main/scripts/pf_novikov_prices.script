@@ -1,8 +1,8 @@
--- Novikov and the Pripyat Full Nitro use explicit linear repair coefficients.
+-- Local profiles share the native service callbacks and linear repair formula.
 -- The stock inventory_upgrades module mixes its shared percentage with global
 -- inflation, reputation and skill factors. Its public callbacks are wrapped
 -- before the engine caches upgrade functors, but change behavior only while
--- one of these two mechanic windows is active.
+-- one of these mechanic windows is active.
 
 local PROFILES = {
 	novikov = {
@@ -18,6 +18,11 @@ local PROFILES = {
 	}
 }
 
+PROFILES.raketa = {
+    mechanic = "pf_rkt_mech",
+    repair_coefficient = PROFILES.nitro.repair_coefficient * 0.8
+}
+
 local state = {
 	discount = 1.0,
 	installed = false,
@@ -28,11 +33,41 @@ local state = {
 local function profile_for(mechanic)
 	if mechanic == PROFILES.novikov.mechanic then return PROFILES.novikov end
 	if mechanic == PROFILES.nitro.mechanic then return PROFILES.nitro end
+    if mechanic == PROFILES.raketa.mechanic then return PROFILES.raketa end
 	return nil
 end
 
-local function is_novikov()
-	return state.profile == PROFILES.novikov
+local function workshop_level()
+    local root=alife_storage_manager.get_state()
+    local d=root and root.pf_rkt_stages and root.pf_rkt_stages.done
+    return d and d.hire and d.gear or 0
+end
+
+-- Read the live equipment table. Reuse its rank mapping without granting
+-- Novikov's research flags, or requiring them for an independent workshop.
+local ranks, source, costs = {}, nil, nil
+local function locked(section)
+    if state.profile ~= PROFILES.raketa then return end
+    local rank=ranks[section]
+    if not rank then
+        source=source or ini_file([[misc\stalkers_upgrade_info.ltx]])
+        local key="pf_bunker_novikov_upgr"
+        local rule=source:line_exist(key,section) and source:r_string(key,section)
+        rank=rule and tonumber(rule:match("pf_novikov_upgrade_rank_([123])_unlocked")) or 4
+        -- The rank table also lists suits not included in item_upgrades.
+        costs=costs or ini_file("item_upgrades.ltx")
+        if not costs:section_exist(section) or not costs:line_exist(section,"cost") then rank=4 end
+        ranks[section]=rank
+    end
+    if rank>workshop_level() then return rank end
+end
+
+local function multiplier()
+    if state.profile == PROFILES.raketa then
+        local discount=xr_conditions.counter_equal(db.actor,nil,{"jup_b1_sci_task_controller_count",4}) and .75 or 1
+        return PROFILES.novikov.upgrade_multiplier * .8 * discount
+    end
+    if state.profile == PROFILES.novikov then return PROFILES.novikov.upgrade_multiplier end
 end
 
 local function is_nitro()
@@ -99,33 +134,47 @@ local function install()
 
 	inventory_upgrades.precondition_functor_a = function(...)
 		if is_nitro() then return 1 end
-		if not is_novikov() then return original.precondition_functor_a(...) end
-		return with_price_multiplier(PROFILES.novikov.upgrade_multiplier, original.precondition_functor_a, ...)
+		if locked(select(2,...)) then return 2 end
+        local factor=multiplier()
+        if not factor then return original.precondition_functor_a(...) end
+        return with_price_multiplier(factor, original.precondition_functor_a, ...)
 	end
 	inventory_upgrades.effect_functor_a = function(...)
 		if is_nitro() then return end
-		if not is_novikov() then return original.effect_functor_a(...) end
-		return with_price_multiplier(PROFILES.novikov.upgrade_multiplier, original.effect_functor_a, ...)
+		if select(3,...)==0 and locked(select(2,...)) then return end
+        local factor=multiplier()
+        if not factor then return original.effect_functor_a(...) end
+        return with_price_multiplier(factor, original.effect_functor_a, ...)
 	end
 	inventory_upgrades.get_upgrade_cost = function(...)
 		if is_nitro() then return " " end
-		if not is_novikov() then return original.get_upgrade_cost(...) end
-		return with_price_multiplier(PROFILES.novikov.upgrade_multiplier, original.get_upgrade_cost, ...)
+		if locked(...)==4 then return " " end
+        local factor=multiplier()
+        if not factor then return original.get_upgrade_cost(...) end
+        return with_price_multiplier(factor, original.get_upgrade_cost, ...)
 	end
 	inventory_upgrades.prereq_functor_a = function(...)
 		if is_nitro() then return "" end
-		if not is_novikov() then return original.prereq_functor_a(...) end
-		return with_price_multiplier(PROFILES.novikov.upgrade_multiplier, original.prereq_functor_a, ...)
+		local rank=locked(select(2,...))
+        if rank then
+            if rank>3 then return game.translate_string("pf_rkt_step_locked") end
+            return game.translate_string("pf_rkt_sale_need").." "..rank
+        end
+        local factor=multiplier()
+        if not factor then return original.prereq_functor_a(...) end
+        return with_price_multiplier(factor, original.prereq_functor_a, ...)
 	end
 	inventory_upgrades.can_upgrade_item = function(item_name, mechanic, ...)
 		local profile = select_profile(mechanic)
-		if profile == PROFILES.nitro then return false end
+		if profile == PROFILES.nitro or (profile == PROFILES.raketa and
+                (workshop_level()==0 or item_name:match("^wpn_"))) then return false end
 		return original.can_upgrade_item(item_name, mechanic, ...)
 	end
 	if original.can_upgrade_item2 then
 		inventory_upgrades.can_upgrade_item2 = function(item_name, mechanic, ...)
 			local profile = select_profile(mechanic)
-			if profile == PROFILES.nitro then return false end
+			if profile == PROFILES.nitro or (profile == PROFILES.raketa and
+                (workshop_level()==0 or item_name:match("^wpn_"))) then return false end
 			return original.can_upgrade_item2(item_name, mechanic, ...)
 		end
 	end

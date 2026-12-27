@@ -1,0 +1,642 @@
+-- Per-save membership. Each party holds its whole capacity from departure;
+-- only seated members own transforms. The clock below is in game seconds.
+local rt={}
+local function now() return math.max(0,game.get_game_time():diffSec(level.get_start_time())) end
+local function admitted(b,f)
+    local factions=pf_rkt_zones.guest_factions[b]
+    return factions and (f=="stalker" or factions[f]==true)
+end
+local function busy(m)
+    local se=pf_rkt_people.object(m)
+    if not se or not se.online then return false end
+    local n=pf_rkt_people.client(m)
+    return not n or n:is_talking() or n:best_enemy() or xr_wounded.is_wounded(n)
+end
+local function storm()
+    return surge_manager.is_started() or (psi_storm_manager and psi_storm_manager.is_started and psi_storm_manager.is_started())
+end
+local function record(m,ctx)
+    local r=ctx.slots[m.key]
+    if r and r.id==m.id and r.name==m.name and r.section==m.wrapper and r.quest_life==m.life
+        and r.irc_identity==m.identity and r.irc_life==m.irc_life then return r end
+end
+local function member(r,k,se)
+    return {key=k,id=r.id,name=r.name,wrapper=r.section,life=r.quest_life,identity=r.irc_identity,
+        irc_life=r.irc_life,faction=se:community(),rkt_voice=r.rkt_voice}
+end
+local function is_open()
+    local a=alife_storage_manager.get_state()
+    local st=a and a.pf_rkt_stages
+    if pf_rkt_zones.open_for_guests(st) then return st end
+end
+function reset() rt={} end
+function open() return rt.st~=nil end
+
+local function places(st)
+    local list={}
+    for _,v in ipairs(pf_rkt_seats.places) do
+        if (st.done[v[1]] or 0)>0 then list[#list+1]=v end
+    end
+    return list,#list
+end
+-- Plan readout. Purchased capacity changes immediately, before the next
+-- simulation tick. Only guests who arrived and still own a seat count.
+function seat_counts()
+    local root=alife_storage_manager.get_state()
+    local st=root and root.pf_rkt_stages
+    if not (st and st.done) then return 0,0 end
+    local _,capacity=places(st)
+    local s=root.pf_rkt_visits
+    if not (s and s.parties and pf_rkt_zones.open_for_guests(st)) then return 0,capacity end
+    local occupied=0
+    for _,v in pairs(s.parties) do
+        if v.since then
+            for _,m in ipairs(v.people) do
+                if m.label and st.done[m.zone] and pf_rkt_people.object(m) then occupied=occupied+1 end
+            end
+        end
+    end
+    return occupied,capacity
+end
+
+local function members(s)
+    local all={}
+    for _,v in pairs(s.parties) do
+        for _,m in ipairs(v.people) do
+            if m.label then all[#all+1]=m end
+        end
+    end
+    return all
+end
+local function free(s,st,skip)
+    local used={}
+    for _,v in pairs(s.parties) do
+        for _,m in ipairs(v.people) do
+            local seat=m.label or m.reserved
+            if seat and not (skip and skip[m.id]) then used[seat]=true end
+        end
+    end
+    local list={}
+    for _,p in ipairs(places(st)) do
+        if not used[p[2]] then list[#list+1]=p end
+    end
+    return list
+end
+local function draw(list,old)
+    local pool={}
+    for i,place in ipairs(list) do
+        if place[2]~=old then pool[#pool+1]=i end
+    end
+    if #pool==0 and old then return draw(list) end
+    if #pool==0 then return end
+    return table.remove(list,pool[math.random(#pool)])
+end
+
+function status()
+    local s=rt.s
+    local t={capacity=rt.capacity or 0,occupied=0,travelling=0,irc=0,permanent=0,extras=0,loners=0}
+    for _,v in pairs(s and s.parties or {}) do
+        local n=#v.people
+        if v.irc then t.irc=t.irc+n end
+        if v.since and v.invited then t.permanent=t.permanent+n end
+        if v.extra then t.extras=t.extras+n end
+        for _,m in ipairs(v.people) do
+            if m.label then t.occupied=t.occupied+1 else t.travelling=t.travelling+1 end
+            if m.faction=="stalker" then t.loners=t.loners+1 end
+        end
+    end
+    t.free=t.capacity-t.occupied-t.travelling
+    t.available=t.capacity-t.irc
+    return t
+end
+
+local function blocked(v)
+    for _,m in ipairs(v.people) do if busy(m) then return true end end
+end
+-- Game graph centres on the mainland, plus the first leg away from the bar.
+-- Keep simultaneous departures on different nodes and outside the offline stop radius.
+local mainland={{10657811,44,133},{10841798,45,133},{10469164,43,42},
+    {10545364,133,44},{11089859,604,45}}
+local function way_out(ctx)
+    local pos=db.actor:position()
+    local safe=(ctx.safe_distance or 220)^2
+    local fallback
+    for i=1,#mainland do
+        local index=((rt.last_exit or 0)+i-1)%#mainland+1
+        local row=mainland[index]
+        local pt=pf_pa_world.raketa_gate(row[1])
+        if pt and pt.gv==row[2] then
+            local dest=ctx.graph.vertices[row[3]]
+            if dest and (pt.x-pos.x)^2+(pt.z-pos.z)^2>safe
+                and (dest.x-pos.x)^2+(dest.z-pos.z)^2>safe and game_graph():accessible(row[3]) then
+                rt.last_exit=index
+                return pt,row[3]
+            end
+            fallback=fallback or pt
+        end
+    end
+    return fallback
+end
+local function resume(r,ctx,gate,goal)
+    pf_pa_world.raketa_route(r,nil)
+    if gate then
+        -- Allow the online transform to reach ALife before choosing the first leg.
+        r.rest_until,r.last_tick=ctx.clock+1,ctx.clock
+        r.goal,r.route_decided=goal,true
+    end
+end
+local function release(v,ctx,s,ts,gate,goal)
+    for i,m in ipairs(v.people) do
+        if v.extra then
+            pf_rkt_people.erase(m)
+        else
+            local r=record(m,ctx)
+            if r then
+                if m.label then
+                    pf_rkt_people.leave(m,gate or rt.exits[(i-1)%#rt.exits+1])
+                    r.rkt_next=ts+21600
+                end
+                resume(r,ctx,gate,goal)
+            end
+        end
+        rt.byid[m.id],rt.online[m.id]=nil,nil
+    end
+    s.parties[v.key]=nil
+end
+
+-- Reserve against available capacity before touching any existing booking.
+-- The latest approach yields first, then extras and the longest seated solos.
+local function make_room(ctx,s,n,is_irc,ts)
+    local t=status()
+    if t.free>=n then return true end
+    if not is_irc or t.available<n then return false end
+    local swap,priority
+    for _,v in pairs(s.parties) do
+        if not v.irc and not blocked(v) and (not v.since or not storm()) then
+            local score=not v.since and 0 or v.extra and 1 or (#v.people==1 and 2 or 3)
+            if not swap or score<priority or (score==priority and (v.since or 0)<(swap.since or 0)) then
+                swap,priority=v,score
+            end
+        end
+    end
+    if not swap then return false end
+    release(swap,ctx,s,ts)
+    return true
+end
+-- Hold the original traveller until the dialogue has closed. A reserved
+-- invitation has no walking order, unlike an autonomous IRC visit.
+local function hold(r)
+    pf_pa_world.raketa_route(r,nil)
+    r.rkt_trip=true
+end
+local function book(ctx,key,party,irc,invited,ts)
+    local s=rt.s
+    if s.parties[key] or not make_room(ctx,s,#party,irc,ts) then return false end
+    local v={key=key,people=party,irc=irc,invited=invited,started=ctx.clock}
+    s.parties[key]=v
+    pf_pa_camp_rest.cancel_for_raketa(key)
+    for _,m in ipairs(party) do
+        local r=record(m,ctx)
+        if invited then hold(r) else pf_pa_world.raketa_route(r,rt.gate) end
+        rt.byid[m.id]=v
+    end
+    return true
+end
+
+-- Both the ordinary route roll and the low-occupancy pass admit whole groups.
+local function candidates(g,ctx,ts,redirect)
+    local st=rt.st
+    if not st or not rt.s or not rt.gate or g.kind~="s" or g.retiring or rt.s.parties[g.id] then return end
+    local party,irc={},false
+    for _,key in ipairs(g.members) do
+        local r=ctx.slots[key]
+        if redirect and (not r or r.manual or r.irc or r.destination or r.activity_token) then return end
+        local se=r and alife():object(r.id)
+        if not se or se:name()~=r.name or se:section_name()~=r.section or not se:alive()
+            or r.manual and not r.irc or not (ctx.enabled or r.irc) or r.rkt_trip or r.rkt_at
+            or r.quest_controlled or r.activity or ts<(r.rkt_next or 0)
+            or not admitted(st.bartender,se:community()) then return false end
+        local m=member(r,key,se)
+        if busy(m) or (redirect and not pf_pa_world.raketa_available(r,se)) then return end
+        party[#party+1]=m
+        irc=irc or r.irc==true
+    end
+    if #party>0 and (not irc or #party==1) then return party,irc end
+end
+
+local function loner_weight(t)
+    -- Soft mix: prefer under-represented residents, never enforce a quota.
+    local total=t.occupied+t.travelling
+    local target=.6
+    local bias=target-(t.loners+3)/(total+5)
+    return .6+bias
+end
+
+-- Ordinary route decisions stay probabilistic, even above half capacity.
+function consider(g,ctx)
+    if ctx.quests_pending then return false end
+    local ts=now()
+    local party,irc=candidates(g,ctx,ts,false)
+    if not party then return false end
+    local t=status()
+    local n=irc and t.available or t.free
+    if n<#party then return false end
+    local share=loner_weight(t)
+    local weight=party[1].faction=="stalker" and share or 1-share
+    local chance=n*math.max(.15,math.min(.9,weight))*(rt.st.done.food and 4 or 3)
+    if math.random()*100>=chance then return false end
+    return book(ctx,g.id,party,irc,false,ts)
+end
+
+-- Once per game quarter-hour, including after a jump in the calendar.
+-- Forecast departures for one hour, but never borrow seats still in use.
+local function replenish(ctx,s,ts)
+    if ctx.quests_pending or ts<(s.next_flow or 0) then return end
+    s.next_flow=ts+900
+    local t=status()
+    if t.free<1 then return end
+    local need=math.ceil(t.capacity/2)-t.occupied-t.travelling
+    for _,v in pairs(s.parties) do
+        if v.expires and v.expires<=ts+3600 then need=need+#v.people end
+    end
+    if need<=0 then return end
+
+    -- Draw without replacement. Never sort by proximity or disturb the
+    -- shared array used by the camp controller. A solo is a party of one.
+    local loners,others={},{}
+    for _,g in ipairs(ctx.groups) do
+        if #g.members<=t.free then
+            local party=candidates(g,ctx,ts,true)
+            if party then
+                local pool=party[1].faction=="stalker" and loners or others
+                pool[#pool+1]={key=g.id,people=party}
+            end
+        end
+    end
+    while need>0 and t.free>0 and (#loners>0 or #others>0) do
+        local share=math.max(.15,math.min(.85,loner_weight(t)))
+        local pool=(#others==0 or (#loners>0 and math.random()<share)) and loners or others
+        local i=math.random(#pool)
+        local entry=pool[i]
+        pool[i]=pool[#pool]
+        pool[#pool]=nil
+        local n=#entry.people
+        if n<=t.free and book(ctx,entry.key,entry.people,false,false,ts) then
+            need=need-n
+            t=status()
+        end
+    end
+end
+
+-- Capacity is held from departure. Pick concrete seats on approach, before
+-- the first walker reaches the deck. Only assign() creates a live pose.
+local function prepare(s,v)
+    local list
+    for _,m in ipairs(v.people) do
+        if not m.label and not m.reserved then
+            list=list or free(s,rt.st)
+            local p=draw(list)
+            if not p then return end
+            m.reserved=p[2]
+        end
+    end
+end
+
+local function seat(ctx,v,m,r,ts)
+    for _,p in ipairs(pf_rkt_seats.places) do
+        if m.reserved==p[2] and rt.st.done[p[1]] then
+            pf_pa_world.raketa_route(r,nil)
+            r.rkt_at,r.rkt_resident=true,v.invited or nil
+            m.zone,m.reserved,m.approach=p[1],nil,nil
+            pf_rkt_people.assign(m,p,rt.gate)
+            r.rkt_voice=m.rkt_voice
+            -- One visit and one departure deadline for the whole party.
+            if not v.since then
+                v.since=ts
+                if not v.invited then v.expires=ts+3600*math.random(6,18) end
+            end
+            v.progress_at=ctx.clock
+            return
+        end
+    end
+    m.reserved=nil
+end
+
+-- Never start a fade while either dialogue is still on screen. The native
+-- effect is black from 1 to 4 s. Only the visit decision survives a reload.
+local function dark()
+    if not db.actor or not db.actor:alive() or db.actor:is_talking()
+        or device().precache_frame>0 then return false end
+    local t=time_global()
+    local elapsed=rt.fade and t-rt.fade
+    if not elapsed or elapsed>=5000 then
+        level.add_complex_effector("fade_in_out",105386)
+        rt.fade=t
+        return false
+    end
+    return elapsed>=1100 and elapsed<=3500
+end
+
+-- Older saves can have released IRC guests still idling on the ramp.
+-- Only inspect the old exit during the first load, preserving their cooldown.
+local function clear_ramp(ctx,s,ts)
+    if s.mainland or not db.actor or not pf_pa_world.irc_records then return end
+    local waiting=false
+    for identity,h in pairs(pf_pa_world.irc_records()) do
+        local key="f1:"..h.id..":"..h.name
+        local r=ctx.slots[key]
+        if r and r.irc and r.irc_identity==identity and r.irc_life==h.life
+            and not rt.byid[r.id] and not r.rkt_at and not r.rkt_trip and not r.quest_controlled
+            and not r.activity and not r.destination
+            and (r.rkt_next or 0)>ts+18000 and pf_pa_world.irc_alive(h) then
+            local se=alife():object(r.id)
+            local pos=se.position
+            -- On reload PA can already have issued a roaming route and
+            -- projected the saved position down onto the AI mesh below the boards.
+            if (pos.x-943.6)^2+(pos.z+174.3)^2<2.5^2 and math.abs(pos.y+6.6)<2.5 then
+                local m=member(r,key,se)
+                if busy(m) or (device().precache_frame==0 and not dark()) then waiting=true
+                else
+                    local pt,goal=way_out(ctx)
+                    if pt then
+                        pf_rkt_people.leave(m,pt)
+                        resume(r,ctx,pt,goal)
+                    end
+                end
+            end
+        end
+    end
+    if not waiting then s.mainland=true end
+end
+
+-- Only the reservation persists. On reload wait for the level and start
+-- the finite stock fade again. Its fully dark interval is 1 to 4 seconds.
+local function transfer(ctx,s,v,ts)
+    local m=v.people[1]
+    local r=record(m,ctx)
+    if r.quest_controlled then return end
+    if r.destination then hold(r) end -- an older invitation still en route
+    local se=pf_rkt_people.object(m)
+    local st=db.storage[m.id]
+    if se.online and not (st and st.active_section and st.state_mgr) then return end
+    if not se.online and pf_rkt_people.client(m) then return end
+    if not m.reserved then prepare(s,v) end
+    if m.reserved and dark() then seat(ctx,v,m,r,ts) end
+end
+
+local function process(ctx,s,v,ts,alarm)
+    local invalid,incoming=false,false
+    for i=#v.people,1,-1 do
+        local m=v.people[i]
+        local se=pf_rkt_people.object(m)
+        local r=not v.extra and record(m,ctx)
+        if not se or (not v.extra and not r) then
+            if v.extra then pf_rkt_people.erase(m) end
+            rt.byid[m.id],rt.online[m.id]=nil,nil
+            table.remove(v.people,i)
+        elseif not m.label and not v.extra then
+            incoming=true
+            if not v.since and not admitted(rt.st.bartender,m.faction) then invalid=true end
+        end
+    end
+    if #v.people==0 then s.parties[v.key]=nil;return end
+    if v.extra and (ctx.enabled or v.day~=s.day) or not v.extra and not v.irc and not ctx.enabled then invalid=true end
+    if invalid or v.leaving or (v.expires and ts>=v.expires) then
+        if blocked(v) or (v.since and alarm) then return end
+        if v.leaving and v.invited and v.irc and v.since then
+            if not dark() then return end
+            local pt,goal=way_out(ctx)
+            release(v,ctx,s,ts,pt,goal)
+        else
+            release(v,ctx,s,ts)
+        end
+        return
+    end
+    if not incoming then return end
+    if v.invited then
+        if not blocked(v) then transfer(ctx,s,v,ts) end
+        return
+    end
+    local waiting=false
+    for _,m in ipairs(v.people) do
+        if not m.label then
+            local r=record(m,ctx)
+            local se=pf_rkt_people.object(m)
+            local n=pf_rkt_people.client(m)
+            local pos=n and n:position() or se.position
+            local distance=math.sqrt((pos.x-rt.gate.x)^2+(pos.z-rt.gate.z)^2)
+            if not m.approach then
+                m.approach=distance
+            elseif distance<=m.approach-15 then
+                m.approach=distance
+                v.progress_at=ctx.clock
+            end
+            if distance<18 and not m.reserved then prepare(s,v) end
+            if n and distance<10 then rt.next=time_global()+125 end
+            -- Check height as well as range: the ground runs under the boards.
+            local near=distance<1.6 and math.abs(pos.y-rt.gate.y)<.45
+            if not r.quest_controlled and not busy(m) and (se.online or not n) then
+                if near then
+                    seat(ctx,v,m,r,ts)
+                elseif r.destination_arrived or r.destination_failed or not r.destination then
+                    -- Restore a lost walking order only for the straggler.
+                    -- Retrying does not extend the no-progress deadline.
+                    if #v.people==1 and not r.destination_arrived then
+                        release(v,ctx,s,ts)
+                        return
+                    end
+                    pf_pa_world.raketa_route(r,rt.gate)
+                elseif n and r.destination_leg
+                    and pos.x>941.95 and pos.x<945.45 and math.abs(pos.z+173.95)<.8
+                    and pos.y>-7.60 and pos.y<-6.2 and n:accessible(12104470) then
+                    -- Bridge the gap and the adjacent down-link. After loading on
+                    -- the boards the old landing cell can lead to ground below.
+                    n:set_desired_position()
+                    n:set_path_type(game_object.no_path)
+                    n:set_npc_position(level.vertex_position(12104470))
+                    n:inactualize_level_path()
+                    -- Keep the current level order alive across the gap. A full
+                    -- route reset would park this NPC until its next ALife turn.
+                    local c,gate=r.command,rt.gate
+                    if c and c.kind=="level" and n:accessible(gate.lv) then
+                        r.serial=(r.serial or 0)+1
+                        c.serial,c.lv,c.gv=r.serial,gate.lv,gate.gv
+                        c.x,c.y,c.z=gate.x,gate.y,gate.z
+                        r.progress,r.progress_at=nil,ctx.clock
+                    else
+                        pf_pa_world.raketa_route(r,gate)
+                    end
+                end
+            end
+            if not m.label then waiting=true end
+        end
+    end
+    if waiting and ctx.clock-(v.progress_at or v.started)>3600
+        and not (v.since and alarm) and not blocked(v) then release(v,ctx,s,ts) end
+end
+
+local function change_seats(s,st)
+    local move,ids={},{}
+    for _,m in ipairs(members(s)) do
+        local se=pf_rkt_people.object(m)
+        local connected=se and se.online and pf_rkt_people.client(m)
+        if connected then
+            if m.returning then move[#move+1]=m;ids[m.id]=true end
+            rt.online[m.id],m.returning=true,nil
+        elseif se and not se.online and rt.online[m.id] then
+            rt.online[m.id]=nil
+            if not next(rt.online) then rt.reshuffled=nil end
+            m.returning=true
+        end
+    end
+    if #move==0 then return end
+    local list=free(s,st,ids)
+    for _,m in ipairs(move) do
+        local p=draw(list,m.label)
+        if p then
+            m.zone=p[1]
+            pf_rkt_people.assign(m,p,rt.gate)
+        end
+    end
+    if not rt.reshuffled then
+        rt.reshuffled=true
+        local ed=alife_storage_manager.get_state().pf_npc_editor
+        if ed then ed.rkt_bar_visit=nil end
+    end
+end
+
+local function fill(ctx,s,ts)
+    if ctx.enabled or ts<(s.refill or 0) then return end
+    local t=status()
+    local goal=math.min(t.available,math.ceil(rt.capacity*s.fraction/100))
+    if t.extras>=goal or t.free<1 then return end
+    local list=free(s,rt.st)
+    local place=draw(list)
+    if not place then return end
+    local faction="stalker"
+    if math.random(100)>60 then
+        if rt.st.bartender=="ashot" then faction="freedom"
+        elseif rt.st.bartender=="holod" then faction=math.random(2)==1 and "ecolog" or "army"
+        else faction="dolg" end
+    end
+    local m=pf_rkt_people.extra(faction,place,rt.gate)
+    if not m then s.refill=ts+60;return end
+    m.zone=place[1]
+    local key="extra"..m.id
+    local v={key=key,extra=true,day=s.day,since=ts,people={m}}
+    s.parties[key],rt.byid[m.id]=v,v
+end
+function update(ctx)
+    if not ctx or time_global()<(rt.next or 0) then return end
+    rt.next=time_global()+500
+    rt.st=is_open()
+    if not rt.st then return end
+    if not rt.gate then
+        rt.gate=pf_pa_world.raketa_gate(12079713)
+        if not rt.gate then return end
+        -- The centre of the ramp has a down-link through the planks.
+        -- The lane at z=-174.3 connects both ends on the upper surface.
+        rt.gate.lane=pf_pa_world.raketa_gate(12104470)
+        rt.gate.foot=pf_pa_world.raketa_gate(12153917)
+        rt.exits={}
+        for _,id in ipairs({12116810,12108592,12100307,12133356,12149846}) do
+            local pt=pf_pa_world.raketa_gate(id)
+            if pt and math.abs(pt.z+173.6)<2 and pt.x>940 and pt.x<951 then rt.exits[#rt.exits+1]=pt end
+        end
+        if #rt.exits==0 then rt.exits[1]=rt.gate end
+    end
+    if not rt.s then
+        local a=alife_storage_manager.get_state()
+        rt.s=a.pf_rkt_visits or {parties={}}
+        a.pf_rkt_visits=rt.s
+        rt.byid,rt.online={},{}
+        for _,v in pairs(rt.s.parties) do
+            for _,m in ipairs(v.people) do
+                -- Older saves assigned the tyre to the lounge.
+                if m.label=="raketa_15" then m.zone="bar" end
+                rt.byid[m.id]=v
+            end
+        end
+    end
+    local s,ts=rt.s,now()
+    local _,cap=places(rt.st)
+    rt.capacity=cap
+    local day=math.floor(ts/86400)
+    if s.day~=day then
+        s.day,s.fraction=day,math.random(45,95)
+    end
+    local alarm=storm()
+    if not alarm then clear_ramp(ctx,s,ts) end
+    for _,v in pairs(s.parties) do process(ctx,s,v,ts,alarm) end
+    change_seats(s,rt.st)
+    if ctx.enabled then
+        if not alarm then replenish(ctx,s,ts) end
+    else
+        fill(ctx,s,ts)
+    end
+end
+
+-- Merge only for the pose/voice passes, never persist a traveller as a new NPC.
+function scene(editor)
+    if not rt.s then return editor end
+    local view={npcs={},rkt_bar_visit=editor.rkt_bar_visit}
+    for k,m in pairs(editor.npcs) do view.npcs[k]=m end
+    for _,v in pairs(rt.s.parties) do
+        if v.since and not v.extra then
+            for _,m in ipairs(v.people) do
+                if m.label then view.npcs[tostring(m.id)]=m end
+            end
+        end
+    end
+    return view
+end
+local function talk(first,second)
+    if not rt.s or not pf_irc_npcs.allowed(first,second) then return end
+    local n=pf_irc_npc_jobs.raketa_speaker(first,second)
+    if not n or xr_wounded.is_wounded(n) then return end
+    local ctx=pf_pa_world.activity_context()
+    if not ctx then return end
+    local key="f1:"..n:id()..":"..n:name()
+    local r=ctx.slots[key]
+    if not r or not r.irc or r.id~=n:id() or r.name~=n:name() then return end
+    return n,r,key,ctx,rt.byid[r.id]
+end
+function can_invite(a,b)
+    local n,r,k,ctx,v=talk(a,b)
+    if not n or v and v.invited or r.quest_controlled then return false end
+    -- A first meeting is sufficient once the bar has opened.
+    local st=is_open()
+    if not st then return false end
+    local se=alife():object(n:id(),true)
+    return se~=nil and admitted(st.bartender,se:community())
+end
+function invite_question(a,b)
+    local _,_,_,_,v=talk(a,b)
+    return game.translate_string(v and v.since and "pf_rkt_invite_here" or "pf_rkt_invite_ask")
+end
+function invite(a,b)
+    rt.reply="full"
+    if not can_invite(a,b) then return end
+    local n,r,k,ctx,v=talk(a,b)
+    if v then
+        v.invited,v.expires=true,nil
+        if v.since then r.rkt_resident=true else hold(r) end
+    elseif not book(ctx,k,{member(r,k,alife():object(r.id))},true,true,now()) then return end
+    rt.reply=v and v.since and "stay" or "onway"
+end
+function answer()
+    return game.translate_string("pf_rkt_invite_"..(rt.reply or "full"))
+end
+function invite_end()
+    local agreed=rt.reply=="onway" or rt.reply=="stay"
+    return game.translate_string(agreed and "pf_rkt_invite_ok" or "pf_irc_npc_bye")
+end
+function can_dismiss(a,b)
+    local _,_,_,_,v=talk(a,b)
+    return v and v.invited and v.since~=nil and not v.leaving or false
+end
+function dismiss(a,b)
+    if not can_dismiss(a,b) then return end
+    local _,_,_,_,v=talk(a,b)
+    v.leaving=true
+end

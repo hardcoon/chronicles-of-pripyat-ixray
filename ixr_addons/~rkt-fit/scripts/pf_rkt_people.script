@@ -1,0 +1,158 @@
+-- Only extras belong to NPC Scene. A traveller keeps his PA object, inventory,
+-- dialogue scheme and planner. Its temporary seat never enters the editor.
+local profiles
+local function vec(p) return vector():set(p.x,p.y,p.z) end
+local function by_faction(faction)
+    if not profiles then
+        profiles={stalker={},dolg={},army={},freedom={},ecolog={}}
+        for _,pr in ipairs(pf_npc_editor.scene_api().load_profiles()) do
+            local pool=profiles[pr.community]
+            if pool and (pr.risk=="generic" or pr.specific=="jup_b1_pro_stalker_3"
+                or pr.specific=="jup_b1_pro_stalker_4") then
+                pool[#pool+1]=pr
+            end
+        end
+    end
+    local pool=profiles[faction]
+    if pool and #pool>0 then return pool[math.random(#pool)] end
+end
+
+function object(m)
+    local se=alife():object(m.id)
+    if se and se:section_name()==m.wrapper and se:name()==m.name and se:alive() then return se end
+end
+
+function client(m)
+    local npc=level.object_by_id(m.id)
+    if npc and npc:section()==m.wrapper and npc:alive() then return npc end
+end
+
+local function sync(m)
+    local api=pf_npc_editor.scene_api()
+    local r=api.get_record(m.id)
+    if not r or not r.rkt_extra or r.wrapper~=m.wrapper then return end
+    r.x,r.y,r.z,r.yaw=m.x,m.y,m.z,m.yaw
+    r.state,r.label,r.rkt_voice=m.state,m.label,m.rkt_voice
+    pf_npc_editor.scene_invalidate(m.id)
+end
+
+local function teleport(se,npc,pos,gate)
+    if not npc and not se.online then
+        alife():teleport_object(se.id,gate.gv,gate.lv,vec(pos))
+        if db.offline_objects[se.id] then db.offline_objects[se.id].level_vertex_id=gate.lv end
+        if db.spawned_vertex_by_id then db.spawned_vertex_by_id[se.id]=nil end
+    elseif npc then
+        npc:set_npc_position(vec(pos))
+    end
+end
+
+function assign(m,place,gate)
+    local se=object(m)
+    if not se then return end
+    m.label,m.state=place[2],place[3]
+    m.x,m.y,m.z,m.yaw=place[4],place[5],place[6],place[7]
+    m.scene_static_owner,m.level=true,"pripyat_full"
+    m.level_vertex_id,m.game_vertex_id=gate.lv,gate.gv
+    m.rkt_voice=pf_rkt_voices.visitor_voice(m.state=="pf_skad_table",m.rkt_voice)
+    local npc=client(m)
+    if not se.online then
+        teleport(se,nil,m,gate)
+        se.angle=vector():set(0,m.yaw,0)
+        se:o_torso().yaw=-m.yaw
+    end
+    if m.extra then sync(m)
+    elseif npc then bind(m,npc) end
+end
+
+function extra(faction,place,gate)
+    local pr=by_faction(faction)
+    if not pr then return end
+    local pos=vector():set(place[4],place[5],place[6])
+    local se=alife():create(pr.wrapper,pos,gate.lv,gate.gv)
+    if not se then return end
+    local m={id=se.id,name=se:name(),wrapper=pr.wrapper,extra=true,faction=faction}
+    local r={id=se.id,wrapper=pr.wrapper,profile=pr.profile,specific=pr.specific,level="pripyat_full",
+        level_vertex_id=gate.lv,game_vertex_id=gate.gv,off_mesh=true,pending_delete=false,
+        rkt_extra=true,scene_static_owner=true}
+    pf_npc_editor.scene_api().put_record(r)
+    assign(m,place,gate)
+    return m
+end
+
+function erase(m)
+    local api=pf_npc_editor.scene_api()
+    local r=api.get_record(m.id)
+    if r and r.rkt_extra and r.wrapper==m.wrapper then
+        local se=object(m)
+        api.remove_record(m.id)
+        if se then alife():release(se,true) end
+    end
+end
+
+function bind(m,npc)
+    local st=db.storage[m.id]
+    if not st or not st.active_section or not st.state_mgr then return end
+    -- xr_meet normally selects talk_default while a traveller is talking.
+    -- Keep the seat's planner action. Dialogue and quest use stay enabled.
+    -- Recheck on rebind: a scheme reset can rebuild this online meet table.
+    local meet=st.meet
+    if meet and meet.meet_on_talking then
+        meet.rkt_on_talking=meet.meet_on_talking
+        meet.meet_on_talking=false
+    end
+    if st.rkt_seat~=m or st.rkt_label~=m.label then
+        st.rkt_label=m.label
+        st.rkt_seat=m
+        st.pf_pa_command,st.rkt_applied,st.rkt_align=nil,nil,nil
+        pf_rkt_fit.set_occupied(npc,true)
+        npc:set_desired_position()
+        npc:set_path_type(game_object.no_path)
+        npc:set_npc_position(vec(m))
+    end
+end
+
+function ready(npc)
+    local st=db.storage[npc:id()]
+    if not st or not st.state_mgr then return false end
+    local mgr=npc:motivation_action_manager()
+    return mgr:initialized() and mgr:current_action_id()==39001 and st.state_mgr.planner:initialized()
+end
+
+function pose(m,npc,api)
+    bind(m,npc)
+    local st=db.storage[m.id]
+    if not st or not ready(npc) or npc:is_talking() or npc:best_enemy() then return end
+    -- Walking momentum can outlive the order by a frame. Keep the same
+    -- tolerances as NPC Scene without restarting a settled idle or dialogue.
+    local pos=npc:position()
+    if (pos.x-m.x)^2+(pos.z-m.z)^2>.0001 or math.abs(pos.y-m.y)>.03 then
+        npc:set_npc_position(vec(m))
+    end
+    if st.rkt_applied~=m.state or state_mgr.get_state(npc)~=m.state then
+        if api.apply_state_target(npc,st,m.state,vec(m),m.yaw,true) then st.rkt_applied=m.state end
+    end
+end
+
+function leave(m,gate)
+    local se=object(m)
+    if not se then return end
+    local npc=client(m)
+    local st=db.storage[m.id]
+    if npc then
+        if st then
+            local meet=st.meet
+            if meet and meet.rkt_on_talking then
+                if meet.meet_on_talking==false then meet.meet_on_talking=meet.rkt_on_talking end
+                meet.rkt_on_talking=nil
+            end
+            st.rkt_label=nil
+            st.rkt_seat,st.rkt_applied,st.rkt_align=nil,nil,nil
+            if st.rkt_silent then npc:set_sound_mask(0);st.rkt_silent=nil end
+            if st.rkt_protected then npc:invulnerable(false);st.rkt_protected=nil end
+        end
+        npc:set_desired_direction()
+        npc:set_desired_position()
+        pf_rkt_fit.set_occupied(npc,false)
+    end
+    teleport(se,npc,gate,gate)
+end

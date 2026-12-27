@@ -37,6 +37,8 @@ function impl.settings()
         spacing = impl.number(ini, "spawn_spacing", 45, 10, 150),
         step = impl.number(ini, "waypoint_distance", 100, 15, 120),
         speed = impl.number(ini, "offline_speed", 1.2, 0.1, 5),
+        -- Base scale, not the temporary factor used by sleep or fast-forward.
+        travel_factor = math.max(.1, ini:line_exist("alife","time_factor") and ini:r_float("alife","time_factor") or 10),
         rest = impl.number(ini, "rest_seconds", 20, 5, 600),
         retry = impl.number(ini, "stuck_seconds", 25, 10, 120),
         respawn = impl.number(ini, "respawn_seconds", 300, 60, 86400),
@@ -330,11 +332,15 @@ function impl.register_manual(server, kind, previous, community)
     record.irc = server:section_name():match("^pf_irc_npc_") ~= nil
     if record.irc then
         record.nick = record.nick or server:character_name()
+        local life=rt.irc_live and rt.irc_live[server.id]
+        if life and life.identity and impl.identity(life,server) then
+            record.irc_handle,record.irc_identity,record.irc_life=life.original_nick or life.nick,life.identity,life.life
+        end
         rt.irc_live = rt.irc_live or {}
         rt.irc_live[record.id] = record
     end
     record.command, record.activity, record.progress, record.progress_at = nil, nil, nil, nil
-    record.route_requested_at, record.quest_controlled = nil, nil
+    record.route_requested_at, record.quest_controlled, record.quest_order_at = nil, nil, nil
     record.rest_until = math.min(record.rest_until or rt.root.clock, rt.root.clock)
     if kind == "s" then
         community = community or server:community()
@@ -487,7 +493,7 @@ function configure_irc_blacklist(identities)
             if impl.identity(record, server) then
                 server:set_character_name(record.nick)
                 local manual = rt.root.manual[impl.manual_key(server)]
-                if manual then manual.nick = record.nick end
+                if manual then manual.nick,manual.irc_handle = record.nick,record.original_nick end
                 rt.manual_revision, rt.manual_dirty = (rt.manual_revision or 0) + 1, true
             end
         end
@@ -501,7 +507,7 @@ function impl.irc_limit_reached()
     local count, limit = 0, rt.overrides.irc_npc_limit or 50
     for id, record in pairs(rt.irc_live) do
         if irc_alive(record) then
-            count = count + 1
+            if not record.rkt_resident then count = count + 1 end
             if count >= limit then return true end
         else rt.irc_live[id] = nil end
     end
@@ -537,6 +543,18 @@ function sync_irc_rank(server)
     return true
 end
 
+-- The online binder's PSTOR can disappear when the NPC goes offline.
+-- Use the same life-bound record as travel and IRC liveness.
+function remember_irc_rescue(npc)
+    local r=rt.irc_live and rt.irc_live[npc:id()]
+    if r and r.irc and r.name==npc:name() and r.section==npc:section() then
+        r.rkt_rescued=true
+    end
+end
+
+function impl.nick_key(nick)
+    return ((nick or ""):lower():gsub("[{}|~]",{["{"]="[",["}"]="]",["|"]="\\",["~"]="^"}))
+end
 function spawn_irc(identity, nick, rank, irc_nick, armor_id)
     if not irc_ready() or not db.actor or not db.actor:alive() then return nil, "not_ready" end
     if not rt.overrides or rt.overrides.irc_npcs ~= true then return nil, "disabled" end
@@ -559,6 +577,11 @@ function spawn_irc(identity, nick, rank, irc_nick, armor_id)
     local section = "pf_irc_npc_" .. tier
     if not system_ini():section_exist(section) then return nil, "section" end
     if impl.irc_limit_reached() then return nil, "limit" end
+    -- A resident still owns his identity and nickname even outside the cap.
+    local folded = impl.nick_key(nick)
+    for _,other in pairs(rt.irc_live) do
+        if impl.nick_key(other.irc_handle or other.original_nick or other.nick)==folded and irc_alive(other) then return nil,"alive" end
+    end
     local actor_position = db.actor:position()
     local p, lv, gv = impl.irc_candidate(actor_position)
     local safe = math.max(rt.cfg.safe_distance, (rt.overrides.switch_distance or 150) * 1.1 + 20)
@@ -599,6 +622,8 @@ function spawn_irc(identity, nick, rank, irc_nick, armor_id)
         identity = identity, rank = rank, tier = tier, native_name = native_name,
         life = previous and (previous.life or 1) + 1 or 1}
     rt.root.irc[identity], rt.irc_used[identity] = record, true
+    local manual=rt.root.manual[impl.manual_key(server)]
+    manual.irc_identity,manual.irc_life,manual.irc_handle=identity,record.life,nick
     impl.log("IRC resident spawned: " .. identity .. " / " .. nick .. " / " .. tier ..
         " / armor=" .. tostring(armor_id or 0) .. " / visual=" .. selected_visual)
     return record
@@ -913,6 +938,7 @@ function impl.reconcile()
             record.online = server and server.online or false
             record.command = nil
             record.activity = nil -- Session seats are revalidated by their controller.
+            record.quest_controlled, record.quest_order_at = nil, nil
             record.route_requested_at = nil
             record.progress = nil
             record.progress_at = nil
@@ -950,7 +976,10 @@ function impl.init(now)
     if rt.root.graph_guid and rt.root.graph_guid ~= rt.graph.guid then
         -- Saved graph routes are invalid after navigation replacement; entity identities remain.
         for _, records in ipairs({rt.root.slots, rt.root.manual}) do
-            for _, record in pairs(records) do record.route = nil; record.next_gv = nil; record.remaining = nil end
+            for _, record in pairs(records) do
+                record.route, record.next_gv, record.remaining = nil, nil, nil
+                record.rkt_game_at, record.rkt_credit = nil, nil
+            end
         end
     end
     rt.root.graph_guid = rt.graph.guid
@@ -963,6 +992,9 @@ function impl.init(now)
     rt.groups = {}
     for _, g in ipairs(rt.root.population.groups) do rt.groups[g.id] = g end
     impl.reconcile()
+    -- Reconciliation clears saved quest flags. Give the quest controller
+    -- its first update before the bar can redirect a restored escort.
+    rt.wait_quests_until = rt.root.clock + 2
     impl.refresh_keys()
     alife_storage_manager.get_state()[KEY] = rt.root
     impl.log(string.format("population target: %d humans + %d military escorts, %d mutants; one creation per %d ms",
@@ -1441,7 +1473,8 @@ end
 
 function impl.select_leg(record, server)
     local current = server.m_game_vertex_id
-    if record.destination and (record.route_complete or current == record.goal) then
+    if record.destination and (record.route_complete or current == record.goal or
+        (record.rkt_trip and impl.distance2(server.position,record.destination)<35^2)) then
         record.destination_leg = true
         record.next_gv = record.destination.gv
         record.remaining = math.max(1, math.sqrt(impl.distance2(server.position, record.destination)) / rt.cfg.speed)
@@ -1499,19 +1532,56 @@ function impl.finish_leg(record)
     end
 end
 
+-- GV 601 is inside the observation radius when the player waits in the bar.
+-- These island cells belong to 601 and have a two-way mesh path to the ramp.
+-- Only substitute a graph hop. The final walk and the party check still apply.
+local raketa_approaches = {
+    12235519,12243780,12247910,12243757,12182532,12166225,12137488,
+    12210997,12231419,12100279,11894700,11898610,11886712
+}
+function impl.raketa_approach(record, actor_position)
+    if not record.rkt_trip or record.destination_leg or record.next_gv ~= 601
+        or not record.destination or record.destination.gv ~= 601 then return end
+    local max_dist = math.min(60, (rt.overrides.switch_distance or 150) * 0.8)
+    rt.raketa_hops = rt.raketa_hops or {}
+    local count = #raketa_approaches
+    local start = (record.id + math.floor(record.id / count)) % count
+    for i = 0, count - 1 do
+        local lv = raketa_approaches[(start + i) % count + 1]
+        local cell = impl.cross_cell(lv)
+        if cell and cell.gv == record.next_gv and (rt.raketa_hops[lv] or 0) <= rt.root.clock
+            and level.valid_vertex_id(lv) then
+            local d2 = impl.distance2(level.vertex_position(lv), actor_position)
+            if d2 > 25^2 and d2 < max_dist^2 then
+                local point = impl.grounded(lv)
+                if point then
+                    rt.raketa_hops[lv] = rt.root.clock + 5
+                    return {lv=lv}, point
+                end
+            end
+        end
+    end
+end
+
 function impl.offline(record, server, elapsed, actor_position)
     record.command, record.progress, record.progress_at = nil, nil, nil
     if not record.next_gv and not impl.select_leg(record, server) then impl.idle(record, rt.root.clock); return end
-    record.remaining = math.max(0, (record.remaining or 1) - elapsed)
-    if record.remaining > 0 then return end
+    local left = elapsed - (record.remaining or 1)
+    record.remaining = math.max(0, -left)
+    if left < 0 then return end
     local v = record.destination_leg and record.destination or rt.graph.vertices[record.next_gv]
     -- Do not jump into the player's observation/online neighbourhood.
-    if impl.distance2(server.position, actor_position) <= rt.cfg.safe_distance ^ 2
-        or impl.distance2(v, actor_position) <= rt.cfg.safe_distance ^ 2 then return end
+    local safe = record.rkt_trip and 24 or rt.cfg.safe_distance
+    if impl.distance2(server.position, actor_position) <= safe ^ 2 then return end
+    local destination
+    if impl.distance2(v, actor_position) <= safe ^ 2 then
+        v, destination = impl.raketa_approach(record, actor_position)
+        if not v then return end
+    end
     if not game_graph():accessible(record.next_gv) or not level.valid_vertex_id(v.lv) then
         impl.idle(record, rt.root.clock); return
     end
-    local destination = impl.grounded(v.lv)
+    destination = destination or (record.rkt_trip and record.destination_leg and impl.position(v)) or impl.grounded(v.lv)
     if not destination then
         rt.metrics.route_failures = rt.metrics.route_failures + 1
         impl.idle(record, rt.root.clock); return
@@ -1522,6 +1592,30 @@ function impl.offline(record, server, elapsed, actor_position)
     if db.spawned_vertex_by_id then db.spawned_vertex_by_id[record.id] = nil end
     rt.metrics.offline_moves = rt.metrics.offline_moves + 1
     impl.finish_leg(record)
+    return left, destination
+end
+
+local function travel_time()
+    return game.get_game_time():diffSec(level.get_start_time())
+end
+
+-- Travel credit is in ordinary offline walking seconds. Only an autonomous
+-- trip to Raketa earns it. Never add the same elapsed interval twice.
+function impl.raketa_offline(record, server, elapsed, actor_position)
+    local ts = travel_time()
+    local delta = record.rkt_game_at and (ts-record.rkt_game_at)/rt.cfg.travel_factor or 0
+    local budget = (record.rkt_credit or 0) + 3*math.max(elapsed,delta)
+    record.rkt_game_at, record.rkt_credit = ts, nil
+    local radius = rt.overrides.switch_distance or 150
+    -- Keep normal graph validation and actor protection on every leg.
+    -- Bound work on wake-up and yield at the edge of online simulation.
+    for i=1,4 do
+        local left, pos = impl.offline(record,server,budget,actor_position)
+        if not left or left<=0 or record.destination_arrived or server.online
+            or impl.distance2(pos,actor_position)<=radius^2 then return end
+        budget = left
+    end
+    record.rkt_credit = budget
 end
 
 function impl.command(record, npc, kind, lv, gv, p, run)
@@ -1566,6 +1660,22 @@ function impl.online(record, server, npc)
             record.command = nil
         end
         if record.command then return end
+    end
+    -- The straight-line probe can hit the ground *under* the gangway.
+    -- Route the final leg through the native level graph to the upper node.
+    if record.rkt_trip and record.destination_leg then
+        local target=v
+        if v.foot and p.y<v.foot.y+.4 and (p.x<v.foot.x-2.6 or math.abs(p.z-v.foot.z)>2.0) then
+            target=v.foot
+        elseif v.lane and p.x>v.lane.x+2 then
+            target=v.lane
+        end
+        if npc:accessible(target.lv) then
+            impl.command(record,npc,"level",target.lv,target.gv,impl.position(target))
+        else
+            impl.idle(record,rt.root.clock)
+        end
+        return
     end
     -- A ray through connected mesh cells provides a cheap verified straight leg.
     -- Around walls use the next existing game-graph anchor, never a random nearer node.
@@ -1626,7 +1736,8 @@ function activity_context()
     if not rt.initialized or rt.failed or rt.root.draining then return nil end
     local slots, groups = impl.manual_activity_context()
     return {clock = rt.root.clock, slots = slots, groups = groups,
-        graph = rt.graph, safe_distance = rt.cfg.safe_distance, retry = rt.cfg.retry}
+        quests_pending = rt.wait_quests_until and rt.root.clock < rt.wait_quests_until,
+        graph = rt.graph, safe_distance = rt.cfg.safe_distance, retry = rt.cfg.retry, enabled = rt.cfg.enabled}
 end
 
 function impl.activity_point(point, previous)
@@ -1637,6 +1748,38 @@ function impl.activity_point(point, previous)
     if not cell or not rt.graph.vertices[cell.gv] or not game_graph():accessible(cell.gv) then return nil end
     point.gv = cell.gv
     return point
+end
+
+-- Only the Raketa controller sets these orders, including explicit invitations.
+function raketa_gate(lv)
+    if not rt.initialized or not level.valid_vertex_id(lv) then return end
+    local p=impl.coordinates(level.vertex_position(lv))
+    p.lv=lv
+    return impl.activity_point(p)
+end
+-- The quest controller already reserves escorts and combat targets.
+-- Only redirect an online stalker while his peaceful roaming action owns him.
+function raketa_available(record, server)
+    if record.quest_controlled then return false end
+    if not server.online then return true end
+    local npc = level.object_by_id(record.id)
+    return npc and not impl.busy(record,npc)
+end
+
+function raketa_route(record, point)
+    impl.clear_gather(record)
+    if rt.gather then rt.gather[record.id]=nil end
+    record.activity,record.activity_token=nil,nil
+    impl.idle(record,rt.root.clock)
+    record.destination_failed,record.follow_at,record.follow_next=nil,nil,nil
+    record.follow_gv,record.follow_corridor,record.follow_elapsed=nil,nil,nil
+    record.rkt_game_at,record.rkt_credit=nil,nil
+    record.rkt_trip,record.rkt_at,record.rkt_resident=nil,nil,nil
+    if point then
+        record.last_tick,record.rkt_game_at=rt.root.clock,travel_time()
+        record.rest_until,record.route_decided=rt.root.clock,true
+        record.destination,record.goal,record.rkt_trip=point,point.gv,true
+    end
 end
 
 function apply_activities(orders)
@@ -1680,41 +1823,111 @@ function impl.release_owned(record, server, actor_position)
     return true
 end
 
--- Optional test-quest bridge. Orders expire rather than retaining a saved NPC.
--- No change to population, factions, online radius or native GOAP priorities.
-function set_quest_orders(orders)
-    rt.quest_orders = {}
-    rt.quest_until = time_global() + 3000
-    for _,order in ipairs(orders or {}) do rt.quest_orders[order.ref.id] = order end
-end
-
-function impl.quest_control(record, server, npc)
-    local order = rt.quest_orders and rt.quest_orders[record.id]
-    if not order or time_global() > (rt.quest_until or 0)
-        or order.ref.name ~= record.name or order.ref.section ~= record.section then
-        if record.quest_controlled then
-            record.quest_controlled, record.command, record.follow_at = nil, nil, nil
-            if db.storage[record.id] then db.storage[record.id].pf_pa_command = nil end
-        end
+-- Reserve the traveller before the next bar visit or corpse search can start.
+-- Both the stock IRC evaluator and the PA evaluator honour this scheme flag.
+function impl.quest_owner(record, order)
+    if not record then return false end
+    local ref = order and order.ref
+    local active = ref and ref.name == record.name and ref.section == record.section
+        and ref.life == record.quest_life and time_global() <= rt.quest_until
+    if not active and not record.quest_controlled then return false end
+    -- Combat targets only decline bar visits. Leave their AI and route alone.
+    if active and order.reserve_only then
+        record.quest_controlled = "target"
+        return false
+    elseif not active and record.quest_controlled == "target" then
+        record.quest_controlled = nil
         return false
     end
-    record.quest_controlled = true
-    if impl.busy(record,npc) or not npc then return true end
-    local point = order.follow and db.actor:position() or order.anchor
+    local storage = db.storage[record.id]
+    local search = storage and storage.corpse_detection
+    if active then
+        record.quest_controlled = true
+        if search and search.corpse_detection_enabled ~= false then
+            search.pf_pa_quest_paused = search.corpse_detection_enabled or "default"
+            search.corpse_detection_enabled = false
+        end
+        return true
+    end
+    if search and search.pf_pa_quest_paused then
+        search.corpse_detection_enabled = search.pf_pa_quest_paused == true or nil
+        search.pf_pa_quest_paused = nil
+    end
+    record.quest_controlled, record.command, record.follow_at = nil, nil, nil
+    if storage then storage.pf_pa_command = nil end
+    return false
+end
+
+function set_quest_orders(orders)
+    if rt.initialized then rt.wait_quests_until = nil end
+    local previous = rt.quest_orders
+    rt.quest_orders, rt.escorts = {}, {}
+    rt.quest_until = time_global() + 3000
+    for _,order in ipairs(orders or {}) do
+        local id = order.ref.id
+        rt.quest_orders[id] = order
+        impl.quest_owner(rt.quest_index and rt.quest_index[id], order)
+        if order.follow then rt.escorts[#rt.escorts+1] = id end
+    end
+    for id in pairs(previous or {}) do
+        if not rt.quest_orders[id] then impl.quest_owner(rt.quest_index and rt.quest_index[id], nil) end
+    end
+end
+
+function impl.quest_control(record, server, npc, actor_position)
+    local order = rt.quest_orders and rt.quest_orders[record.id]
+    if not impl.quest_owner(record, order) then return false end
+    if not npc or impl.busy(record,npc) then
+        record.progress_at = rt.root.clock
+        return true
+    end
+    local point = order.follow and (actor_position or db.actor:position()) or order.anchor
     if not point then return true end
-    if impl.distance2(npc:position(),point) <= 25 then
+    local pos, cmd = npc:position(), record.command
+    if impl.distance2(pos,point) <= 25 then
         if not record.command or record.command.kind ~= "idle" then
             record.serial=(record.serial or 0)+1
             record.command={serial=record.serial,kind="idle"}
             if db.storage[record.id] then db.storage[record.id].pf_pa_command=record.command end
         end
-    elseif time_global() >= (record.quest_order_at or 0) then
-        local lv=order.follow and db.actor:level_vertex_id() or point.lv
-        local gv=order.follow and db.actor:game_vertex_id() or point.gv
-        local kind = level.valid_vertex_id(lv) and npc:accessible(lv) and "level" or "game"
-        if impl.command(record,npc,kind,lv,gv,point,order.follow) then
-            record.quest_order_at=time_global()+1500
+        return true
+    end
+    local now = rt.root.clock
+    -- Keep a working path through corners. Do not restart it for tiny movements
+    -- of the player, and do not let target updates conceal a stationary NPC.
+    local moving = cmd and cmd.quest_retry and cmd.run == order.follow
+    if moving and now < cmd.quest_retry then return true end
+    local progress, since = record.progress, record.progress_at
+    if not moving or not progress or impl.distance2(pos,progress) >= 1 then
+        progress, since = impl.coordinates(pos), now
+    end
+    local stalled = now - (since or now) >= 5
+    if moving and not stalled and impl.distance2(cmd,point) < 4 and
+        (cmd.kind == "level" and npc:accessible(cmd.lv) or cmd.kind == "game" and server.m_game_vertex_id ~= cmd.gv) then
+        cmd.quest_retry = now + .5
+        record.progress, record.progress_at = progress, since
+        db.storage[record.id].pf_pa_command = cmd
+        return true
+    end
+    if rt.orders_left <= 0 then return true end
+    local lv = order.follow and db.actor:level_vertex_id() or point.lv
+    local gv = order.follow and db.actor:game_vertex_id() or point.gv
+    local accessible = level.valid_vertex_id(lv) and npc:accessible(lv)
+    if not accessible then
+        local nearest = npc:accessible_nearest(impl.position(point),vector())
+        if nearest and level.valid_vertex_id(nearest) and npc:accessible(nearest) then
+            lv, accessible = nearest, true
         end
+    end
+    local kind = accessible and "level" or "game"
+    if stalled then
+        -- Try the other graph when a direct route through the level failed.
+        if cmd.kind == "level" and server.m_game_vertex_id ~= gv then kind = "game" end
+        rt.metrics.stuck, since = rt.metrics.stuck + 1, now
+    end
+    if impl.command(record,npc,kind,lv,gv,point,order.follow) then
+        record.command.quest_retry = now + 1
+        record.progress, record.progress_at = progress, since
     end
     return true
 end
@@ -1763,11 +1976,13 @@ function impl.process(key, actor_position, records)
     record.dead_at = nil
     local npc = server.online and level.object_by_id(record.id)
     if server.online and not npc then return end
+    if record.rkt_at then return end -- Seated. Keep the same world object and life.
     if record.manual and npc and not impl.manual_logic(record, npc) then return end
     if record.online ~= server.online then
         impl.clear_gather(record)
         if rt.gather then rt.gather[record.id] = nil end
         record.online = server.online
+        record.rkt_game_at, record.rkt_credit = nil, nil
         record.command, record.progress, record.progress_at = nil, nil, nil
         -- Client combat may have moved the object off its old migration corridor.
         record.route, record.next_gv, record.remaining = nil, nil, nil
@@ -1777,6 +1992,7 @@ function impl.process(key, actor_position, records)
     local leader = g and impl.leader(g)
     local leader_id = leader and leader.id or record.id
     if record.leader_id and record.leader_id ~= leader_id then
+        record.rkt_game_at, record.rkt_credit = nil, nil
         impl.clear_gather(record)
         if rt.gather then rt.gather[record.id] = nil end
         record.command, record.progress, record.progress_at = nil, nil, nil
@@ -1787,7 +2003,19 @@ function impl.process(key, actor_position, records)
         if storage then storage.pf_pa_command = nil end
     end
     record.leader_id = leader_id
-    if impl.quest_control(record, server, npc) then return end
+    if impl.quest_control(record, server, npc, actor_position) then
+        record.rkt_game_at, record.rkt_credit = nil, nil
+        return
+    end
+    if record.rkt_trip then
+        -- Every member must reach the ramp himself. A follower cannot wait
+        -- indefinitely behind a leader who has already left the AI mesh.
+        if record.destination and not record.destination_arrived then
+            if npc then impl.online(record,server,npc)
+            else impl.raketa_offline(record,server,elapsed,actor_position) end
+        end
+        return
+    end
     if impl.activity(record, server, npc, elapsed, actor_position) then return end
     -- A partly spawned group may already be online. Let it leave the player;
     -- missing members are still created only at a safe, offline position.
@@ -1822,6 +2050,19 @@ function impl.tick(now)
     end
     local actor_position = db.actor:position()
     rt.orders_left = rt.cfg.orders
+    -- One joined escort per tick, ahead of the long population sweep. It
+    -- spends the same path budget and runs the same online/combat checks.
+    if rt.escorts and #rt.escorts > 0 then
+        rt.escort_cursor = (rt.escort_cursor or 0) % #rt.escorts + 1
+        local record = rt.quest_index[rt.escorts[rt.escort_cursor]]
+        if record then
+            if record.manual then
+                impl.process("f1:"..record.id..":"..record.name, actor_position, rt.root.manual)
+            else
+                impl.process(impl.slot_key(record.section), actor_position)
+            end
+        end
+    end
     impl.refresh_manual()
     for i = 1, rt.cfg.work do
         if #rt.manual_keys > 0 and i % 4 == 0 then
@@ -2031,7 +2272,8 @@ function quest_snapshot()
                     result[#result+1] = {id=record.id,name=record.name,section=record.section,life=life,
                         kind=record.kind,faction=faction,species=record.species or tonumber(record.section:match('^pf_pa_m_(%d%d)_')),
                         group=record.quest_fixture or (group and group.id) or ('manual:'..key),
-                        fixture=record.quest_fixture~=nil,x=p.x,y=p.y,z=p.z}
+                        fixture=record.quest_fixture~=nil,raketa=record.rkt_at or record.rkt_trip,
+                        x=p.x,y=p.y,z=p.z}
                 end
             end
         end

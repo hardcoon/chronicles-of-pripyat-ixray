@@ -1,0 +1,67 @@
+-- Physical plan. Native use prompt, no portable inventory item.
+function bind(obj) obj:bind_object(pf_rkt_wall_plan(obj)) end
+class "pf_rkt_wall_plan" (object_binder)
+function pf_rkt_wall_plan:__init(o) super(o) end
+function pf_rkt_wall_plan:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    self.object:set_nonscript_usable(false)
+    self.object:set_tip_text("pf_rkt_poster_open")
+    self.object:set_callback(callback.use_object,self.open,self)
+    return true
+end
+function pf_rkt_wall_plan:open(obj,user)
+    if user and db.actor and user:id()==db.actor:id()
+        and alife_storage_manager.get_state().pf_rkt_poster_unlocked==true then
+        pf_rkt_stages.open_plan()
+    end
+end
+function pf_rkt_wall_plan:net_destroy()
+    self.object:set_callback(callback.use_object,nil)
+    object_binder.net_destroy(self)
+end
+
+-- One owner per save. The marker follows the server object even when it is offline.
+local task_id="pf_rkt_open"
+local anchor={"pf_rkt_poster",933.139,-3.855,-166.36,0,1.57079633,0}
+function poster_id()
+    local root=alife_storage_manager.get_state()
+    local id=root and root.pf_rkt_poster_unlocked and root.pf_rkt_poster_id
+    local board=id and alife() and alife():object(id)
+    if board and board:section_name()==anchor[1] then return id end
+end
+
+function ensure()
+    local root=alife_storage_manager.get_state()
+    if not root or root.pf_rkt_poster_unlocked~=true then return end
+    local id=poster_id()
+    if not id and level.name()=="pripyat_full" then
+        -- Graph 601 is the Raketa approach, independent of the laptop location.
+        id=pf_rkt_room.place(anchor,601)
+        root.pf_rkt_poster_id=id
+    end
+    return id
+end
+
+function opened()
+    local root=alife_storage_manager.get_state()
+    return pf_rkt_zones.open_for_guests(root and root.pf_rkt_stages)
+end
+
+function finish()
+    if opened() and db.actor:get_task(task_id,true) then
+        db.actor:set_task_state(task.completed,task_id)
+    end
+end
+
+
+-- MiniOS records successful acceptance in actor pstor. Do not unlock when
+-- the offer is only listed or when a descriptor is reconstructed on load.
+function sync(root)
+    if not root.pf_rkt_poster_unlocked then
+        if not xr_logic.pstor_retrieve(db.actor,"minios_rumor_raketa_bar",false) then return end
+        root.pf_rkt_poster_unlocked=true
+    end
+    ensure()
+    finish()
+end
+

@@ -1,0 +1,135 @@
+-- A single transient shot per visit to the construction plan.
+-- Placement and the player's camera orientation remain owned by the actor.
+local shot, pending_remove
+local lens, shade = 105297, 105298
+local motion = [[camera_effects\pf_rkt_flyby.anm]]
+local flags = {"hud_draw", "hud_crosshair", "hud_weapon"}
+
+local function ramp(t)
+    t = math.min(1,math.max(0,t))
+    -- IX-Ray retires the postprocess at zero. Keep it alive until the return cut.
+    return .001 + .999*t*t*(3-2*t)
+end
+
+local function restore(s)
+    local console = get_console()
+    for _,flag in ipairs(flags) do
+        if s[flag] then
+            console:execute(flag.." on")
+            s[flag] = nil
+        end
+    end
+end
+
+function active()
+    return shot ~= nil
+end
+
+function cancel()
+    local s = shot
+    if not s then return end
+    shot = nil
+    restore(s)
+    if db.actor and db.actor:id()==s.actor then
+        if s.lens then
+            level.remove_cam_effector(lens)
+            -- Camera insertion is deferred. Cover a cancel on the insertion frame.
+            if device().frame<=s.frame+1 then pending_remove=s.frame+2 end
+        end
+        level.set_pp_effector_factor(shade,0)
+        level.remove_pp_effector(shade)
+    end
+end
+
+local function cleanup()
+    cancel()
+    pending_remove=nil
+end
+
+local function watch_actor()
+    -- This binder sends load/update/save but has no net_destroy script dispatch.
+    local b=bind_stalker.actor_binder
+    if b.pf_rkt_flyby_cleanup then return end
+    local previous=b.net_destroy
+    b.net_destroy=function(self,...)
+        cleanup()
+        return previous(self,...)
+    end
+    b.pf_rkt_flyby_cleanup=true
+end
+
+local function play(s,now)
+    local d = device()
+    -- Aim for a 73 degree horizontal view, keeping enough sky on ultrawide.
+    local fov = math.max(43,math.min(65,math.deg(2*math.atan(.74*d.height/d.width))))
+    local duration = level.add_cam_effector2(motion,lens,false,"",fov)
+    s.lens,s.frame,s.started=true,d.frame,now
+    if not duration or duration<=0 then return cancel() end
+    local console=get_console()
+    for _,flag in ipairs(flags) do
+        if console:get_bool(flag) then
+            s[flag]=true
+            console:execute(flag.." off")
+        end
+    end
+end
+
+local function step(s)
+    local a,now=db.actor,time_global()
+    if not a or a:id()~=s.actor or not a:alive() or a:is_talking()
+        or level.name()~="pripyat_full" or level.main_input_receiver()
+        or device().precache_frame>0 or now<s.begin or now-s.begin>6000
+        or a.health<s.health-.005 or a:position():distance_to(s.pos)>.30 then
+        return cancel()
+    end
+    local elapsed=now-s.begin
+    if not s.started then
+        level.set_pp_effector_factor(shade,ramp(elapsed/180))
+        if elapsed>=200 then play(s,now) end
+        return
+    end
+    if s.returned then
+        local dt=now-s.returned
+        if dt>=260 then return cancel() end
+        level.set_pp_effector_factor(shade,ramp((260-dt)/220))
+        return
+    end
+    local t=now-s.started
+    level.set_pp_effector_factor(shade,ramp(math.max((360-t)/280,(t-4420)/260)))
+    if t>=4720 then
+        level.remove_cam_effector(lens)
+        s.lens,s.returned=false,now
+        restore(s)
+    end
+end
+
+local function update()
+    if pending_remove and device().frame>=pending_remove then
+        pending_remove=nil
+        if db.actor then level.remove_cam_effector(lens) end
+    end
+    if not shot then return end
+    local ok,err=pcall(step,shot)
+    if not ok then
+        cancel()
+        printf("! [Raketa] flyby: %s",tostring(err))
+    end
+end
+
+function start()
+    local a=db.actor
+    if shot or pending_remove or not a or not a:alive() or a:is_talking()
+        or level.name()~="pripyat_full" or device().precache_frame>0
+        or not getFS():exist("$game_anims$",motion)
+        or not getFS():exist("$game_anims$","black.ppe") then return false end
+    watch_actor()
+    shot={actor=a:id(),begin=time_global(),pos=vector():set(a:position()),health=a.health}
+    level.add_pp_effector("black.ppe",shade,true)
+    level.set_pp_effector_factor(shade,.001)
+    return true
+end
+
+RegisterScriptCallback("update",update)
+RegisterScriptCallback("save",cancel)
+RegisterScriptCallback("load",cleanup)
+

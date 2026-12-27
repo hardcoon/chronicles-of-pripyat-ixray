@@ -1,0 +1,153 @@
+-- A seated visual, never a second stalker. All temporary objects, including
+-- this pair, belong to the match journal and are disposed by pf_table_board.
+local floor=-5.366284
+local yaw=2.52780582
+local forward_x,forward_z=math.sin(yaw),-math.cos(yaw)
+-- Distances in board space. The original Zulu motion has a raised root.
+local poses={
+    {cycle="pf_table_01",distance=1.005,height=-.709, right=.080},
+    {cycle="pf_table_02",distance=.950, height=.0046,right=0},
+    {cycle="pf_table_12",distance=.9563,height=.0237,right=0}
+}
+local rugs={standard="",red="2",green="3",yellow="4",blue="5"}
+local sections={pf_hfm_rug_small=true}
+for i=2,5 do sections["pf_hfm_rug_small_v"..i]=true end
+
+local function inside(p)
+    -- Same interior deck as the bar, bunks and fire. Exclude roof and quay.
+    return p.y> -6.1 and p.y< -3.5 and p.x>=931.25 and p.x<=938.15 and
+        p.z>= -180.45 and p.z< -141.35
+end
+
+function available(actor,npc)
+    if not actor or actor~=db.actor or not npc or level.name()~="pripyat_full" or
+        actor:id()==npc:id() or npc:section()=="pf_rkt_vendor" or not IsStalker(npc) or
+        not npc:alive() or not actor:alive() or not inside(npc:position()) then return false end
+    if xr_wounded and xr_wounded.is_wounded(npc) then return false end
+    local root=alife_storage_manager.get_state()
+    local bar=root and root.pf_rkt_stages
+    return bar and bar.done and (bar.done.board or 0)>0 or false
+end
+
+function prepare(t,npc)
+    local name=npc:character_name()
+    local visual=npc:get_visual_name()
+    if not name or name=="" or not visual or visual=="" then return false end
+    t.guest={name=name,visual=visual,section=npc:section()}
+    -- The lowest fabric vertex clears the floor by 1.5 mm. The centre
+    -- surface is 9.13 mm above the pivot. Leave 1 mm to the board.
+    t.frame={x=935.617351,y=floor+.0066,z=-145.616863,yaw=yaw}
+    return true
+end
+
+local function at(f,d,y)
+    return vector():set(f.x+d*forward_x,y,f.z+d*forward_z)
+end
+
+local function hide_original(g,f)
+    -- The user can leave a furnishing at the marked spot. Borrow only its
+    -- client visibility, never its section, ownership, transform or variant.
+    local view={}
+    pf_hf_furniture.save_state(view)
+    for id,r in pairs(view.pf_hf_furniture or {}) do
+        if sections[r.section] then
+            local o=level.object_by_id(id)
+            if o and o:section()==r.section and o:get_render_visible() and not o:parent() then
+                local p=o:position()
+                if math.abs(p.y-floor)<.12 and (p.x-f.x)^2+(p.z-f.z)^2<.35^2 then
+                    if o:set_render_visible(false) then
+                        g.hidden=g.hidden or {}
+                        g.hidden[id]=r.section
+                    end
+                end
+            end
+        end
+    end
+end
+
+function transfer(t,actor,npc)
+    local g,f=t.guest,t.frame
+    g.home={pos=vector():set(actor:position()),yaw=-actor:direction():getH()}
+    hide_original(g,f)
+    -- The sofa and chairs can be in the opening shot. Don't show the
+    -- seated copy and its owner side by side. Keep the actual NPC in place.
+    local pos=npc:position()
+    if (pos.x-f.x)^2+(pos.z-f.z)^2<4^2 and npc:get_render_visible()
+        and npc:set_render_visible(false) then
+        g.hidden=g.hidden or {}
+        g.hidden[t.npc]=g.section
+    end
+    actor:set_actor_position(at(f,-.90,floor+.015))
+    actor:set_actor_direction(-vector():set(forward_x,0,forward_z):getH())
+    -- A short seated view before the camera moves over the board.
+    g.eye=at(f,-1.03,floor+.97)
+    g.look=at(f,.31,floor+.41):sub(g.eye):normalize()
+    local function add(section)
+        local pos=at(f,0,floor-.2)
+        local se=assert(alife():create(section,pos,npc:level_vertex_id(),npc:game_vertex_id()),"spawn failed: "..section)
+        local a={section=section,id=se.id}
+        t.objects[#t.objects+1]=a
+        se:use_ai_locations(false)
+        se.position=pos
+        se.angle=vector():set(0,0,0)
+        return a
+    end
+    g.rug=add("pf_tbl_rug")
+    g.avatar=add("pf_tbl_guest")
+end
+
+local function model(a)
+    local o=assert(level.object_by_id(a.id),"missing game prop")
+    assert(o:section()==a.section,"replaced game prop")
+    return o
+end
+
+function carpet(t)
+    local g=t.guest
+    local object=model(g.rug)
+    local board=model(t.board_model)
+    local root=board:bone_position("link")
+    local pivot=vector():set(root.x+.002461,root.y-.0101,root.z-.003163)
+    local visual="pf_hf_even_more\\dynamics\\decor\\rug_s"..assert(rugs[t.rug])
+    object:set_visual_name(visual)
+    assert(object:set_editor_transform(pivot,vector():set(0,t.frame.yaw-math.pi*.5,0)),"rug placement")
+    assert(object:set_render_visible(true),"rug visibility")
+end
+
+-- Once per game, including a rematch. No per-frame work or persistent state.
+function pose(t)
+    local g,f=t.guest,t.frame
+    local o=model(g.avatar)
+    g.pose=math.random(#poses)
+    local p=poses[g.pose]
+    local pos=at(f,p.distance,floor+p.height)
+    pos.x=pos.x+p.right*forward_z
+    pos.z=pos.z-p.right*forward_x
+    assert(o:set_editor_transform(pos,vector():set(0,f.yaw,0)),"guest placement")
+    o:play_cycle(p.cycle,false)
+end
+
+function seat(t)
+    carpet(t)
+    local o=model(t.guest.avatar)
+    o:set_visual_name(t.guest.visual)
+    pose(t)
+    assert(o:set_render_visible(true),"guest visibility")
+end
+
+function restore(t,unloading)
+    local g=t.guest
+    if unloading then return end
+    for id,section in pairs(g.hidden or {}) do
+        local o=level.object_by_id(id)
+        if o and o:section()==section then o:set_render_visible(true) end
+    end
+    g.hidden=nil
+    local actor=db.actor
+    if g.home and actor and actor:alive() and actor:id()==t.actor and level.name()=="pripyat_full" then
+        actor:set_actor_position(g.home.pos)
+        actor:set_actor_direction(g.home.yaw)
+        g.home=nil
+    end
+end
+

@@ -1,0 +1,439 @@
+-- One transient match. Only this facade owns callbacks and the dialogue API.
+local state={}
+local impl={}
+
+local function report(reason)
+    local text="! [pf_table_game] "..tostring(reason)
+    if type(log1)=="function" then log1(text) else printf("%s",text) end
+end
+
+-- The leaning idle reaches over the board. Borrow the existing scene
+-- reservation while playing. Never write the pose into the saved NPC record.
+function impl.free_counter(t,npc)
+    local api=pf_npc_editor.scene_api()
+    if api.scene_target_id then return false end
+    local r=api.get_record(t.npc)
+    if not r or r.label~="raketa_m" or r.pending_delete then return false end
+    local ready,storage=api.ready_remark_object(npc,true)
+    if not ready then return false end
+    local pos=vector():set(r.x,r.y,r.z)
+    if not api.apply_state_target(npc,storage,"fold_arms",pos,r.yaw,true) then return false end
+    pf_npc_editor.scene_hold(t.npc)
+    t.held=true
+    return true
+end
+
+function impl.release_counter(t,unloading)
+    local api=pf_npc_editor.scene_api()
+    if api.scene_target_id~=t.npc then return end
+    pf_npc_editor.scene_hold(nil)
+    if unloading then return end
+    pf_npc_editor.scene_invalidate(t.npc)
+    local r=api.get_record(t.npc)
+    local npc=level.object_by_id(t.npc)
+    if not r or r.label~="raketa_m" or r.pending_delete or not npc or
+        not npc:alive() or npc:section()~=r.wrapper or npc:is_talking() then return end
+    local ready,storage=api.ready_remark_object(npc,true)
+    if ready then
+        api.apply_state_target(npc,storage,r.state,vector():set(r.x,r.y,r.z),r.yaw,true)
+    end
+end
+
+function impl.finish(unloading)
+    local t=state.match
+    state.match=nil
+    if not t then return end
+    if state.hook and state.hook.owner.net_destroy==state.hook.wrapper then
+        state.hook.owner.net_destroy=state.hook.previous
+        state.hook=nil
+    end
+    if t.opened or t.curtain then
+        t.sounds=nil
+        local ok,err=pcall(ui_pf_table_game.close,unloading)
+        if not ok then report(err) end
+    end
+    if t.guest then
+        local ok,err=pcall(pf_table_guest.restore,t,unloading)
+        if not ok then report(err) end
+    end
+    if not unloading and #t.objects>0 then
+        local ok,err=pcall(pf_table_board.dispose,t.objects)
+        if not ok then report(err) end
+    end
+    if t.held then
+        local ok,err=pcall(impl.release_counter,t,unloading)
+        if not ok then report(err) end
+    end
+end
+
+function impl.fail(err)
+    report(err)
+    impl.finish(false)
+    if db.actor and db.actor:alive() then
+        pcall(function() news_manager.send_tip(db.actor,"pf_tbl_error",nil,nil,3000) end)
+    end
+end
+
+function impl.display(t,status,button)
+    t.button=button
+    local marks,seen={},{}
+    local function add(i,kind)
+        if i==0 or seen[i] then return end
+        seen[i]=true
+        local pos,anchor=pf_table_board.marker(t,i,kind=="land",kind=="focus")
+        marks[#marks+1]={index=i,kind=kind,pos=pos,anchor=anchor}
+    end
+    if t.input then
+        if t.selected then add(t.selected,"focus") end
+        for _,m in ipairs(t.legal) do
+            if not t.selected then add(m.from,"pick")
+            elseif t.selected==m.from then add(m.to,"land") end
+        end
+    end
+    pf_table_board.guides(t,marks)
+    ui_pf_table_game.refresh(t,status,button,marks)
+end
+
+function impl.select(t,cell)
+    local s=t.state
+    local old=t.selected
+    t.selected=s.locked or (t.nardy and s.bar[1]>0 and 25) or cell
+    if old~=t.selected then
+        pf_table_board.hold(t,t.selected,time_global())
+        if t.selected then
+            pf_table_feedback.play(t,"pick",pf_table_board.origin(t,t.selected))
+        else
+            pf_table_feedback.play(t,"cancel",pf_table_board.origin(t,old))
+        end
+    end
+    local status,button="pick",nil
+    if s.locked then status="chain"
+    elseif t.selected==25 and t.nardy then status="return"
+    elseif t.selected then status="choose"
+    elseif t.legal[1].capture then status="capture" end
+    for _,m in ipairs(t.legal) do
+        if m.from==t.selected and m.to==0 then button="off" end
+    end
+    impl.display(t,status,button)
+end
+
+function impl.next_step(t,now)
+    local s=t.state
+    t.input,t.selected,t.wait,t.move,t.rolling=nil,nil,nil,nil,nil
+    if s.winner then
+        if t.panel then
+            t.panel=false
+            ui_pf_table_game.options(t)
+        end
+        impl.display(t,s.winner==1 and "won" or s.winner==-1 and "lost" or "draw","new")
+        return
+    end
+    if t.nardy and #s.dice==0 then
+        if s.turn==1 and t.auto and not t.panel then
+            impl.roll(t,now)
+        elseif s.turn==1 then
+            impl.display(t,s.opening and "open" or "roll","roll")
+        else
+            t.wait,t.due="roll",now+680
+            impl.display(t,"thinking")
+        end
+        return
+    end
+    t.legal=t.rules.moves(s)
+    if #t.legal==0 then
+        assert(t.nardy,"no legal draughts moves")
+        t.wait,t.due="pass",now+1200
+        impl.display(t,s.turn==1 and "pass" or "pass_bot")
+    elseif s.turn==-1 then
+        t.wait,t.due="ai",now+(s.locked and 400 or 660)
+        impl.display(t,"thinking")
+    else
+        t.input=true
+        impl.select(t)
+    end
+end
+
+function impl.roll(t,now)
+    assert(t.rules.roll(t.state),"invalid roll")
+    t.rolling=now
+    t.wait=nil
+    pf_table_feedback.play(t,"dice",pf_table_board.origin(t))
+    impl.display(t,"rolling")
+end
+
+function impl.move(t,m,now)
+    t.move=assert(m,"empty move")
+    t.start=now
+    t.wait,t.input,t.selected=nil,nil,nil
+    pf_table_feedback.play(t,"slide",pf_table_board.origin(t,m.from))
+    impl.display(t,t.state.turn==1 and "moving" or "thinking")
+end
+
+function impl.choose(t,index)
+    if t.selected then
+        for _,m in ipairs(t.legal) do
+            if m.from==t.selected and m.to==index then
+                impl.move(t,m,time_global())
+                return
+            end
+        end
+    end
+    for _,m in ipairs(t.legal) do
+        if m.from==index then
+            impl.select(t,t.selected~=index and index or nil)
+            return
+        end
+    end
+    impl.select(t)
+end
+
+function impl.frame(t,now)
+    pf_table_board.wave(t,now)
+    if not t.started then
+        t.started=true
+        impl.next_step(t,now)
+    elseif t.button=="roll" and t.auto and not t.panel then
+        -- The player enabled auto-roll or opened settings during the last move.
+        impl.roll(t,now)
+    elseif t.rolling then
+        local u=math.min(1,(now-t.rolling)/540)
+        pf_table_board.tumble(t,u)
+        if u>=1 then impl.next_step(t,now) end
+    elseif t.move then
+        local u=math.min(1,(now-t.start)/320)
+        local contact=pf_table_board.animate(t,t.move,u)
+        if u>=1 then
+            assert(t.rules.play(t.state,t.move),"illegal move")
+            pf_table_feedback.play(t,(t.move.capture or t.move.hit) and "hit" or "place",contact)
+            pf_table_board.sync(t)
+            impl.next_step(t,now)
+        end
+    elseif t.raised and not t.raised.settled then
+        pf_table_board.raise(t,now)
+    elseif t.wait and now>=t.due then
+        if t.wait=="roll" then impl.roll(t,now)
+        elseif t.wait=="pass" then
+            assert(t.rules.pass(t.state),"illegal pass")
+            impl.next_step(t,now)
+        else
+            impl.move(t,t.rules.ai(t.state,t.legal),now)
+        end
+    end
+end
+
+-- Suspend only the board. NPC/actor cleanup still runs in impl.update.
+function impl.resume(t)
+    local elapsed=time_global()-t.confirm
+    if t.wait then t.due=t.due+elapsed end
+    if t.move then t.start=t.start+elapsed end
+    if t.rolling then t.rolling=t.rolling+elapsed end
+    if t.raised then t.raised.start=t.raised.start+elapsed end
+    t.confirm=nil
+    ui_pf_table_game.confirmation(false)
+end
+
+function impl.event(t,key,value)
+    if key=="error" then impl.fail(value)
+    elseif t.leaving or (t.guest and not t.started and key~="tick") then return
+    elseif t.guest and (key=="leave" or (key=="close" and t.button=="new")) then
+        t.leaving=time_global()
+    elseif t.button=="new" then
+        if key=="leave" or key=="close" then
+            impl.finish(false)
+        elseif key=="resume" or key=="button" then
+            t.state=t.rules.new()
+            pf_table_board.sync(t)
+            if t.guest then pf_table_guest.pose(t) end
+            pf_table_feedback.play(t,"slide",pf_table_board.origin(t))
+            impl.next_step(t,time_global())
+        end
+    elseif t.confirm then
+        if key=="leave" then impl.finish(false)
+        elseif key=="resume" or key=="close" then impl.resume(t) end
+    elseif key=="close" and not t.panel then
+        t.confirm=time_global()
+        ui_pf_table_game.confirmation(true)
+    elseif key=="tick" then impl.frame(t,value)
+    elseif key=="settings" or key=="close" then
+        t.panel=not t.panel
+        ui_pf_table_game.options(t)
+    elseif t.panel and (key=="style" or key=="color" or key=="side" or
+        (key=="auto" and t.nardy) or (key=="rug" and t.guest)) then
+        local saved=pf_table_feedback.change(t,key)
+        ui_pf_table_game.options(t,saved,key)
+    elseif t.panel then return
+    elseif key=="button" then
+        if t.button=="roll" then impl.roll(t,time_global())
+        elseif t.button=="off" then impl.choose(t,0) end
+    elseif t.input then
+        if key=="pick" then impl.choose(t,pf_table_board.pick(t,value))
+        elseif key=="square" then impl.choose(t,value)
+        elseif key=="clear" then impl.select(t) end
+    end
+end
+
+function impl.dispatch(key,value)
+    if not state.match then return end
+    local ok,err=pcall(impl.event,state.match,key,value)
+    if not ok then impl.fail(err) end
+end
+
+local function returning(t,now)
+    local elapsed=now-t.leaving
+    if not t.returned then
+        ui_pf_table_game.shade(elapsed/320)
+        if elapsed<380 then return end
+        ui_pf_table_game.withdraw()
+        pf_table_guest.restore(t,false)
+        pf_table_board.dispose(t.objects)
+        t.objects={}
+        t.returned=now
+    else
+        ui_pf_table_game.shade(1-(now-t.returned-80)/360)
+        if now-t.returned>=440 then impl.finish(false) end
+    end
+end
+
+function impl.update(t)
+    local actor=db.actor
+    if not actor or actor:id()~=t.actor or not actor:alive() or level.name()~="pripyat_full" then
+        impl.finish(false)
+        return
+    end
+    local now=time_global()
+    if t.leaving then return returning(t,now) end
+    local npc=level.object_by_id(t.npc)
+    if not npc or not npc:alive() or npc:section()~=(t.guest and t.guest.section or "pf_rkt_vendor") or
+        (not t.guest and actor:position():distance_to(npc:position())>5) or actor.health<t.health-.005 then
+        impl.finish(false)
+        return
+    end
+    t.health=actor.health
+    if t.held and pf_npc_editor.scene_api().scene_target_id~=t.npc then
+        impl.finish(false)
+        return
+    end
+    if t.opened then
+        if not ui_pf_table_game.shown() or actor:is_talking() or npc:is_talking() then
+            impl.finish(false)
+        end
+        return
+    end
+    if now<t.after then return end
+    if now>t.deadline then impl.fail("timed out waiting for talk UI or visuals");return end
+    if actor:is_talking() or npc:is_talking() then return end
+    if not t.curtain and level.main_input_receiver() then return end
+    if t.guest then
+        if not t.curtain then
+            if not pf_table_guest.available(actor,npc) then return impl.finish(false) end
+            t.curtain=now
+            ui_pf_table_game.blackout()
+            return
+        end
+        if not ui_pf_table_game.shown() then return impl.finish(false) end
+        ui_pf_table_game.shade((now-t.curtain)/350)
+        if now-t.curtain<420 then return end
+    elseif not t.held then
+        if impl.free_counter(t,npc) then t.after=now+180 end
+        return
+    end
+    if not t.state then
+        pf_table_feedback.load_options(t)
+        t.rules=t.nardy and pf_table_nardy or pf_table_draughts
+        t.state=t.rules.new()
+        t.deadline=now+5000
+        pf_table_board.spawn(t,npc)
+        if t.guest then pf_table_guest.transfer(t,actor,npc) end
+    end
+    if not pf_table_board.ready(t) then return end
+    pf_table_board.style(t,t.radiation)
+    if t.guest then pf_table_guest.seat(t) end
+    t.eye,t.aim=pf_table_board.camera(t)
+    t.opened=true
+    ui_pf_table_game.open(t.nardy,t.eye,t.aim,impl.dispatch,t.rival,t)
+end
+
+function impl.on_update()
+    if state.home and db.actor then
+        local home=state.home
+        state.home=nil
+        if level.name()=="pripyat_full" and db.actor:id()==home.actor and db.actor:alive() then
+            db.actor:set_actor_position(vector():set(home.x,home.y,home.z))
+            db.actor:set_actor_direction(home.yaw)
+        end
+    end
+    if state.orphans and alife() then
+        local ids=state.orphans
+        state.orphans=nil
+        local ok,err=pcall(pf_table_board.dispose,ids)
+        if not ok then report(err) end
+    end
+    if not state.match then return end
+    local ok,err=pcall(impl.update,state.match)
+    if not ok then impl.fail(err) end
+end
+
+-- The installed actor binder sends load/update, but does not broadcast
+-- net_destroy. Chain the previous handler for the lifetime of this match.
+function impl.watch_destroy()
+    if state.hook then return end
+    local binder=bind_stalker and bind_stalker.actor_binder
+    if not binder or type(binder.net_destroy)~="function" then return end
+    local previous=binder.net_destroy
+    local function on_destroy(self,...)
+        if state.match then impl.finish(true) end
+        return previous(self,...)
+    end
+    state.hook={owner=binder,previous=previous,wrapper=on_destroy}
+    binder.net_destroy=on_destroy
+end
+
+local function request(actor,npc,nardy,rival)
+    if state.match or not actor or not npc or level.name()~="pripyat_full" then return false end
+    local now=time_global()
+    local t={actor=actor:id(),npc=npc:id(),rival=rival or "barman",health=actor.health,nardy=nardy,
+        objects={},after=now+180,deadline=now+4000}
+    if rival=="guest" and (not pf_table_guest.available(actor,npc) or not pf_table_guest.prepare(t,npc)) then
+        return false
+    end
+    impl.watch_destroy()
+    state.match=t
+    return true
+end
+
+function start_checkers(actor,npc,rival) return request(actor,npc,false,rival) end
+function start_nardy(actor,npc,rival) return request(actor,npc,true,rival) end
+
+-- The game UI consumes quicksave/load. If an external autosave fires anyway,
+-- record the props and return point for the first update after loading it.
+function impl.save(data)
+    local t=state.match
+    local ids={}
+    local home=t and t.guest and t.guest.home
+    data.pf_table_home=home and {x=home.pos.x,y=home.pos.y,z=home.pos.z,yaw=home.yaw,actor=t.actor} or state.home
+    if t then
+        for i,a in ipairs(t.objects) do ids[i]={id=a.id,section=a.section} end
+    end
+    data.pf_table_temporary=#ids>0 and ids or state.orphans
+end
+
+function impl.restore(data)
+    state.home=data.pf_table_home
+    data.pf_table_home=nil
+    state.orphans=data.pf_table_temporary
+    data.pf_table_temporary=nil
+end
+
+function impl.unload()
+    impl.finish(true)
+end
+
+function on_game_start()
+    if state.registered then return end
+    RegisterScriptCallback("update",impl.on_update)
+    RegisterScriptCallback("load",impl.unload)
+    RegisterScriptCallback("save_state",impl.save)
+    RegisterScriptCallback("load_state",impl.restore)
+    state.registered=true
+end
+on_game_start()

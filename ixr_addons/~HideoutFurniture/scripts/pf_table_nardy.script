@@ -1,0 +1,195 @@
+-- Single-game backgammon. Absolute points: White runs from 24 to 1,
+-- Black from 1 to 24. A move uses one die. Bar = 25, borne off = 0.
+function new()
+    local board={}
+    for i=1,24 do board[i]=0 end
+    board[24],board[13],board[8],board[6]=2,5,3,5
+    board[1],board[12],board[17],board[19]=-2,-5,-3,-5
+    return {board=board,turn=1,bar={[1]=0,[-1]=0},off={[1]=0,[-1]=0},
+        dice={},rolled={},opening=true}
+end
+
+function roll(s)
+    if s.winner or #s.dice>0 then return false end
+    -- A tied opening roll is repeated. Sample the other five faces directly.
+    local a,b=math.random(6),math.random(s.opening and 5 or 6)
+    if s.opening then
+        if b>=a then b=b+1 end
+        s.opening=false
+        s.turn=a>b and 1 or -1
+    end
+    s.rolled={a,b}
+    s.dice=a==b and {a,a,a,a} or {a,b}
+    return true
+end
+
+local function point(side,distance)
+    return side==1 and distance or 25-distance
+end
+
+-- Generate all ways to use one die, ignoring the other dice for now.
+local function add_move(out,s,from,to,die)
+    local stack=s.board[to] or 0
+    if stack*s.turn>=-1 then
+        out[#out+1]={from=from,to=to,die=die,hit=stack==-s.turn or nil}
+    end
+end
+
+local function single(s,die)
+    local out,side={},s.turn
+    if s.bar[side]>0 then
+        add_move(out,s,25,point(side,25-die),die)
+        return out
+    end
+    local farthest
+    for distance=24,1,-1 do
+        local from=point(side,distance)
+        if s.board[from]*side>0 then
+            farthest=farthest or distance
+            if distance>die then
+                add_move(out,s,from,from-side*die,die)
+            elseif farthest<=6 and (distance==die or distance==farthest) then
+                add_move(out,s,from,0,die)
+            end
+        end
+    end
+    return out
+end
+
+-- sign=1 plays a step, sign=-1 undoes it during the bounded dice search.
+local function transfer(s,m,sign)
+    local side,board=s.turn,s.board
+    if m.from==25 then
+        s.bar[side]=s.bar[side]-sign
+    else
+        board[m.from]=board[m.from]-side*sign
+    end
+    if m.to==0 then
+        s.off[side]=s.off[side]+sign
+    else
+        if m.hit then s.bar[-side]=s.bar[-side]+sign end
+        board[m.to]=board[m.to]+side*sign*(m.hit and 2 or 1)
+    end
+end
+
+-- Once a first die has been selected, all remaining dice are identical.
+-- The most common case succeeds on the first path. Depth never exceeds 3.
+local function remaining(s,die,count)
+    if count==0 then return 0 end
+    local best=0
+    local options=single(s,die)
+    if count==1 then return #options>0 and 1 or 0 end
+    for _,m in ipairs(options) do
+        transfer(s,m,1)
+        local score=1+remaining(s,die,count-1)
+        transfer(s,m,-1)
+        if score==count then return count end
+        if score>best then best=score end
+    end
+    return best
+end
+
+function moves(s)
+    local dice=s.dice
+    if s.winner or #dice==0 then return {} end
+    local out,best,high,off={},0,0,{}
+    local first,second=dice[1],dice[2]
+    -- For equivalent bear-offs prefer the exact die before an overshoot.
+    if second and second<first then first,second=second,first end
+    for i=1,(second and second~=first) and 2 or 1 do
+        local die=i==1 and first or second
+        for _,m in ipairs(single(s,die)) do
+            transfer(s,m,1)
+            local length=1+remaining(s,i==1 and second or first,#dice-1)
+            transfer(s,m,-1)
+            -- Both dice must be used if possible. Otherwise use the larger
+            -- die if either can be played. Doubles use as many as possible.
+            if length>best or (length==1 and best==1 and die>high) then
+                best,high,out,off=length,die,{},{}
+            end
+            if length==best and (length~=1 or die==high) then
+                if m.to~=0 or not off[m.from] then
+                    out[#out+1]=m
+                    if m.to==0 then off[m.from]=true end
+                end
+            end
+        end
+    end
+    return out
+end
+
+function play(s,move)
+    if type(move)~="table" then return false end
+    for _,m in ipairs(moves(s)) do
+        if m.from==move.from and m.to==move.to and (not move.die or move.die==m.die) then
+            transfer(s,m,1)
+            for i,die in ipairs(s.dice) do
+                if die==m.die then table.remove(s.dice,i);break end
+            end
+            if s.off[s.turn]==15 then
+                s.winner=s.turn
+                s.dice={}
+            elseif #s.dice==0 then
+                s.turn=-s.turn
+            end
+            return true
+        end
+    end
+    return false
+end
+
+function pass(s)
+    if s.winner or #s.dice==0 or #moves(s)>0 then return false end
+    s.dice={}
+    s.turn=-s.turn
+    return true
+end
+
+-- Prefer bearing off, hitting exposed pieces and making adjacent points.
+-- Once the armies have passed one another, no defensive play is required.
+local function value(s)
+    local side=s.turn
+    local score=23*s.off[side]+27*s.bar[-side]-32*s.bar[side]
+    local first_enemy,previous=25,false
+    if s.bar[-side]>0 then first_enemy=0 end
+    for d=1,24 do
+        local stack=s.board[point(side,d)]*side
+        if stack<0 and first_enemy>d then first_enemy=d end
+        if stack>0 then
+            score=score-stack*d
+            if first_enemy<d then
+                if stack==1 then
+                    score=score-(d-first_enemy<=6 and 13 or 5)
+                else
+                    score=score+(d<=6 and 12 or 7)+(previous and 6 or 0)-math.max(0,stack-3)
+                end
+            end
+        end
+        previous=stack>=2
+    end
+    return score
+end
+
+function ai(s,legal)
+    legal=legal or moves(s)
+    if #legal<=1 then return legal[1] end
+    local chosen,best
+    for _,m in ipairs(legal) do
+        transfer(s,m,1)
+        local score=value(s)
+        if #s.dice>1 then
+            local die=s.dice[1]==m.die and s.dice[2] or s.dice[1]
+            local next_best
+            for _,reply in ipairs(single(s,die)) do
+                transfer(s,reply,1)
+                local v=value(s)
+                transfer(s,reply,-1)
+                if not next_best or v>next_best then next_best=v end
+            end
+            if next_best then score=next_best+score*.12 end
+        end
+        transfer(s,m,-1)
+        if not best or score>best then chosen,best=m,score end
+    end
+    return chosen
+end

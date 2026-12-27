@@ -1,0 +1,219 @@
+-- Server objects shared by complete layouts and staged installation.
+-- install is explicit. Never alter other saves or scan for furniture on load.
+local function passive(o)
+    o:set_nonscript_usable(false)
+    o:set_tip_text(nil)
+end
+
+function bind_prop(o) o:bind_object(pf_rkt_fixed_prop(o)) end
+class "pf_rkt_fixed_prop" (object_binder)
+function pf_rkt_fixed_prop:__init(o) super(o) end
+function pf_rkt_fixed_prop:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    passive(self.object)
+    return true
+end
+
+function bind_light(o) o:bind_object(pf_rkt_lamp(o)) end
+class "pf_rkt_lamp" (object_binder)
+function pf_rkt_lamp:__init(o) super(o) end
+function pf_rkt_lamp:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    passive(self.object)
+    local section = self.object:section()
+    self.spec = pf_rkt_layout.lights[section]
+    self.night_only = section == "pf_rkt_lamp_light2"
+    self.due = 0
+    return true
+end
+function pf_rkt_lamp:update(delta)
+    object_binder.update(self,delta)
+    local now = time_global()
+    if not db.actor or now < self.due then return end
+    self.due = now + 600
+    local lamp = self.object:get_hanging_lamp()
+    if not lamp then return end
+    if not self.configured then
+        self.configured = lamp:set_lighting_features(self.spec.dynamic,self.spec.volume)
+    end
+    local range = self.spec.spot and 130 or 90
+    if self.far then range = range-5 end
+    local on = db.actor:position():distance_to_sqr(self.object:position()) < range*range
+    self.far = not on
+    if on and self.night_only then on = not xr_conditions.is_day(db.actor,self.object) end
+    if on ~= lamp:is_on() then
+        if on then lamp:turn_on() else lamp:turn_off() end
+    end
+end
+function pf_rkt_lamp:net_save_relevant() return true end
+
+function bind_flame(o) o:bind_object(pf_rkt_flame_binder(o)) end
+class "pf_rkt_flame_binder" (object_binder)
+function pf_rkt_flame_binder:__init(o) super(o) end
+function pf_rkt_flame_binder:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    -- This permanent decorative fire has no portable on/off state. A disabled
+    -- CCustomZone does not schedule binder updates, so enable at spawn.
+    self.object:enable_anomaly()
+    return true
+end
+
+-- One local recording per bartender. The power bit belongs to the receiver.
+local tracks={
+    barman=[[pf_rkt\bar_tch]],
+    holod=[[pf_rkt\bar_marsh]],
+    ashot=[[pf_rkt\bar_agro]]
+}
+function bind_radio(o) o:bind_object(pf_rkt_receiver_binder(o)) end
+class "pf_rkt_receiver_binder" (object_binder)
+function pf_rkt_receiver_binder:__init(o) super(o)
+    self.on = true
+    self.due = 0
+end
+function pf_rkt_receiver_binder:net_spawn(server)
+    if not object_binder.net_spawn(self,server) then return false end
+    self.object:set_nonscript_usable(false)
+    self.object:set_callback(callback.use_object,self.toggle,self)
+    self:tip()
+    return true
+end
+function pf_rkt_receiver_binder:tip()
+    self.object:set_tip_text(self.on and "pf_rkt_off" or "pf_rkt_on")
+end
+function pf_rkt_receiver_binder:stop()
+    if self.audio then
+        self.audio:stop()
+        self.audio = nil
+        self.track = nil
+    end
+end
+function pf_rkt_receiver_binder:toggle(o,who)
+    if not who or not db.actor or who:id() ~= db.actor:id() then return end
+    self.on = not self.on
+    self.due = 0
+    if not self.on then self:stop() end
+    self:tip()
+end
+function pf_rkt_receiver_binder:update(delta)
+    object_binder.update(self,delta)
+    if not self.on or not db.actor or device().precache_frame>0 then return end
+    local now=time_global()
+    if now < self.due then return end
+    self.due=now+650
+    local p=self.object:position()
+    local d=p:distance_to_sqr(db.actor:position())
+    if d>55*55 then self:stop(); return end
+    local stages=alife_storage_manager.get_state().pf_rkt_stages
+    local track=stages and tracks[stages.bartender] or (not stages and tracks.barman)
+    if self.track~=track then self:stop() end
+    if not track then return end
+    if not self.audio then
+        if d>50*50 then return end
+        self.track=track
+        self.audio=sound_object(track)
+    end
+    if not self.audio:playing() then
+        self.audio:play_at_pos(self.object,p,0,sound_object.s3d+sound_object.looped)
+        -- A bulkhead attenuates to 40%. The two quieter recordings otherwise
+        -- fall below the 0.01 mix threshold at 15% effects. TCh has 2x base gain.
+        self.audio.volume=track==tracks.barman and 0.15 or 0.20
+    end
+end
+function pf_rkt_receiver_binder:net_destroy()
+    self:stop()
+    self.object:set_callback(callback.use_object,nil)
+    object_binder.net_destroy(self)
+end
+function pf_rkt_receiver_binder:net_save_relevant() return true end
+function pf_rkt_receiver_binder:save(packet)
+    object_binder.save(self,packet)
+    packet:w_u8(self.on and 1 or 0)
+end
+function pf_rkt_receiver_binder:load(reader)
+    object_binder.load(self,reader)
+    self.on=reader:r_u8()==1
+end
+
+local function configure_zone(zone,radius)
+    -- CSE_ALifeObject prefix + CSE_Shape, verified against installed HF-012.
+    -- Preserve every suffix byte, including the server script's saved fields.
+    local source=net_packet()
+    source:w_begin(0)
+    zone:STATE_Write(source)
+    source:r_seek(2)
+    local prefix={}
+    for i=1,18 do prefix[i]=source:r_u8() end
+    local custom={}
+    while true do
+        assert(source:r_tell()<source:w_tell(),"unterminated_campfire_custom_data")
+        local byte=source:r_u8()
+        if byte==0 then break end
+        custom[#custom+1]=string.char(byte)
+    end
+    local story,spawn=source:r_u32(),source:r_u32()
+    local count=source:r_u8()
+    for i=1,count do
+        local kind=source:r_u8()
+        assert(kind==0 or kind==1,"unsupported_campfire_shape")
+        for n=1,(kind==0 and 16 or 48) do source:r_u8() end
+    end
+    local suffix={}
+    while source:r_tell()<source:w_tell() do suffix[#suffix+1]=source:r_u8() end
+    assert(#suffix>=31,"unsupported_campfire_state")
+    local result=net_packet()
+    result:w_begin(0)
+    for i=1,#prefix do result:w_u8(prefix[i]) end
+    result:w_stringZ(table.concat(custom))
+    result:w_u32(story);result:w_u32(spawn)
+    result:w_u8(1);result:w_u8(0)
+    result:w_vec3(vector():set(0,0,0));result:w_float(radius)
+    for i=1,#suffix do result:w_u8(suffix[i]) end
+    result:r_seek(2)
+    zone:STATE_Read(result,result:w_tell()-2)
+end
+
+-- eng-328 set_light_properties disables the shell on portable lights. Restore
+-- flPhysic for the installed housing, keeping the light/shadow settings intact.
+-- The caller owns the transaction and records every created id before configuration.
+function place(row,graph,journal)
+    local sim=alife()
+    local pos=vector():set(row[2],row[3],row[4])
+    local vertex=level.vertex_id(pos)
+    -- The cabin furniture, walls and roof can lie outside the walkable graph.
+    if not level.valid_vertex_id(vertex) then vertex=db.actor:level_vertex_id() end
+    assert(level.valid_vertex_id(vertex),row[1])
+    local se=assert(sim:create(row[1],pos,vertex,graph),row[1])
+    if journal then journal[#journal+1]=se.id end
+    se.angle=vector():set(row[5],row[6],row[7])
+    if row[1]=="pf_rkt_flame" then
+        configure_zone(se,0.507772)
+    else
+        se:use_ai_locations(false)
+        se.position=vector():set(pos)
+        se.m_level_vertex_id=vertex
+        se.m_game_vertex_id=graph
+        local spec=pf_rkt_layout.lights[row[1]]
+        if spec then
+            local tint=fcolor():set(unpack(spec.color))
+            assert(se:set_light_properties(tint,spec.range,spec.cone,
+                spec.bone,spec.spot,spec.dynamic),row[1])
+        end
+    end
+    return se.id
+end
+
+-- Original all-at-once importer for the legacy preview. Partial progress is separate.
+function install()
+    local sim=alife()
+    if not sim or not db.actor or level.name()~="pripyat_full" then return nil end
+    local root=alife_storage_manager.get_state()
+    if root.pf_rkt_room then return root.pf_rkt_room end
+    if root.pf_rkt_stages then return nil end
+    local ids={}
+    local graph=db.actor:game_vertex_id()
+    for i,row in ipairs(pf_rkt_layout.places) do
+        ids[i]=place(row,graph)
+    end
+    root.pf_rkt_room=ids
+    return ids
+end

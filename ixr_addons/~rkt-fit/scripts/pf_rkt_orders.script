@@ -1,0 +1,133 @@
+-- Shared by the three Raketa bartenders. A crate is always one whole lot.
+-- The old saved random order and its next_at timer no longer limit deliveries.
+local amount=20
+local goods={vodka=true,kolbasa=true,bread=true,conserva=true,energy_drink=true,mineral_water=true}
+-- A previous save can own the same numeric IDs. Never retain a save table.
+local state={ready={},outgoing=setmetatable({},{__mode="k"})}
+
+local function current()
+    local root=alife_storage_manager.get_state()
+    return root and root.pf_rkt_stages
+end
+local function authorized(a,b)
+    local data=current()
+    local actor=db.actor
+    local ids=data and data.bartender and data.ids[data.bartender]
+    if not ids or not actor or not actor:is_talking() then return end
+    local n=a and a:id()~=actor:id() and a or b
+    if n and n:id()==ids[1] and n:section()=="pf_rkt_vendor" and n:alive() and n:is_talking() then return data end
+end
+local function tr(key)
+    return game.translate_string("pf_rkt_order_"..key)
+end
+
+-- One pass for all six replies. Keep only IDs of packages awaiting GE_DESTROY
+-- across dialog steps, never object handles. Prune them once they leave the bag.
+local function scan(data)
+    local outgoing=state.outgoing[data] or {}
+    local now=time_global()
+    local actor,sim,ini=db.actor,alife(),system_ini()
+    local seen,batches,pending={},{},{}
+    actor:iterate_inventory(function(_,item)
+        local sec,id=item:section(),item:id()
+        if not goods[sec] or seen[id] then return end
+        seen[id]=true
+        local sent=outgoing[id]
+        if sent and sent.section==sec and now<sent.expires then
+            pending[id]=sent
+            return
+        end
+        if ini:line_exist(sec,"max_uses") and item:cast_EatableItem()
+            and item:get_remaining_uses()<item:get_max_uses() then return end
+        local se=sim:object(id,true)
+        if se and se.parent_id==actor:id() and se:section_name()==sec then
+            local batch=batches[sec] or {}
+            batch[#batch+1]=se
+            batches[sec]=batch
+        end
+    end,actor)
+    state.outgoing[data]=pending
+    return batches
+end
+
+local function refresh(batches)
+    state.ready={}
+    state.hint=pf_dynamic_stashes.can_grant_hint("purple")
+    if state.hint then
+        for sec,batch in pairs(batches) do
+            if #batch>=amount then state.ready[sec]=true end
+        end
+    end
+end
+
+function ask(a,b)
+    if state.paying then return end
+    state.ready,state.hint,state.reply={},false,nil
+    local data=authorized(a,b)
+    if data then refresh(scan(data)) end
+end
+
+function details()
+    return tr(state.hint and "request" or "unavailable")
+end
+function empty()
+    return state.hint and next(state.ready)==nil
+end
+function can_return()
+    return not empty()
+end
+
+local function deliver(a,b,sec)
+    if state.paying then return false end
+    state.reply="missing"
+    local data=authorized(a,b)
+    if not data or not state.ready[sec] then return false end
+    local batches=scan(data)
+    refresh(batches)
+    if not state.hint then state.reply="unavailable" end
+    if not state.ready[sec] then return false end
+
+    local reward=system_ini():r_u32(sec,"cost")*amount
+    local batch=batches[sec]
+    state.paying=true
+    local ok,granted=pcall(pf_dynamic_stashes.grant_hint,"purple",nil,true)
+    if not ok or not granted then
+        state.ready,state.hint,state.reply,state.paying={},false,"unavailable",false
+        if not ok and SemiLog then SemiLog("[Raketa] delivery hint "..tostring(granted)) end
+        return false
+    end
+    local sim=alife()
+    -- Do not transfer the delivery into the vendor's retail stock.
+    -- Limit the transient exclusion even if an ID gets recycled between visits.
+    local sent={section=sec,expires=time_global()+30000}
+    for i=1,amount do
+        local item=batch[#batch]
+        batch[#batch]=nil
+        state.outgoing[data][item.id]=sent
+        sim:release(item,true)
+    end
+    db.actor:give_money(reward)
+    pcall(game_stats.money_quest_update,reward)
+    pcall(news_manager.relocate_item,db.actor,"out",sec,amount)
+    pcall(news_manager.relocate_money,db.actor,"in",reward)
+    -- Offer remaining crates immediately, without rescanning pending removals.
+    refresh(batches)
+    state.reply,state.paying="done",false
+    return true
+end
+function result()
+    return tr(state.reply or "missing")
+end
+
+function ready_vodka() return state.ready.vodka==true end
+function deliver_vodka(a,b) return deliver(a,b,"vodka") end
+function ready_kolbasa() return state.ready.kolbasa==true end
+function deliver_kolbasa(a,b) return deliver(a,b,"kolbasa") end
+function ready_bread() return state.ready.bread==true end
+function deliver_bread(a,b) return deliver(a,b,"bread") end
+function ready_conserva() return state.ready.conserva==true end
+function deliver_conserva(a,b) return deliver(a,b,"conserva") end
+function ready_energy_drink() return state.ready.energy_drink==true end
+function deliver_energy_drink(a,b) return deliver(a,b,"energy_drink") end
+function ready_mineral_water() return state.ready.mineral_water==true end
+function deliver_mineral_water(a,b) return deliver(a,b,"mineral_water") end

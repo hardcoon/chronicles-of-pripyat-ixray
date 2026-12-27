@@ -1,0 +1,358 @@
+-- Local coordinates are millimetres on the unscaled board, +X left, +Z near.
+-- Models are built at 90% scale. The counter remains the default frame.
+-- X-Ray setXYZ uses heading about world Y, then pitch and bank.
+local scale=.0009
+local counter={x=934.435,y=-4.145269,z=-162.725,yaw=0}
+local function frame(t)
+    return t and t.frame or counter
+end
+
+local function point(t,x,y,z)
+    local f=frame(t)
+    local c,s=math.cos(f.yaw),math.sin(f.yaw)
+    return vector():set(f.x+(c*x-s*z)*scale,f.y+y*scale,f.z+(s*x+c*z)*scale)
+end
+
+local function angle(t,p)
+    return vector():set(p and p.flip or 0,frame(t).yaw+(p and p.twist or 0),p and p.bank or 0)
+end
+
+function camera(t)
+    local target=point(t,0,19,36.67)
+    local eye=point(t,0,643.333,377.78)
+    return eye,vector():set(target):sub(eye):normalize()
+end
+
+local function cell(i)
+    return (3.5-(i-1)%8)*49,(math.floor((i-1)/8)-3.5)*49
+end
+
+local function column(i)
+    if i==25 then return 0 end
+    local j=i<=12 and i or 25-i
+    return j<=6 and -42-(6-j)*38 or 42+(j-7)*38
+end
+
+local function spot(nardy,i,side,slot,king)
+    if not nardy then
+        local x,z=cell(i)
+        return {x=x,y=21,z=z,flip=king and math.pi or 0}
+    end
+    if i==0 then return {x=-258,y=31,z=side*98} end
+    local sign=i==25 and side or (i<=12 and 1 or -1)
+    return {x=column(i),y=(i==25 and 24 or 21)+math.floor((slot-1)/5)*10,
+        z=sign*(181-((slot-1)%5)*37.5)}
+end
+
+local function die(i,value)
+    local half=math.pi/2
+    -- Opposite face pairs in die.ogf are Y 1/6, Z 2/5, X 3/4.
+    return {x=i==1 and -103 or -161,y=29,z=0,
+        flip=value==2 and half or value==5 and -half or value==6 and math.pi or 0,
+        bank=value==3 and -half or value==4 and half or 0,twist=i==1 and -.08 or .07}
+end
+
+-- The furniture flag lives on the client object, not the ALife record.
+-- A piece can come back online under the same ID while it is off the board.
+local function transform(object,pos,angle)
+    if object:set_editor_transform(pos,angle) then return end
+    if object:set_furniture_render_tag() and object:set_editor_transform(pos,angle) then return end
+    error("transform failed: "..object:section().." #"..object:id())
+end
+
+local function apply(t,object,p)
+    transform(object,point(t,p.x,p.y,p.z),angle(t,p))
+end
+
+local function fetch(a)
+    local obj=level.object_by_id(a.id)
+    if obj and obj:section()==a.section then return obj end
+end
+
+local function place(t,a,pos)
+    local obj=assert(fetch(a),"lost board model")
+    local was=a.pose
+    if pos and (not was or pos.x~=was.x or pos.y~=was.y or pos.z~=was.z or
+        pos.flip~=was.flip or pos.bank~=was.bank) then apply(t,obj,pos) end
+    if not a.ready or (not pos)~=(not was) then
+        assert(obj:set_render_visible(pos~=nil),"visibility failed")
+    end
+    a.pose,a.ready=pos,true
+end
+
+-- Journal immediately, including partially created sets. Use only these
+-- exact IDs and sections for rollback, never sweep level furniture by name.
+function dispose(records)
+    for _,a in ipairs(records) do
+        local server=alife():object(a.id,true)
+        if server and server:section_name()==a.section then
+            local obj=fetch(a)
+            if obj then obj:set_render_visible(false) end
+            alife():release(server,true)
+        end
+    end
+end
+
+local function layout(t,assign)
+    local s=t.state
+    local used={[1]=0,[-1]=0}
+    t.top={}
+    local function take(i,side,slot,king)
+        used[side]=used[side]+1
+        local a=t.pieces[side][used[side]]
+        assign(a,spot(t.nardy,i,side,slot,king))
+        local key=(t.nardy and i==25 and side<0) and 26 or i
+        t.top[key]=a
+    end
+    for i,n in ipairs(s.board) do
+        if n~=0 then
+            local side=n>0 and 1 or -1
+            if t.nardy then
+                for j=1,math.abs(n) do take(i,side,j) end
+            else
+                take(i,side,1,math.abs(n)==2)
+            end
+        end
+    end
+    for _,side in ipairs({1,-1}) do
+        if t.nardy then
+            for j=1,s.bar[side] do take(25,side,j) end
+        end
+        for j=used[side]+1,#t.pieces[side] do assign(t.pieces[side][j],nil) end
+    end
+    if t.nardy then
+        for i=1,2 do assign(t.dice[i],s.rolled[i] and die(i,s.rolled[i])) end
+    end
+end
+
+function spawn(t,npc)
+    local lv,gv=npc:level_vertex_id(),npc:game_vertex_id()
+    local function model(name)
+        return {section="pf_tbl_"..name}
+    end
+    local function create(a,p)
+        -- Keep dormant dice and guides out of sight below the playing surface.
+        local pos=p and point(t,p.x,p.y,p.z) or point(t,0,-60,0)
+        local se=assert(alife():create(a.section,pos,lv,gv),"spawn failed: "..a.section)
+        a.id=se.id
+        t.objects[#t.objects+1]=a
+        se:use_ai_locations(false)
+        se.position=vector():set(pos)
+        se.angle=angle(t,p)
+        a.initial=p
+    end
+    t.pieces={[1]={},[-1]={}}
+    for i=1,t.nardy and 15 or 12 do
+        t.pieces[1][i]=model("ivory")
+        t.pieces[-1][i]=model("ebony")
+    end
+    t.dice={model("die"),model("die")}
+    t.board_model=model(t.nardy and "nardy" or "checkers")
+    create(t.board_model,{x=0,y=0,z=0})
+    layout(t,create)
+    -- One selected king plus 13 landing cells, or 15 backgammon sources.
+    -- Spawn once and reuse. Guides share the pieces' lifetime and rollback.
+    t.guides={}
+    for j=1,t.nardy and 15 or 14 do
+        local a=model("guide")
+        create(a,nil)
+        t.guides[j]=a
+    end
+end
+
+function ready(t)
+    for _,a in ipairs(t.objects) do
+        if not a.ready then
+            local obj=fetch(a)
+            if not obj then return false end
+            assert(obj:set_furniture_render_tag(),"cannot attach visual")
+            place(t,a,a.initial)
+            a.initial=nil
+        end
+    end
+    return true
+end
+
+function sync(t)
+    t.raised=nil
+    layout(t,function(a,p) place(t,a,p) end)
+end
+
+local function visual(a,name)
+    if a.visual==name then return end
+    assert(fetch(a)):set_visual_name("pf_table\\"..name)
+    a.visual=name
+end
+
+-- Colours are cosmetic. Preserve the active animation, the piece IDs,
+-- the position and the rules engine's signs even during a capture chain.
+function style(t,radiation)
+    local suffix=radiation and "_rad" or ""
+    for _,side in ipairs({1,-1}) do
+        local name=(side==t.preferred and "ivory" or "ebony")..suffix
+        for _,a in ipairs(t.pieces[side]) do
+            if a.visual or radiation or t.preferred==-1 then visual(a,name) end
+        end
+    end
+    t.radiation=radiation
+end
+
+local function destination(t,i)
+    local s=t.state
+    local n=i==0 and 0 or s.board[i]
+    return spot(t.nardy,i,s.turn,(n*s.turn>0 and math.abs(n) or 0)+1,false)
+end
+
+local function source(t,i)
+    return t.top[t.nardy and i==25 and t.state.turn<0 and 26 or i]
+end
+
+function origin(t,i)
+    if not i then return point(t,t.nardy and -132 or 0,26,0) end
+    local p=source(t,i).pose
+    return point(t,p.x,p.y,p.z)
+end
+
+-- Only the visible top piece moves. Preserve the exact layout pose for
+-- switching pieces, cancelling and starting a move before the lift ends.
+local function lift(t)
+    return t.nardy and 18 or 12
+end
+
+-- Lift vertically above the fixed disc so that the gap shows in projection.
+local function lifted(p,h)
+    return {x=p.x,y=p.y+h,z=p.z,flip=p.flip}
+end
+
+function hold(t,i,now)
+    local last=t.raised
+    if last then apply(t,assert(fetch(last.model)),last.model.pose) end
+    t.raised=i and {model=source(t,i),start=now,height=0} or nil
+end
+
+function raise(t,now)
+    local r=t.raised
+    if not r or r.settled then return end
+    local p=r.model.pose
+    local u=math.min(1,math.max(0,(now-r.start)/115))
+    r.height=lift(t)*(1-(1-u)^3)
+    r.pose=lifted(p,r.height)
+    apply(t,assert(fetch(r.model)),r.pose)
+    if u>=1 then r.settled=true end
+end
+
+function animate(t,move,u)
+    local a=source(t,move.from)
+    local start=t.raised and t.raised.pose or a.pose
+    local finish=destination(t,move.to)
+    local v=u*u*(3-2*u)
+    local function blend(x,y) return x+(y-x)*v end
+    local arc=move.capture and 45 or t.nardy and 32 or 2
+    local pos={x=blend(start.x,finish.x),z=blend(start.z,finish.z),
+        y=blend(start.y,finish.y)+4*u*(1-u)*arc,flip=start.flip}
+    apply(t,assert(fetch(a)),pos)
+    -- The next layout may assign this model to its old cell in a stack.
+    if u>=1 then
+        a.pose=pos
+        return point(t,pos.x,pos.y,pos.z)
+    end
+end
+
+function tumble(t,u)
+    for i,a in ipairs(t.dice) do
+        local p=die(i,t.state.rolled[i])
+        local obj=assert(fetch(a))
+        if not a.pose then obj:set_render_visible(true) end
+        local v=(1-u)^2
+        p.x=p.x+v*(i==1 and 32 or -40)
+        p.y=p.y+math.abs(math.sin(u*math.pi*2))*76*(1-u)
+        p.flip=p.flip+v*math.pi*(i==1 and 4 or 6)
+        p.bank=p.bank+v*math.pi*2
+        apply(t,obj,p)
+        a.pose=p
+    end
+end
+
+-- Project the same world positions as the rendered meshes. The hit test
+-- includes full triangles/columns, including empty points and stacked men.
+function marker(t,i,target,focus)
+    local p=target and destination(t,i) or t.top[i].pose
+    -- The playing surface is 16 mm high, the central bar is 19 mm.
+    -- On a stack the selected piece rests on the previous tier.
+    local surface=t.nardy and i==25 and 19 or 16
+    local anchor={x=p.x,y=focus and p.y-5 or surface,z=p.z}
+    local held=focus and lifted(p,lift(t)) or p
+    local click=point(t,held.x,held.y+5,held.z)
+    return game.world2ui(click,false),anchor
+end
+
+-- Rotation animates the soft upper edge. Only the selected piece gets
+-- a filled disc. Sources and landing points keep their open footprints.
+local function phase(now)
+    return (now%6400)*(math.pi/3200)
+end
+
+local function light(a,color)
+    visual(a,a.light..(color=="red" and "_red" or color=="blue" and "_blue" or ""))
+end
+
+function tint(t)
+    for j=1,t.lit or 0 do light(t.guides[j],t.color) end
+end
+
+function guides(t,marks)
+    local count=#marks
+    local yaw=phase(time_global())
+    for j,m in ipairs(marks) do
+        local a=assert(t.guides[j])
+        local n=t.nardy and t.state.board[m.index] or 0
+        local covered=m.kind~="land" or n==-t.state.turn or math.abs(n)>=5
+        if m.kind=="focus" then
+            a.light=t.nardy and "focus_n" or "focus_d"
+        else
+            a.light=covered and (t.nardy and "guide_n" or "guide_d") or "guide"
+        end
+        light(a,t.color)
+        local p=m.anchor
+        p.twist=yaw
+        place(t,a,p)
+        a.anchor=point(t,p.x,p.y,p.z)
+    end
+    for j=count+1,t.lit or 0 do place(t,t.guides[j],nil) end
+    t.lit=count
+end
+
+function wave(t,now)
+    if not t.lit or t.lit==0 or (t.next_wave or 0)>now then return end
+    t.next_wave=now+32
+    local spin=vector():set(0,frame(t).yaw+phase(now),0)
+    for j=1,t.lit do
+        local a=t.guides[j]
+        transform(assert(fetch(a),"lost board guide"),a.anchor,spin)
+    end
+end
+
+local function contains(t,cursor,x,z,dx,dz)
+    local function project(a,b)
+        return game.world2ui(point(t,x+a,16,z+b),false)
+    end
+    local a,b,c,d=project(dx,-dz),project(-dx,-dz),project(-dx,dz),project(dx,dz)
+    local function inside(p,q)
+        return (q.x-p.x)*(cursor.y-p.y)>=(q.y-p.y)*(cursor.x-p.x)
+    end
+    return inside(a,b) and inside(b,c) and inside(c,d) and inside(d,a)
+end
+
+function pick(t,cursor)
+    if t.nardy then
+        for i=1,24 do
+            if contains(t,cursor,column(i),i<=12 and 106 or -114,19,99) then return i end
+        end
+        if contains(t,cursor,0,106,22,99) then return 25 end
+    else
+        for i=1,64 do
+            local x,z=cell(i)
+            if contains(t,cursor,x,z,24.5,24.5) then return i end
+        end
+    end
+end

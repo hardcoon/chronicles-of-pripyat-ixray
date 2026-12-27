@@ -1,0 +1,588 @@
+-- Fixed cutaway of Raketa. UI layout is 1366x768, XML and the engine cursor use 1024x768.
+-- Geometry/hit coordinates use the unscaled 1000x405 plan in pf_rkt_chart.
+local sx=1024/1366
+local scale=1366/875
+local top=319.5-162*scale
+local chart=pf_rkt_chart
+local deck={clear={587,186},lights={554,124},private={348,162},bar={438,157},
+    first={546,184},second={566,110},third={607,181},beds={684,175},rest={819,132},fire={161,189},
+    corner={370,206},fort={278,272},shop={652,111}}
+local upper={fire={225,171},fort={139,175}}
+local zones={"lights","bar","first","second","third","beds","rest","fire","corner","fort","shop"}
+local hosts={"barman","holod","ashot"}
+local upgrades={bar={"food","furniture","board"},shop={"ammo","weapons","gear"}}
+local function project(x,y) return (x-500)*scale+683,top+y*scale end
+local function color(hex,a)
+    return GetARGB(a or 255,math.floor(hex/65536)%256,math.floor(hex/256)%256,hex%256)
+end
+local ink,dim,teal,gold,white,night=0xe6f1ed,0xaac2bf,0x82cebb,0xffbb60,0xffffff,0x102124
+local tint={}
+for i=0,255 do tint[i]=math.floor(0.5+255*(i/255)^1.55) end
+local function pigment(rgb)
+    return 65536*tint[math.floor(rgb/65536)%256]+256*tint[math.floor(rgb/256)%256]+tint[rgb%256]
+end
+local function tr(k) return game.translate_string("pf_rkt_plan_"..k) end
+local function name(k) return tr("zone_"..k) end
+local function fmt(n)
+    if not n then return "" end
+    return (tostring(n*1000):reverse():gsub("(%d%d%d)","%1 "):reverse():gsub("^ ","")).." "..tr("currency")
+end
+local function node(p,t,x,y,w,h)
+    local list=p.nodes[t]
+    if not list then list={};p.nodes[t]=list end
+    local i=(p.used[t] or 0)+1
+    p.used[t]=i
+    local obj=list[i]
+    if not obj then
+        if t=="pic" then obj=p.xml:InitStatic(t,p.base)
+        elseif t=="skin" then obj=p.xml:InitStatic(t,p.controls)
+        else obj=p.xml:InitTextWnd(t,p.letters) end
+        list[i]=obj
+    end
+    obj:SetWndRect(Frect():set(x*sx,y,(x+w)*sx,y+h))
+    obj:Show(true)
+    return obj
+end
+local art={
+    bg={1,1,1366,768},
+    ship={1380,6,72,72},
+    seats={1462,6,72,72},
+    roof={1544,6,72,72},
+    sound={1626,6,72,72},
+    mute={1708,6,72,72},
+    tick={1790,6,72,72},
+    back={1872,6,72,72},
+    close={1954,6,72,72},
+    reset={1380,88,72,72},
+    mouse={1462,88,72,72},
+    up={1544,88,72,72},
+    plus={1626,88,72,72},
+    bar={1708,88,72,72},
+    tool={1790,88,72,72},
+    box={1872,88,72,72},
+    meal={1954,88,72,72},
+    board={1380,170,72,72},
+    ammo={1462,170,72,72},
+    weapons={1544,170,72,72},
+    lamp={1626,170,72,72},
+    clear={1708,170,72,72},
+    swap={1790,170,72,72},
+    portrait_barman={1380,342,216,153},
+    thumb_barman={1380,505,144,144},
+    portrait_holod={1602,342,216,153},
+    thumb_holod={1540,505,144,144},
+    portrait_ashot={1824,342,216,153},
+    thumb_ashot={1700,505,144,144},
+    sheet={4,778,414,238},
+    btn={424,778,230,64},
+    pill={424,855,184,100},
+    ball={662,778,96,96},
+    square={766,778,24,24},
+    shadow={820,778,412,240},
+}
+
+local function icon(p,k,x,y,w,h,c,a)
+    local s=art[k]
+    local o=node(p,"skin",x,y,w,h)
+    o:SetTextureRect(Frect():set(s[1]+0.5,s[2]+0.5,s[1]+s[3]-0.5,s[2]+s[4]-0.5))
+    o:SetTextureColor(color(c and pigment(c) or white,a))
+end
+-- Each badge is a single antialiased cell. Columns 0..5 are map pins,
+-- 6..11 are the goal states, 12 is the portrait check and 13 the card dot.
+-- Height, pin Y, goals X/Y, pin, hover, goal, check and dot diameters in pixels.
+local badges={
+    {720,672,1542,672,22,24,18,16,10},
+    {900,700,1578,700,26,30,24,18,12},
+    {1080,734,1614,734,32,36,28,22,14},
+    {1200,774,1638,774,36,40,30,24,16},
+    {1440,818,1686,818,42,48,38,30,18},
+    {2160,870,1380,946,64,72,56,44,28}
+}
+local function badge(p,id,cx,cy)
+    local dev=device()
+    local h=dev.height
+    local fx,fy=dev.width/1366,h/768
+    local b=badges[1]
+    for i=2,#badges do
+        if h*2<b[1]+badges[i][1] then break end
+        b=badges[i]
+    end
+    local size=b[id<3 and 5 or id<6 and 6 or id<12 and 7 or id==12 and 8 or 9]
+    local u,v
+    if id<6 then u,v=1380+id*(b[6]+3),b[2]
+    else u,v=b[3]+(id-6)*(b[7]+3),b[4] end
+    -- CUIStatic floors only the origin. Allow for float roundoff during conversion.
+    local d=2*math.floor(size*h/(2*b[1])+.5)
+    local x=(math.floor(cx*fx+.5)-d/2+.125)/fx
+    local y=(math.floor(cy*fy+.5)-d/2+.125)/fy
+    local o=node(p,"skin",x,y,d/fx,d/fy)
+    o:SetTextureRect(Frect():set(u,v,u+size,v+size))
+    o:SetTextureColor(color(white))
+end
+local function fill(p,x,y,w,h,c,a)
+    icon(p,"square",x,y,w,h,c,a)
+end
+local function frame(p,k,x,y,w,h,bg,line)
+    icon(p,k,x,y,w,h,line)
+    icon(p,k,x+1,y+1,w-2,h-2,bg)
+end
+local function txt(p,x,y,w,h,s,c,font,align)
+    local o=node(p,(font or "body")..(align or "l"),x,y,w,h)
+    o:SetTextColor(color(pigment(c or ink)))
+    o:SetText(tostring(s))
+end
+local function link(p,id,x,y,w,h)
+    p.hits[#p.hits+1]={id,x,y,x+w,y+h}
+    return p.hover==id
+end
+local function reason(p,k) return p.impl.status(p.index[k],p.data) end
+local function count(p,k) return p.data.done[k] or 0 end
+local function price(p,k)
+    return p.quotes[k] and p.quotes[k][count(p,k)+1]
+end
+-- Finished fixtures remain visible. Only posts with actions can still be selected.
+local function selectable(p,k)
+    local d=p.data.done
+    if not d[k] or k=="bar" then return true end
+    if k=="fort" then return not d.guards end
+    if k=="shop" then
+        if not d.hire then return true end
+        for _,id in ipairs(upgrades.shop) do
+            if count(p,id)<p.index[id][3] then return true end
+        end
+    end
+    return k=="beds" and p.impl.missing(p.data,k)
+end
+local function nextStage(p)
+    local d=p.data.done
+    if not d.clear then return "clear" end
+    if not d.lights then return "lights" end
+    if not d.bar then return "bar" end
+    if not pf_rkt_zones.guest_factions[p.data.bartender] then return "bar" end
+end
+-- Bartender identities are mutually exclusive. Count the post once and omit staff from seats.
+local function totals(p)
+    local done,total=p.data.bartender and 1 or 0,1
+    for _,r in ipairs(p.rows) do
+        local k=r[1]
+        if k~="barman" and k~="holod" and k~="ashot" then
+            local limit=r[3] or 1
+            local n=math.min(limit,count(p,k))
+            total=total+limit
+            done=done+n
+        end
+    end
+    p.occupied,p.capacity=pf_rkt_visits.seat_counts()
+    p.progress,p.total=done,total
+end
+local navy,sub,green,paper,line,orange=0x1d3335,0x405655,0x146350,0xf3f0e2,0xbcc4b8,0xffc15a
+local signs={clear="clear",lights="lamp",bar="bar",private="clear",shop="tool",fort="roof",
+    food="meal",furniture="box",board="board",ammo="ammo",weapons="weapons",gear="tool"}
+local feedback={enabled=true}
+local function play(k)
+    if not feedback.enabled or not db.actor or not sound_object then return end
+    feedback[k]=feedback[k] or sound_object([[pf_rkt\ui\]]..k)
+    feedback[k]:play(nil,0,sound_object.s2d)
+end
+local function host(k) return k=="barman" or k=="holod" or k=="ashot" end
+local function sprite(p,k,c,a)
+    local s=chart.sprites[k]
+    local x,y=project(s[5],s[6])
+    local o=node(p,"pic",x,y,s[3]*scale/3.2,s[4]*scale/3.2)
+    o:SetTextureRect(Frect():set(s[1]+0.5,s[2]+0.5,s[1]+s[3]-0.5,s[2]+s[4]-0.5))
+    o:SetTextureColor(color(c and pigment(c) or white,a))
+end
+local function marker(p,k)
+    if not selectable(p,k) or k==p.key then return end
+    local a=(p.roof and upper or deck)[k]
+    local x,y=project(a[1],k=="bar" and 98 or k=="shop" and 64 or a[2])
+    local d=p.data.done
+    local up=k=="fort" and d.fort
+    if upgrades[k] and d[k] then
+        up=k=="shop" and not d.hire
+        for _,id in ipairs(upgrades[k]) do
+            if count(p,id)<(p.index[id][3] or 1) then up=true end
+        end
+    end
+    local shape=up and 1 or k=="bar" and 2 or 0
+    badge(p,shape+(p.focus==k and 3 or 0),x,y)
+    link(p,"badge_"..k,x-16,y-16,32,32)
+end
+local function scene(p)
+    local d=p.data.done
+    local selected=p.focus or p.key
+    local function layer(k,part,original)
+        part=part or k
+        if not original and not d[k] and selected~=k then sprite(p,part.."_ghost",nil,133)
+        else sprite(p,part) end
+        if selected==k then sprite(p,part.."_glow",0xffc360) end
+    end
+    if p.roof then
+        sprite(p,"roof")
+        layer("fire","fire_up")
+        layer("fort","fort_up")
+        marker(p,"fire")
+        marker(p,"fort")
+        return
+    end
+    sprite(p,"hull")
+    if not d.private then layer("private","motor",true) end
+    if not d.clear then layer("clear","debris",true);return end
+    sprite(p,"bags")
+    layer("lights")
+    if not d.lights then return end
+    layer("bar")
+    if p.required then
+        for i=3,#zones do if d[zones[i]] then layer(zones[i]) end end
+        return
+    end
+    for i=3,#zones do layer(zones[i]) end
+    marker(p,"private")
+    for i=2,#zones do marker(p,zones[i]) end
+end
+local function header(p)
+    local locked=p.required~=nil
+    icon(p,"ship",49,26,38,33,orange)
+    txt(p,97,26,142,34,tr("brand"),ink,"title")
+    fill(p,231,32,1,22,dim,100)
+    icon(p,"seats",255,34,18,18,teal)
+    txt(p,282,27,135,32,tr("usage"),ink)
+    txt(p,422,26,104,34,p.occupied.." / "..p.capacity,ink,"title")
+    txt(p,953,21,121,26,tr("grades"),ink)
+    txt(p,1059,21,73,26,p.progress.." / "..p.total,ink,"body","r")
+    fill(p,953,52,179,4,0x162f35)
+    if p.progress>0 then fill(p,953,52,179*p.progress/p.total,4,p.progress==p.total and teal or gold) end
+    local hot=not locked and link(p,"roof",1154,26,107,34)
+    local fg=locked and 0x80999c or hot and gold or ink
+    frame(p,"btn",1154,26,107,34,0x1b373e,hot and gold or 0x557178)
+    icon(p,"roof",1164,34,17,17,fg)
+    txt(p,1183,26,74,34,tr(p.roof and "deck" or "roof"),fg,"body","c")
+    hot=link(p,"audio",1276,26,36,34)
+    frame(p,"btn",1276,26,36,34,0x1b373e,hot and gold or 0x557178)
+    icon(p,feedback.enabled and "sound" or "mute",1285,34,18,18,hot and gold or ink)
+    fill(p,51,74,1261,1,dim,85)
+    if locked then
+        txt(p,51,87,212,22,tr("goals"),dim,"small")
+        for i=1,3 do
+            local y=116+(i-1)*28
+            local current=p.step==i
+            local done=p.step>i
+            local id=done and 11 or current and (5+i) or (7+i)
+            badge(p,id,60.5,y+9.5)
+            txt(p,80,y-3,255,25,tr("goal"..i),current and gold or done and ink or dim)
+        end
+    else
+        icon(p,"mouse",51,726,16,16,teal)
+        txt(p,74,721,292,26,p.focus and name(p.focus) or tr("select_zone"),dim,"small")
+    end
+    txt(p,1075,721,238,26,tr("esc_plan"),dim,"small","r")
+end
+local function primary(p,k,x,y,w,label,quote)
+    local why=reason(p,k)
+    local cost=quote or price(p,k)
+    local hot=not why and link(p,"buy_"..k,x,y,w,31)
+    frame(p,"btn",x,y,w,31,why and line or hot and 0xffda8c or orange,why and line or 0xc98e29)
+    txt(p,x+10,y,w-100,30,label,navy)
+    if cost then txt(p,x+w-105,y,95,30,fmt(cost),navy,"body","r") end
+end
+local function row(p,k,x,y,w,tech)
+    local n,cap=count(p,k),p.index[k][3] or 1
+    local label=tech and k~="gear" and tr("grade_"..k) or name(k)
+    fill(p,x,y,w,1,line)
+    icon(p,signs[k],x,y+12,17,17,green)
+    if tech then
+        txt(p,x+23,y+3,104,23,label,navy)
+        txt(p,x+118,y+3,38,23,n.." / "..cap,sub,"small","r")
+        for j=1,cap do
+            local unit=114/cap
+            fill(p,x+23+(j-1)*unit,y+29,unit-3,4,j<=n and 0x26846b or line)
+        end
+    else txt(p,x+23,y+1,w-109,39,label,navy,"small") end
+    if n==cap then
+        icon(p,"tick",x+w-79,y+14,14,14,green)
+        txt(p,x+w-64,y+1,64,39,tr(tech and "full" or "bought"),green,"small","r")
+    else
+        local width=tech and 96 or 84
+        local left=x+w-width
+        local hot=link(p,"buy_"..k,left,y+7,width,27)
+        frame(p,"btn",left,y+7,width,27,hot and 0xffde90 or 0xffcb69,0xd4a34e)
+        icon(p,tech and "up" or "plus",left+4,y+14,13,13,navy)
+        txt(p,left+18,y+7,width-23,26,fmt(price(p,k)),navy,"small","r")
+    end
+end
+local function faces(p,x,y,w)
+    local d=p.data
+    local pick=p.pick
+    local width=(w-14)/3
+    for i,k in ipairs(hosts) do
+        local left=x+(i-1)*(width+7)
+        local hot=link(p,"pick_"..k,left,y,width,82)
+        local sel=k==pick
+        frame(p,"pill",left,y,width,82,sel and orange or 0xf9f8ee,(sel or hot) and 0xbc7917 or 0x9ca99e)
+        icon(p,"portrait_"..k,left+1,y+1,width-2,58)
+        if sel then
+            badge(p,12,left+width-13,y+13)
+        end
+        txt(p,left,y+58,width,24,tr(k),navy,"body","c")
+    end
+    icon(p,"seats",x,y+90,15,15,sub)
+    txt(p,x+20,y+86,w-20,23,tr("guests_"..pick),sub,"small")
+    if not d.done.bar then primary(p,"bar",x,y+114,w,tr("counter"))
+    elseif d.bartender==pick then
+        fill(p,x,y+114,w,31,line)
+        txt(p,x,y+114,w,31,tr("on_duty"),sub,"body","c")
+    else primary(p,pick,x,y+114,w,tr(d.bartender and "replace" or "employ"),p.quotes.host[1]) end
+end
+local function bartender(p,x,y,w)
+    local k=p.data.bartender
+    icon(p,"thumb_"..k,x,y,40,40)
+    txt(p,x+49,y-3,w-133,23,tr(k),navy)
+    txt(p,x+49,y+18,w-46,23,tr("guests_"..k),sub,"small")
+    local hot=link(p,"swap",x+w-86,y-4,86,24)
+    frame(p,"btn",x+w-86,y-4,86,24,hot and 0xffdb8e or paper,line)
+    icon(p,"swap",x+w-80,y+1,14,14,sub)
+    txt(p,x+w-65,y-4,62,24,tr("swap"),navy,"small","c")
+    for i,id in ipairs(upgrades.bar) do row(p,id,x,y+48+(i-1)*39,w,false) end
+end
+local function card(p)
+    local k=p.key
+    local a=(p.roof and upper or deck)[k]
+    if not a then return end
+    local d=p.data.done
+    local why=reason(p,k)
+    local repair=d[k] and not why
+    local blocked=why and why~="done"
+    local facesOpen=k=="bar" and (not host(p.data.bartender) or p.swap)
+    local post=k=="bar" and not repair
+    local tech=k=="shop" and d.hire
+    local buy=k=="shop" and d.shop and "hire" or k=="fort" and d.fort and "guards" or k
+    local title=post and tr(facesOpen and (p.swap and "replace_host" or "hire_host") or "upgrade_bar") or tech and tr("mechanic_title") or name(buy)
+    local spots=p.index[k][4]
+    local w,h=286,91
+    if blocked then w=454
+    elseif post then w,h=304,facesOpen and 202 or 219
+    elseif tech then w,h=284,178
+    elseif (spots and not repair) or k=="clear" or k=="lights" or buy=="hire" or buy=="guards" or k=="private" then h=116 end
+    local cx,cy=project(a[1],a[2])
+    local x=math.max(15,math.min(1351-w,cx-w/2))
+    local y=p.roof and 518 or 442
+    if k=="fire" or k=="fort" then
+        x=math.max(x,396)
+        if not p.roof then y=491 end
+    elseif k=="private" or k=="corner" then y=484;x=math.max(x,402) end
+    local edge=math.max(x+6,math.min(x+w-6,cx))
+    if cx<x then
+        fill(p,cx,cy,edge-cx,1.3,gold,235)
+    end
+    fill(p,edge,math.min(cy,y),1.2,math.max(1,math.abs(cy-y)),gold,235)
+    badge(p,13,cx,cy)
+    link(p,"panel",x,y,w,h)
+    icon(p,"shadow",x-14,y-12,w+28,h+31,nil,172)
+    icon(p,"sheet",x,y,w,h,paper)
+    fill(p,x+3,y,w-6,2,orange)
+    if p.swap then
+        local hot=link(p,"back",x+5,y+5,30,30)
+        icon(p,"back",x+11,y+11,18,18,hot and green or navy)
+    else icon(p,signs[k] or "seats",x+13,y+12,17,17,green) end
+    txt(p,x+37,y+5,w-(p.required and 115 or 69),32,title,navy,"title")
+    if p.required then
+        txt(p,x+w-89,y+6,76,30,tr("step").." "..p.step.." / 3",sub,"small","r")
+    else
+        local over=link(p,"dismiss",x+w-36,y+3,34,33)
+        icon(p,"close",x+w-28,y+12,16,16,over and navy or sub)
+    end
+    x,y,w=x+14,y+43,w-28
+    if blocked then txt(p,x,y,w,31,p.impl.tr(why),sub,"small")
+    elseif post then
+        if facesOpen then faces(p,x,y,w) else bartender(p,x,y,w) end
+    elseif tech then
+        for i,key in ipairs(upgrades.shop) do row(p,key,x,y+(i-1)*42,w,true) end
+    else
+        if h==116 then
+            if spots and not repair then
+                icon(p,"seats",x,y,16,16,green)
+                txt(p,x+23,y-4,w-23,24,tr("seating").."  +"..spots,sub)
+            else txt(p,x,y-4,w,24,tr("short_"..buy),sub,"small") end
+            y=y+25
+        end
+        local action=repair and "repair" or (k=="private" or k=="clear") and "clean" or (buy=="guards" or buy=="hire") and "employ" or "install"
+        primary(p,buy,x,y,w,tr(action))
+    end
+end
+local function paint(p)
+    p.used={}
+    p.hits={}
+    scene(p)
+    header(p)
+    if p.key then card(p) end
+    if p.message then txt(p,340,704,686,37,p.message,gold,"body","c") end
+    for t,list in pairs(p.nodes) do
+        for i=(p.used[t] or 0)+1,#list do list[i]:Show(false) end
+    end
+end
+function refresh(win,message)
+    local p=win.plan
+    p.data=alife_storage_manager.get_state().pf_rkt_stages or {done={},ids={}}
+    p.required=nextStage(p)
+    p.step=p.required=="clear" and 1 or p.required=="lights" and 2 or 3
+    if p.required then
+        p.roof=false
+        p.key=p.required
+        p.swap=false
+    elseif p.key and not selectable(p,p.key) then p.key=nil end
+    p.message=message
+    p.next=time_global()+750
+    p.near=p.impl.near()
+    totals(p)
+    paint(p)
+end
+function init(win,rows,index,quotes,impl)
+    local xml=CScriptXmlInit()
+    xml:ParseFile("ui_pf_rkt_stages.xml")
+    xml:InitWindow("main",0,win)
+    local p={xml=xml,rows=rows,index=index,quotes=quotes,impl=impl,nodes={},roof=false,pick="barman"}
+    local bg=xml:InitStatic("skin",win)
+    local s=art.bg
+    bg:SetWndRect(Frect():set(0,0,1024,768))
+    bg:SetTextureRect(Frect():set(s[1]+.5,s[2]+.5,s[1]+s[3]-.5,s[2]+s[4]-.5))
+    p.base=xml:InitStatic("layer",win)
+    p.controls=xml:InitStatic("layer",win)
+    p.letters=xml:InitStatic("layer",win)
+    win.plan=p
+    refresh(win)
+end
+function close(win) win.plan=nil end
+local function cursor()
+    local v=GetCursorPosition()
+    return v.x/sx,v.y
+end
+local function box(x,y,a,b,c,d)
+    return x>=a and y>=b and x<=c and y<=d
+end
+
+
+-- Extend very thin fixtures and seat groups into the little gaps between them.
+local areas={
+    {"fire",123,115,223,242},{"fort",241,194,312,319},{"corner",290,179,416,223},
+    {"bar",410,112,459,218},{"bar",487,191,514,213},{"second",475,94,527,135},{"second",546,85,586,144},
+    {"first",524,159,570,211},{"third",582,153,627,207},{"shop",605,76,666,151},
+    {"beds",665,60,786,115},{"beds",666,110,696,151},{"beds",649,151,717,197},
+    {"rest",781,70,842,185},{"rest",712,151,802,193}
+}
+local function pick(p,x,y)
+    if p.roof then
+        if box(x,y,189,128,258,213) and selectable(p,"fire") then return "fire" end
+        if box(x,y,122,131,157,221) or box(x,y,100,135,124,159) or box(x,y,114,198,138,222)
+            or box(x,y,267,201,293,227) then return selectable(p,"fort") and "fort" or nil end
+        return
+    end
+    local d=p.data.done
+    if not d.clear then
+        if box(x,y,128,140,313,227) or box(x,y,283,139,462,218) or box(x,y,408,102,590,216)
+            or box(x,y,570,74,845,186) then return "clear" end
+        return
+    end
+    if not d.private and box(x,y,289,133,407,181) and y<204-.067*x then return "private" end
+    if not d.lights or not d.bar then
+        if box(x,y,404,99,598,223) or box(x,y,589,78,764,190) then return nextStage(p) end
+        return
+    end
+    if (x-730)^2+(y-169)^2<81 and selectable(p,"beds") then return "beds" end
+    -- The baked deck picker still marks the old boarding ramp as a bar target.
+    if box(x,y,205,360,286,405) then return end
+    local row=chart.lower[math.floor(y/5)+1]
+    local col=row and row:byte(math.floor(x/5)+1)
+    local key=col and zones[col-96]
+    if key and selectable(p,key) then return key end
+    for _,a in ipairs(areas) do
+        if box(x,y,a[2],a[3],a[4],a[5]) and selectable(p,a[1]) then return a[1] end
+    end
+end
+local function hit(p,x,y)
+    for i=#p.hits,1,-1 do
+        local r=p.hits[i]
+        if box(x,y,r[2],r[3],r[4],r[5]) then
+            if r[1]:sub(1,6)=="badge_" then return r[1],r[1]:sub(7) end
+            return r[1]
+        end
+    end
+    if not p.required then return nil,pick(p,500+(x-683)/scale,(y-top)/scale) end
+end
+
+-- Mandatory cards belong to the plan, so leaving the poster is always possible.
+function dismiss(win)
+    local p=win.plan
+    if not p or not p.key or p.required then return false end
+    if not p.swap then p.key=nil end
+    p.swap=false
+    p.focus,p.hover,p.message=nil,nil,nil
+    play("click")
+    paint(p)
+    return true
+end
+function click(win,x,y)
+    local p=win.plan
+    if not p then return end
+    local id,k=hit(p,x,y)
+    if id=="panel" then return end
+    p.focus,p.hover,p.message=nil,nil,nil
+    if id=="audio" then
+        feedback.enabled=not feedback.enabled
+    elseif id=="roof" then
+        p.roof=not p.roof
+        p.key,p.swap=nil,false
+    elseif id=="swap" then
+        p.swap=true
+        p.pick=p.data.bartender
+    elseif id=="back" then
+        p.swap=false
+    elseif id and id:sub(1,5)=="pick_" then
+        p.pick=id:sub(6)
+    elseif id and id:sub(1,4)=="buy_" then
+        local action=id:sub(5)
+        local first=not host(p.data.bartender)
+        local ok=win:choose(action)
+        if ok then
+            play((action=="clear" or action=="private") and "clear" or "pencil")
+            p.swap=false
+            if not p.required and ((host(action) and first) or action=="shop" or action=="hire" or action=="fort") then
+                p.key=nil
+            end
+            paint(p)
+        else play("click") end
+        return ok
+    elseif p.required then
+        return
+    else
+        if not k and not p.key then return end
+        p.key=k
+        p.swap=false
+    end
+    play("click")
+    paint(p)
+end
+function mouse(win,event)
+    if event==ui_events.WINDOW_KEY_PRESSED then click(win,cursor()) end
+    return true
+end
+function update(win)
+    local p=win.plan
+    if not p then return end
+    local now=time_global()
+    if now>=p.next then
+        p.next=now+750
+        local occupied,capacity=pf_rkt_visits.seat_counts()
+        if p.near~=p.impl.near() or p.occupied~=occupied or p.capacity~=capacity then
+            refresh(win,p.message)
+            return
+        end
+    end
+    local x,y=cursor()
+    if x==p.mx and y==p.my then return end
+    p.mx,p.my=x,y
+    local id,k=hit(p,x,y)
+    if id~=p.hover or k~=p.focus then
+        p.hover,p.focus=id,k
+        paint(p)
+    end
+end

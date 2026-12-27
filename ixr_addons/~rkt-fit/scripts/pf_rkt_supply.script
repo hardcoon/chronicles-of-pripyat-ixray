@@ -1,0 +1,273 @@
+-- Stock belongs to the two service characters. On a tier change, supply
+-- only the new lines. A new game date reconciles unsold stock to target.
+local goods={
+    ammo={
+        "9x18_fmj 9x18_pmm 7.62x25_p 9x19_fmj 11.43x23_fmj 12x70_buck",
+        "7.62x25_ps 9x19_pbp 11.43x23_hydro 50ae 12x76_zhekan 5.45x39_fmj 5.56x45_ss190 7.62x39_fmj",
+        "5.45x39_ap 5.56x45_ap 7.62x39_ap 9x39_pab9 9x39_sp5 7.62x51_fmj 7.62x54_7h1 vog-25 m209",
+        "9x39_ap 7.62x51_ap 7.62x54_7h14 7.62x54_ap 12.7x55_fmj 338_lapua 50bmg pkm_100 vog-25p og-7b gauss"
+    },
+    weapons={
+        {"pm fort tt33 pb bm16 toz34 izh18 kiparis",
+         "pmm hpsa beretta colt1911 walther bm16_full toz34_obrez"},
+        {"glock usp mp5 ppsh41 wincheaster1300 sks ak74u ak74",
+         "aps cz75 gsh18 oc33 sig220 pp2000 ump45 vityaz bizon mosin akm akms ak104 ak105 l85"},
+        {"mr153 spas12 ak103 abakan sig550 g36 val svd",
+         "desert_eagle aek971 ak101 ak12 fnc g36c groza hk416 lr300 m16a2 sig552 vepr vihr svu"},
+        {"scar fn2000 vintorez vssk rpk74 pkm m249 rg-6 rpg7",
+         "ace52 dvl10 fal l96 m98b remington700 rpd rpk sv98 gauss"}
+    }
+}
+local stock,policy
+local function current()
+    local a=alife_storage_manager.get_state()
+    return a and a.pf_rkt_stages
+end
+local function grade(key)
+    local data=current()
+    return data and data.done[key] or 0
+end
+function has_ammo() return grade("ammo")>0 end
+function has_weapons() return grade("weapons")>0 end
+
+local function prepare()
+    if policy then return end
+    stock={food={},ammo={},weapons={}}
+    local ini=system_ini()
+    local function valid(name)
+        return ini:section_exist(name) and ini:line_exist(name,"cost") and ini:r_u32(name,"cost")>0
+            and not (ini:line_exist(name,"quest_item") and ini:r_bool(name,"quest_item"))
+            and (not ini:line_exist(name,"can_trade") or ini:r_bool(name,"can_trade"))
+    end
+    local starter={kolbasa=3,vodka=2}
+    -- Leave explicit empty trade entries for legacy stock as well.
+    local excluded={vodka_script=true,lz_nm_strange_drink=true,lz_nm_strange_shot=true,lz_nm_strange_stew=true}
+    for key,tiers in pairs(goods) do
+        for tier,names in ipairs(tiers) do
+            -- First list is the launch stock, second list was added in revision 2.
+            for index,list in ipairs(type(names)=="table" and names or {names}) do
+                for name in list:gmatch("%S+") do
+                    local sec=(key=="ammo" and "ammo_" or "wpn_")..name
+                    if valid(sec) then
+                        stock[key][sec]={level=tier,added=index>1,
+                            count=key=="ammo" and (tier<=2 and 12 or 6) or 1,
+                            price=key=="ammo" and 1.25 or 1.5}
+                    end
+                end
+            end
+        end
+    end
+    local groups={food={"[food]"},ammo={"[ammo]"},weapons={"[weapons]"},closed={"[closed]"}}
+    ini:section_for_each(function(sec)
+        if ini:line_exist(sec,"inv_weight") or ini:line_exist(sec,"inv_name") then
+            if (starter[sec] or (ini:line_exist("inventory_sort_registry",sec)
+                and ini:r_string("inventory_sort_registry",sec)=="food")) and not excluded[sec] and valid(sec) then
+                local cooked=sec:match("_cook$")
+                stock.food[sec]={level=starter[sec] and 0 or 1,count=starter[sec],
+                    price=cooked and 2 or 1.25}
+            end
+            -- Missing keys inherit global prices. Empty keys exclude the
+            -- item, including other categories and the NPC's own equipment.
+            for key,lines in pairs(groups) do
+                local row=stock[key] and stock[key][sec]
+                lines[#lines+1]=row and (sec.." = "..row.price..", "..row.price) or sec
+            end
+        end
+        return false
+    end)
+    local text={}
+    for _,lines in pairs(groups) do text[#text+1]=table.concat(lines,"\n") end
+    policy=create_ini_file(table.concat(text,"\n\n").."\n")
+end
+
+-- Existing saves still have the smaller catalogue. On the first visit
+-- add only new weapon lines, leaving previously purchased guns sold out.
+local revision=2
+local function restock(npc,record,key,day)
+    local level=grade(key)
+    local last=record[key]
+    local expanded=key=="food" and level>0
+    local sameDay=last and last.day==day
+    local old=sameDay and last.revision~=revision
+    if sameDay and not old and last.tier==level then return end
+    local before=sameDay and last.tier or -1
+    if expanded then before=-1 end
+    local inventory={}
+    npc:iterate_inventory(function(_,item)
+        local k=item:section()
+        inventory[k]=(inventory[k] or 0)+1
+    end,npc)
+    for sec,row in pairs(stock[key]) do
+        local upgrade=old and row.level<=before
+        if row.level<=level and (row.level>before or upgrade) then
+            local held=inventory[sec] or 0
+            local target=expanded and math.random(5,10) or row.count
+            if upgrade and key=="ammo" and sec~="ammo_338_lapua" then
+                target=math.min(target,held+target*2/3)
+            elseif upgrade and key~="ammo" and not row.added then
+                target=held
+            end
+            for i=held+1,target do
+                if not alife():create(sec,npc:position(),npc:level_vertex_id(),npc:game_vertex_id(),npc:id()) then
+                    return
+                end
+            end
+        end
+    end
+    record[key]={tier=level,day=day,revision=revision}
+end
+
+local function update_post(data,id,vendor,day)
+    local n=id and level.object_by_id(id)
+    local st=n and db.storage[id]
+    local expected=vendor and "pf_rkt_vendor" or "pf_rkt_mech"
+    if not n or n:section()~=expected or not n:alive() or not st or not st.active_section
+        or n:is_talking() or db.actor:is_talking() then return end
+    prepare()
+    if not st.rkt_store then
+        n:buy_condition(policy,"closed")
+        n:sell_condition(policy,vendor and "food" or "closed")
+        st.rkt_store=true
+    end
+    data.stock=data.stock or {}
+    if vendor then
+        restock(n,data.stock,"food",day)
+    else
+        restock(n,data.stock,"ammo",day)
+        restock(n,data.stock,"weapons",day)
+    end
+end
+
+function update(data)
+    local y,m,d=game.get_game_time():get(0,0,0,0,0,0,0)
+    if not y or y<1 or m<1 or d<1 then return end
+    local day=y*10000+m*100+d
+    local bar=data.bartender and data.ids[data.bartender]
+    local tech=data.ids.hire
+    if bar then update_post(data,bar[1],true,day) end
+    if tech then update_post(data,tech[1],false,day) end
+end
+
+local function offer(first,second,key)
+    local actor=db.actor
+    local n=first and first:id()~=actor:id() and first or second
+    local data=current()
+    if not data or not n or not actor:is_talking() or not n:is_talking() then return end
+    local id=data.ids[key=="food" and data.bartender or "hire"]
+    if not id or id[1]~=n:id() or (key~="food" and grade(key)<1) then return end
+    if n:is_trade_enabled() and actor:is_trade_enabled() then
+        prepare()
+        n:buy_condition(policy,"closed")
+        n:sell_condition(policy,key)
+        actor:switch_to_trade()
+    end
+end
+
+function open_food(a,b) offer(a,b,"food") end
+function open_ammo(a,b) offer(a,b,"ammo") end
+function open_weapons(a,b) offer(a,b,"weapons") end
+
+-- Reuse Savka's live classification, lot sizes and prices, without replacing
+-- the vendor's existing food inventory with a native buy_supplies call.
+local shelves, catalogue_policy, display
+function has_furniture() return grade("furniture")>0 end
+local function catalogue()
+    if shelves then return end
+    local source=ini_file([[misc\trade\trade_pf_yanov_savka.ltx]])
+    local ini=system_ini()
+    local prices,lists={},{}
+    local groups={}
+    for i=0,source:line_count("savka_supplies")-1 do
+        local ok,k,v=source:r_line("savka_supplies",i,"","")
+        if ok and ini:section_exist(k) and source:line_exist("savka_sell",k) then
+            local kind=pf_hf_savka_trade.category_for_section(k)
+            local number=tonumber(v:match("^%s*(%d+)"))
+            if kind and number and number>0 then
+                lists[kind]=lists[kind] or {}
+                lists[kind][k]=number
+                prices[k]=source:r_string("savka_sell",k)
+                groups[kind]=groups[kind] or {"["..kind.."]"}
+            end
+        end
+    end
+    ini:section_for_each(function(sec)
+        if prices[sec] or ini:line_exist(sec,"inv_weight") or ini:line_exist(sec,"inv_name") then
+            for key,lines in pairs(groups) do
+                lines[#lines+1]=lists[key][sec] and (sec.." = "..prices[sec]) or sec
+            end
+        end
+        return false
+    end)
+    local text={}
+    for _,lines in pairs(groups) do text[#text+1]=table.concat(lines,"\n") end
+    catalogue_policy=create_ini_file(table.concat(text,"\n\n").."\n")
+    shelves=lists
+end
+
+local function vendor(n,data)
+    local ids=data and data.bartender and data.ids[data.bartender]
+    return n and ids and ids[1]==n:id() and n:section()=="pf_rkt_vendor" and n:alive()
+end
+
+local function select_shelf(a,b,key)
+    local actor=db.actor
+    local n=a and a:id()~=actor:id() and a or b
+    if display or not has_furniture() or not vendor(n,current()) or not actor:is_talking()
+        or not n:is_talking() or not actor:is_trade_enabled() or not n:is_trade_enabled() then return end
+    prepare()
+    catalogue()
+    local wanted=shelves[key]
+    if not wanted then return end
+    local amounts={}
+    n:iterate_inventory(function(_,it)
+        local k=it:section()
+        if wanted[k] then amounts[k]=(amounts[k] or 0)+1 end
+    end,n)
+    -- Only create the opened shelf. Wait for the server children to bind
+    -- before the trade UI takes its snapshot. The vendor can also sell food.
+    local pending={}
+    local sim=alife()
+    for sec,amount in pairs(wanted) do
+        for i=(amounts[sec] or 0)+1,amount do
+            local se=sim:create(sec,n:position(),n:level_vertex_id(),n:game_vertex_id(),n:id())
+            if se then pending[#pending+1]=se.id end
+        end
+    end
+    display={id=n:id(),key=key,pending=pending,deadline=time_global()+3500}
+end
+
+function reset_trade() display=nil end
+function update_trade()
+    if not display then return end
+    local n=level.object_by_id(display.id)
+    if not vendor(n,current()) then display=nil; return end
+    if display.pending then
+        local actor=db.actor
+        if not actor:is_talking() or not n:is_talking() or not has_furniture() or
+            not actor:is_trade_enabled() or not n:is_trade_enabled() then display=nil; return end
+        if time_global()<display.deadline then
+            while #display.pending>0 do
+                local item=level.object_by_id(display.pending[#display.pending])
+                if not item or not item:parent() or item:parent():id()~=n:id() then return end
+                display.pending[#display.pending]=nil
+            end
+        end
+        display.pending=nil
+        n:buy_condition(policy,"closed")
+        n:sell_condition(catalogue_policy,display.key)
+        actor:switch_to_trade()
+    else
+        local menu=ActorMenu.get_actor_menu()
+        if menu and menu:IsShown() and menu:GetMenuMode()==2 then return end
+        n:sell_condition(policy,"food")
+        display=nil
+    end
+end
+
+function open_storage(a,b) select_shelf(a,b,"storage") end
+function open_interactive(a,b) select_shelf(a,b,"interactive") end
+function open_lighting(a,b) select_shelf(a,b,"lighting") end
+function open_materials(a,b) select_shelf(a,b,"materials") end
+function open_house_building(a,b) select_shelf(a,b,"house_building") end
+function open_doors(a,b) select_shelf(a,b,"doors") end
+function open_decor(a,b) select_shelf(a,b,"general") end

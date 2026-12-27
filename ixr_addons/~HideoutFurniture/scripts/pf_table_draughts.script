@@ -1,0 +1,256 @@
+-- Russian draughts. The board runs from a8=1 to h1=64. Positive pieces
+-- belong to White. A king is worth +/-2. A move represents one landing.
+local directions={-9,-7,7,9}
+
+local function step(square,dir)
+    local dest=square+dir
+    if dest<1 or dest>64 then return nil end
+    local x=square%8
+    if x==0 and (dir==-7 or dir==9) then return nil end
+    if x==1 and (dir==-9 or dir==7) then return nil end
+    return dest
+end
+
+local function position(s)
+    local key={}
+    for i=1,64 do key[i]=string.char(67+s.board[i]) end
+    return table.concat(key)..s.turn
+end
+
+function new()
+    local s={board={},turn=1,taken={},history={},quiet=0,unchanged=0}
+    for i=1,64 do
+        local row=math.floor((i-1)/8)
+        local playable=(row+i)%2==0
+        s.board[i]=playable and (row<3 and -1 or row>4 and 1) or 0
+    end
+    s.history[position(s)]=1
+    return s
+end
+
+local function empty(s,square)
+    -- A captured piece still blocks its original diagonal until the full
+    -- capture ends. The moving piece may visit an empty square again.
+    return square and not s.taken[square] and s.board[square]==0
+end
+
+local function victim(s,from,dir,king)
+    local square=step(from,dir)
+    if king then
+        while empty(s,square) do square=step(square,dir) end
+    end
+    if square and s.board[square]*s.turn<0 and empty(s,step(square,dir)) then
+        return square
+    end
+end
+
+local function continuation(s,square,back)
+    -- While testing a king landing, the only changed diagonal behind the
+    -- moving piece is blocked by its latest victim.
+    for _,dir in ipairs(directions) do
+        if dir~=back and victim(s,square,dir,true) then return true end
+    end
+    return false
+end
+
+local function captures(s,from,list)
+    local king=math.abs(s.board[from])==2
+    for _,dir in ipairs(directions) do
+        local target=victim(s,from,dir,king)
+        if target then
+            local dest=step(target,dir)
+            local before,required=#list,false
+            repeat
+                -- If the king can turn after this victim, it must land where
+                -- the turn is possible. Distinct victims remain free choices.
+                local more=king and continuation(s,dest,-dir)
+                if more and not required then
+                    for i=#list,before+1,-1 do list[i]=nil end
+                    required=true
+                end
+                if more or not required then
+                    list[#list+1]={from=from,to=dest,capture=target}
+                end
+                dest=step(dest,dir)
+            until not king or not empty(s,dest)
+        end
+    end
+end
+
+function moves(s)
+    local out={}
+    if s.winner then return out end
+    if s.locked then
+        captures(s,s.locked,out)
+        return out
+    end
+    for from=1,64 do
+        if s.board[from]*s.turn>0 then captures(s,from,out) end
+    end
+    if #out>0 then return out end
+    for from=1,64 do
+        local piece=s.board[from]*s.turn
+        if piece>0 then
+            for _,dir in ipairs(directions) do
+                if piece==2 or dir*s.turn<0 then
+                    local dest=step(from,dir)
+                    while empty(s,dest) do
+                        out[#out+1]={from=from,to=dest}
+                        if piece==1 then break end
+                        dest=step(dest,dir)
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function advance(s,m)
+    local piece=s.board[m.from]
+    local promotion=(piece==1 and m.to<=8) or (piece==-1 and m.to>56)
+    s.board[m.from]=0
+    s.board[m.to]=promotion and 2*piece or piece
+    if m.capture then
+        s.taken[m.capture]=s.board[m.capture]
+        s.board[m.capture]=0
+        for _,dir in ipairs(directions) do
+            if victim(s,m.to,dir,math.abs(s.board[m.to])==2) then
+                s.locked=m.to
+                return
+            end
+        end
+    end
+    s.taken={}
+    s.locked=nil
+    s.turn=-s.turn
+    return promotion
+end
+
+-- Count completed turns, not individual jumps. A pawn move, promotion or
+-- capture makes the previous repetitions unreachable.
+local function drawn(s,pawn,captured,promoted)
+    local irreversible=pawn or captured
+    if irreversible then s.history={} end
+    local key=position(s)
+    s.history[key]=(s.history[key] or 0)+1
+    s.quiet=irreversible and 0 or s.quiet+1
+    s.unchanged=(captured or promoted) and 0 or s.unchanged+1
+    if s.history[key]>=3 or s.quiet>=30 then return true end
+
+    local count,kings,road={[1]=0,[-1]=0},{[1]=0,[-1]=0},{}
+    for square,piece in ipairs(s.board) do
+        if piece~=0 then
+            local side=piece>0 and 1 or -1
+            count[side]=count[side]+1
+            if math.abs(piece)==2 then
+                kings[side]=kings[side]+1
+                if (square-8)%7==0 then road[side]=true end
+            end
+        end
+    end
+    local n=count[1]+count[-1]
+    if kings[1]>0 and kings[-1]>0 then
+        if n<=3 and s.unchanged>=10 then return true end
+        if n<=5 and s.unchanged>=60 then return true end
+        if n<=7 and s.unchanged>=120 then return true end
+    end
+    -- A lone king has special endgame limits. Count only the stronger
+    -- player's moves since the corresponding position first arose.
+    local strong=count[1]>count[-1] and 1 or -1
+    local lone=count[-strong]==1 and kings[-strong]==1
+    local long=lone and kings[strong]>=3
+    local short=lone and ((count[strong]==3 and road[-strong]) or
+        (count[strong]==2 and kings[strong]>=1))
+    local inc=s.turn==-strong and 1 or 0
+    s.long=long and (s.long and s.long+inc or 0) or nil
+    s.short=short and (s.short and s.short+inc or 0) or nil
+    return (s.long and s.long>=15) or (s.short and s.short>=5)
+end
+
+function play(s,move)
+    if type(move)~="table" then return false end
+    for _,m in ipairs(moves(s)) do
+        if m.from==move.from and m.to==move.to and
+            (not move.capture or move.capture==m.capture) then
+            local pawn=math.abs(s.board[m.from])==1
+            local promoted=advance(s,m)
+            if not s.locked then
+                if #moves(s)==0 then
+                    s.winner=-s.turn
+                elseif drawn(s,pawn,m.capture,promoted) then
+                    s.winner=0
+                end
+            end
+            return true
+        end
+    end
+    return false
+end
+
+local function evaluate(s,side)
+    local score=0
+    for i,piece in ipairs(s.board) do
+        if piece~=0 then
+            local player=piece>0 and 1 or -1
+            local x,y=(i-1)%8,math.floor((i-1)/8)
+            local progress=player>0 and 7-y or y
+            local worth=math.abs(piece)==2 and 310 or 100+progress*4
+            if x>=2 and x<=5 then worth=worth+5 end
+            if (i-8)%7==0 and math.abs(piece)==2 then worth=worth+10 end
+            score=score+player*side*worth
+        end
+    end
+    return score
+end
+
+local function after(s,m)
+    local next_state={board={},turn=s.turn,taken={}}
+    for i=1,64 do next_state.board[i]=s.board[i] end
+    for i,n in pairs(s.taken) do next_state.taken[i]=n end
+    advance(next_state,m)
+    return next_state
+end
+
+-- Short local minimax. Follow forced sequences without charging an extra
+-- turn per jump. Give each candidate a fixed budget to bound frame cost.
+local function search(s,side,depth,budget,alpha,beta)
+    budget.left=budget.left-1
+    if budget.left<=0 then return evaluate(s,side) end
+    local choices=moves(s)
+    if #choices==0 then return -s.turn*side*10000 end
+    if depth<=0 and not choices[1].capture then return evaluate(s,side) end
+    local maximize=s.turn==side
+    local best=maximize and -math.huge or math.huge
+    for _,move in ipairs(choices) do
+        local child=after(s,move)
+        local value=search(child,side,depth-(child.locked and 0 or 1),budget,alpha,beta)
+        if maximize then
+            best=math.max(best,value)
+            alpha=math.max(alpha,best)
+        else
+            best=math.min(best,value)
+            beta=math.min(beta,best)
+        end
+        if beta<=alpha or budget.left<=0 then break end
+    end
+    return best
+end
+
+function ai(s,legal)
+    legal=legal or moves(s)
+    if #legal<=1 then return legal[1] end
+    local chosen,best,ties=nil,-math.huge,0
+    for _,m in ipairs(legal) do
+        local child=after(s,m)
+        local limit={left=math.max(4,math.floor(220/#legal))}
+        local score=search(child,s.turn,child.locked and 2 or 1,limit,-math.huge,math.huge)
+        if score>best then
+            chosen,best,ties=m,score,1
+        elseif score==best then
+            ties=ties+1
+            if math.random(ties)==1 then chosen=m end
+        end
+    end
+    return chosen
+end

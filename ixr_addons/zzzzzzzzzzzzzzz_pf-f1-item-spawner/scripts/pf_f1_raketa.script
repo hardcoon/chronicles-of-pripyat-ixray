@@ -1,0 +1,137 @@
+-- Temporary Raketa design palette. No per-frame work or save callbacks.
+-- Only this list determines which items move out of the regular Items view.
+local sections = {
+    "pf_hfg_skad_counter_item",
+    "pf_hfg_skad_table_item",
+    "pf_hfg_raketa_counter_item",
+    "pf_hfg_raketa_seats_item",
+    "pf_hfg_skad_stool_item",
+    "pf_hfg_raketa_chair_item",
+    "pf_hfg_skad_case_item",
+    "pf_hfg_skad_box_item",
+    "pf_hfg_skad_crate_item",
+    "pf_hfg_raketa_small_item",
+    "pf_hfg_skad_drum_item",
+    "pf_hfg_skad_barrel_item",
+    "pf_hfg_skad_tyre_item",
+    "pf_hfg_skad_bunk_item",
+}
+local order = {}
+for i, section in ipairs(sections) do order[section] = i end
+
+local function tr(id) return game.translate_string(id) end
+
+function split(items, counts)
+    local regular, kit = {}, {}
+    for _, item in ipairs(items) do
+        if order[item.section] and item.group == 135 then
+            kit[#kit + 1] = item
+            counts[item.group] = counts[item.group] - 1
+        else
+            regular[#regular + 1] = item
+        end
+    end
+    table.sort(kit, function(a, b) return order[a.section] < order[b.section] end)
+    return regular, kit
+end
+
+-- The full kit is independent of the search query and the world drop mode.
+function give(kit)
+    if not kit then
+        local items, counts = pf_f1_item_catalog.build_catalog()
+        local regular
+        regular, kit = split(items, counts)
+    end
+    local ini = system_ini()
+    if #kit ~= #sections then return tr("pf_f1_rkt_missing") end
+    for i, item in ipairs(kit) do
+        if item.section ~= sections[i] or item.group ~= 135 or pf_f1_item_catalog.is_sensitive(item)
+            or ini:r_float(item.section, "inv_weight") ~= 0 then return tr("pf_f1_rkt_missing") end
+    end
+    local count = 0
+    for _, item in ipairs(kit) do
+        for i = 1, 10 do
+            local object, err = pf_f1_item_catalog.spawn(item, "inventory")
+            if not object then
+                return string.format(tr("pf_f1_rkt_partial"), count, tr(err or "pf_f1_status_create_failed"))
+            end
+            count = count + 1
+        end
+    end
+    return string.format(tr("pf_f1_rkt_given"), #kit, count)
+end
+
+-- Interior on the main deck, including a small margin for wall/ceiling props.
+local function inside(p)
+    return p[1] >= 931.05 and p[1] <= 938.31 and p[3] >= -164.35 and p[3] <= -142.60
+        and p[2] >= -5.60 and p[2] <= -2.30
+end
+
+function save_plan()
+    if not db.actor or level.name() ~= "pripyat_full" then return tr("pf_f1_rkt_room") end
+    local p = db.actor:position()
+    if not inside({p.x, p.y, p.z}) then return tr("pf_f1_rkt_room") end
+    local files, world = pf_interiors_files, pf_interiors_world
+    if not files or not world then return tr("pf_f1_rkt_files") end
+    local plans, invalid = files.list()
+    if invalid > 0 and #plans == 0 then return tr("pf_f1_rkt_files") end
+    local n = 0
+    for _, plan in ipairs(plans) do
+        local index = plan.name:match("^" .. tr("pf_f1_rkt_name") .. " %- (%d+)$")
+            or plan.name:match("^" .. tr("pf_f1_rkt_other_name") .. " %- (%d+)$")
+        n = math.max(n, tonumber(index) or 0)
+    end
+    local name = tr("pf_f1_rkt_name") .. " - " .. (n + 1)
+    local layout, err = world.capture(name, 25)
+    if not layout then return tr(err or "pf_f1_rkt_files") end
+    local objects = {}
+    for _, object in ipairs(layout.objects) do
+        if inside(object.position) then objects[#objects + 1] = object end
+    end
+    if #objects == 0 then return tr("pf_interiors_empty_radius") end
+    layout.objects = objects
+    local valid, reason = world.validate(layout, true)
+    if not valid then return tr(reason or "pf_f1_rkt_files") end
+    -- No file ID is passed. The standard library allocates a new .pfint every time.
+    local id, problem = files.store(layout)
+    if not id then return tr(problem or "pf_f1_rkt_files") end
+    printf("Raketa: saved %s (%d) as %s", name, #objects, id)
+    return string.format(tr("pf_f1_rkt_saved"), name, #objects)
+end
+
+function attach(ui)
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_pf_f1_raketa.xml")
+    ui.raketa_items = {}
+    ui.raketa_tab = xml:Init3tButton("raketa_tab", ui.form)
+    ui.raketa_give = xml:Init3tButton("raketa_give", ui.items_panel)
+    ui.raketa_plan = xml:Init3tButton("raketa_plan", ui.items_panel)
+    local function bind(button, name, handler)
+        ui:Register(button, name)
+        ui:AddCallback(name, ui_events.BUTTON_CLICKED, handler, ui)
+    end
+    bind(ui.raketa_tab, "pf_f1_rkt_tab", function(d) d:SetActiveTab("raketa") end)
+    bind(ui.raketa_give, "pf_f1_rkt_give", function(d)
+        d:HideContextMenu()
+        d:SetStatus(give(d.raketa_items))
+    end)
+    bind(ui.raketa_plan, "pf_f1_rkt_plan", function(d)
+        d:HideContextMenu()
+        d:SetStatus(save_plan())
+    end)
+end
+
+function switch(ui, tab, active, inactive)
+    local selected = tab == "raketa"
+    ui.raketa_tab:SetTextureColor(selected and active or inactive)
+    ui.raketa_give:Show(selected)
+    ui.raketa_plan:Show(selected)
+    ui.category:Show(not selected)
+    if tab ~= "items" and not selected then return end
+    if selected == (ui.raketa_view == true) then return end
+    ui.raketa_view = selected
+    if selected then ui.previous_item_query = ui.search_edit:GetText() or "" end
+    ui.search_edit:SetText(selected and "" or (ui.previous_item_query or ""))
+    ui:ApplyFilter()
+end
+

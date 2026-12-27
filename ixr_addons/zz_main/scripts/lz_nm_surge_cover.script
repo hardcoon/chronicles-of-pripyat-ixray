@@ -181,7 +181,53 @@ local function surge_active()
 	return manager ~= nil and manager.started == true and manager.task_given == true
 end
 
-local function static_actor_in_cover()
+-- Raketa deck cross sections from the Pripyat Full collision mesh.
+-- Each row gives Z, port X and starboard X, from the fire pit to the bow.
+-- Join both floor sections over the doorway. Keep the roof and gangway outside.
+local raketa_deck = {
+	{-178.78479, 932.89630, 936.47772},
+	{-178.52341, 931.90613, 937.61523},
+	{-171.00212, 931.55139, 937.82269},
+	{-164.37070, 931.28204, 938.09198},
+	{-164.15761, 931.28204, 938.08423},
+	{-163.83507, 931.28204, 938.08423},
+	{-162.46397, 931.27045, 938.09576},
+	{-160.90642, 931.26294, 938.10333},
+	{-159.31851, 931.25568, 938.11060},
+	{-157.74487, 931.24652, 938.11975},
+	{-156.16908, 931.24146, 938.12482},
+	{-154.59036, 931.23883, 938.12738},
+	{-153.01161, 931.23633, 938.12988},
+	{-151.43471, 931.23315, 938.13306},
+	{-149.85779, 931.22968, 938.13654},
+	{-148.26582, 931.22363, 938.14258},
+	{-146.68631, 931.22015, 938.14606},
+	{-145.35362, 931.21741, 938.14886},
+	{-144.84886, 931.21741, 938.14886},
+	{-143.65625, 931.56036, 937.80585},
+	{-142.79321, 933.11761, 936.24866},
+}
+
+local function inside_raketa(position)
+	if not position or position.y < -5.60 or position.y > -2.80
+		or position.x < 931.21 or position.x > 938.15
+		or position.z < raketa_deck[1][1] or position.z > raketa_deck[#raketa_deck][1]
+		or level.name() ~= "pripyat_full" then
+		return false
+	end
+	for i = 2, #raketa_deck do
+		local b = raketa_deck[i]
+		if position.z <= b[1] then
+			local a = raketa_deck[i-1]
+			local t = (position.z - a[1]) / (b[1] - a[1])
+			return position.x >= a[2] + t * (b[2] - a[2])
+				and position.x <= a[3] + t * (b[3] - a[3])
+		end
+	end
+	return false
+end
+
+local function static_actor_in_cover(position)
 	if not db.actor or not surge_manager or not surge_manager.get_surge_manager then return false end
 	local manager = surge_manager.get_surge_manager()
 	-- Let CSurgeManager consume its load flag first. Calling get_nearest_cover
@@ -189,7 +235,7 @@ local function static_actor_in_cover()
 	if not manager or manager.loaded then return false end
 	local cover_id = manager:get_nearest_cover()
 	local storage = cover_id and db.storage[cover_id]
-	return storage ~= nil and storage.object ~= nil and storage.object:inside(db.actor:position())
+	return storage ~= nil and storage.object ~= nil and storage.object:inside(position)
 end
 
 class "lz_nm_surge_cover_hud" (CUIScriptWnd)
@@ -405,7 +451,7 @@ function cover_ratio()
 end
 
 function actor_in_dynamic_cover()
-	return is_supported_level() and dynamic_safe == true
+	return is_supported_level() and (dynamic_safe or inside_raketa(db.actor and db.actor:position()))
 end
 
 function npc_immunity_active()
@@ -472,7 +518,8 @@ function update(now)
 	end
 	update_dynamic_state(now)
 
-	local overall_safe = static_actor_in_cover() or dynamic_safe
+	local position = db.actor:position()
+	local overall_safe = static_actor_in_cover(position) or dynamic_safe or inside_raketa(position)
 	if overall_safe_last ~= nil and overall_safe_last ~= overall_safe then
 		show_transition_message(overall_safe)
 	end

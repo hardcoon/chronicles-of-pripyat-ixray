@@ -1,0 +1,405 @@
+-- Each save owns its progress. Charge only for new purchases.
+local state={}
+local impl={}
+local masks={"raketa_counter","raketa_seats","raketa_crates","raketa_radio","raketa_motor"}
+local rows={
+    {"clear"}, {"lights","clear"}, {"bar","lights"},
+    {"barman","bar"}, {"holod","bar"}, {"ashot","bar"},
+    {"private","clear"}, {"food","bar"}, {"furniture","bar"}, {"board","bar"},
+    {"shop","bar"}, {"hire","shop"}, {"ammo","hire",4}, {"weapons","hire",4}, {"gear","hire",3},
+    {"first","bar",1,2}, {"second","bar",1,3}, {"third","bar",1,3},
+    {"beds","bar",1,3}, {"rest","bar",1,3}, {"fire","bar",1,4},
+    {"corner","bar",1,1}, {"fort","bar"}, {"guards","fort"}
+}
+-- Prices in thousands, shared with the plan. Each tier is a separate purchase.
+local quotes={
+    clear={40},lights={10},bar={50},private={200},shop={200},hire={20},board={30},host={5},
+    first={20},second={30},third={30},beds={150},rest={250},fire={200},corner={10},
+    fort={100},guards={50},food={20},furniture={10},ammo={10,25,50,75},weapons={40,80,120,150},gear={10,15,20}}
+local roles={m="pf_rkt_vendor",["18"]="pf_rkt_mech"}
+local choices={barman=[[actors\pf_rkt\barman]],holod=[[actors\pf_rkt\holod]],ashot=[[actors\pf_rkt\barman_3]]}
+local names={["11"]="garik",roof="zhorik",["18"]="tech"}
+local byKey={}
+for _,r in ipairs(rows) do byKey[r[1]]=r end
+
+function impl.allowed()
+    return db.actor and db.actor:alive() and alife() and level.name()=="pripyat_full"
+        and alife_storage_manager.get_state().pf_rkt_poster_unlocked==true
+end
+function impl.near()
+    local p=db.actor:position()
+    return (p.x-934.5)^2+(p.z+161)^2+(p.y+5.366)^2<=50*50
+end
+function impl.legacy(root)
+    if root.pf_rkt_room then return true end
+    if root.pf_rkt_stages then return false end
+    local ed=root.pf_npc_editor
+    for _,r in pairs(ed and ed.npcs or {}) do
+        if r.level=="pripyat_full" and r.label and r.label:sub(1,7)=="raketa_" then return true end
+    end
+    return false
+end
+function impl.masks(deck,motor)
+    if not level.set_static_mask or not level.static_mask_hidden then return false end
+    local prior={}
+    for i,k in ipairs(masks) do
+        local hide=deck==true
+        if i==5 then hide=motor==true end
+        prior[i]=level.static_mask_hidden(k)
+        if not level.set_static_mask(k,hide) or level.static_mask_hidden(k)~=hide then
+            for j=1,i do level.set_static_mask(masks[j],prior[j]) end
+            return false
+        end
+    end
+    return true
+end
+-- Match only the original positions in a purchased workshop. Static collision
+-- is built at spawn, so replace the fixture together with its saved ID once.
+local bench = {
+    pf_rkt_dm_storage05={43,-4.402161121},
+    pf_rkt_dm_junk={45,-4.404818058},
+    pf_rkt_dm_documents_1={50,-4.404388905},
+    pf_rkt_dg_open_device={52,-4.817575932},
+}
+local function settle_workbench(ids)
+    if not ids then return end
+    local sim = alife()
+    for i,id in pairs(ids) do
+        local se = sim:object(id)
+        local fix = se and bench[se:section_name()]
+        if fix then
+            local row = pf_rkt_layout.places[fix[1]]
+            local pos = se.position
+            if row[1] == se:section_name() and math.abs(pos.y-fix[2]) < .001
+                and math.abs(pos.x-row[2]) < .001 and math.abs(pos.z-row[4]) < .001 then
+                local replacement = pf_rkt_room.place(row,se.m_game_vertex_id)
+                ids[i] = replacement
+                sim:release(se,true)
+            end
+        end
+    end
+end
+
+function impl.restore()
+    local root=alife_storage_manager.get_state()
+    if not root then return end
+    local old=impl.legacy(root)
+    local done=root.pf_rkt_stages and root.pf_rkt_stages.done or {}
+    state.ready=impl.masks(old or done.clear==1,old or done.private==1)
+    settle_workbench(root.pf_rkt_room or (root.pf_rkt_stages and root.pf_rkt_stages.ids.shop))
+    if not old and root.pf_rkt_stages then
+        local data=root.pf_rkt_stages
+        if state.ready and done.clear==1 then impl.restore_entrance(data) end
+        impl.upgrade_posts(data)
+    end
+    state.legacy=old
+    state.loaded=true
+end
+-- Older test saves can already contain these fixtures under lights or shop.
+-- Keep their original IDs. Offer missing parts when the player opens a finished zone.
+local moved={[12]="lights",[18]="lights",[23]="lights",[46]="lights",[66]="shop",[84]="shop",[96]="shop"}
+function impl.owned(data,key,slot)
+    local section=pf_rkt_layout.places[slot][1]
+    for _,id in ipairs(data.ids[key] or {}) do
+        local se=alife():object(id)
+        if se and se:section_name()==section then return true,id end
+    end
+    return false
+end
+-- Old saves either put the sandbags under the bar, or stopped at the first
+-- two objectives. Keep the existing server object, and the trim at clear[1].
+function impl.restore_entrance(data)
+    local slot=pf_rkt_zones.zones.clear[1]
+    if impl.owned(data,"clear",slot) then return end
+    local ids=data.ids.clear or {}
+    local _,bag=impl.owned(data,"bar",slot)
+    if bag then
+        for i,id in ipairs(data.ids.bar) do
+            if id==bag then table.remove(data.ids.bar,i); break end
+        end
+    else
+        local journal={}
+        local ok,id=pcall(pf_rkt_room.place,pf_rkt_layout.places[slot],601,journal)
+        if not ok then
+            for _,v in ipairs(journal) do
+                local se=alife():object(v)
+                if se then alife():release(se,true) end
+            end
+            if SemiLog then SemiLog("[Raketa] entrance "..tostring(id)) end
+            return
+        end
+        bag=id
+    end
+    ids[#ids+1]=bag
+    data.ids.clear=ids
+end
+function impl.missing(data,key)
+    if key=="beds" then
+        return not impl.owned(data,"beds",66) and not impl.owned(data,"shop",66)
+    end
+    return false
+end
+function impl.status(r,data)
+    if state.legacy then return "legacy" end
+    if not state.ready then return "masks" end
+    if not impl.near() then return "far" end
+    local key=r[1]
+    if choices[key] and data.bartender==key then return "done" end
+    if (data.done[key] or 0)>=(r[3] or 1) then
+        -- Repairs of previously purchased fixtures remain available on old saves.
+        if not impl.missing(data,key) then return "done" end
+    elseif key~="clear" and key~="lights" and key~="bar" and not choices[key]
+        and not pf_rkt_zones.open_for_guests(data) then
+        return "locked"
+    end
+    if r[2] and not data.done[r[2]] then return "locked" end
+end
+
+function impl.post(label,key,graph,journal,created)
+    local spec=pf_rkt_zones.posts[label]
+    local api=pf_npc_editor.scene_api()
+    local pr=assert(api.load_profiles()[spec[1]],"profile "..label)
+    local pos=vector():set(spec[3],spec[4],spec[5])
+    local lv=level.vertex_id(pos)
+    if not level.valid_vertex_id(lv) then lv=db.actor:level_vertex_id() end
+    local wrapper=roles[label] or pr.wrapper
+    local se=assert(alife():create(wrapper,pos,lv,graph),label)
+    journal[#journal+1]=se.id
+    created[#created+1]=se.id
+    local r={id=se.id,wrapper=wrapper,profile=roles[label] or pr.profile,specific=roles[label] or pr.specific,level=level.name(),
+        x=pos.x,y=pos.y,z=pos.z,yaw=spec[6],state=spec[2],label="raketa_"..label,
+        level_vertex_id=lv,game_vertex_id=graph,off_mesh=true,pending_delete=false,scene_static_owner=true}
+    api.put_record(r)
+    api.pin_server_record(se,r)
+    se:o_torso().yaw=-r.yaw
+    pf_npc_editor.scene_invalidate(r.id)
+    local skin
+    if label=="11" or label=="roof" then skin=[[actors\pf_rkt\garik]]
+    elseif label=="18" then skin=[[actors\stalker_bandit\stalker_bandit_2]]
+    else skin=choices[key] end
+    if skin then assert(se:set_visual(skin),"visual "..skin) end
+    se:set_character_name("pf_rkt_"..(names[label] or key).."_name")
+end
+
+-- Old prototype posts shared one generic character with the scene editor.
+-- Only replace our two generated service posts, never an editor NPC or a visitor.
+function impl.upgrade_posts(data)
+    local api=pf_npc_editor.scene_api()
+    for label,wrapper in pairs(roles) do
+        local key=label=="m" and data.bartender or "hire"
+        if label=="m" and not data.bartender then key=nil end
+        local ids=key and data.ids[key]
+        local id=ids and ids[1]
+        local r=id and api.get_record(id)
+        local old=r and alife():object(id)
+        if old and r.scene_static_owner and r.label=="raketa_"..label and not r.pending_delete
+            and r.wrapper=="pf_ne_npc_0152" and old:section_name()==r.wrapper and old:alive() then
+            local journal,created={},{}
+            local ok,err=pcall(impl.post,label,key,old.m_game_vertex_id,journal,created)
+            if ok then
+                ids[1]=journal[1]
+                api.remove_record(id)
+                alife():release(old,true)
+            else
+                for _,v in ipairs(created) do api.remove_record(v) end
+                for _,v in ipairs(journal) do
+                    local se=alife():object(v)
+                    if se then alife():release(se,true) end
+                end
+                if SemiLog then SemiLog("[Raketa] service post "..tostring(err)) end
+            end
+        end
+    end
+end
+
+-- The server owns the stable post ID. Refresh its live model as well as its saved visual.
+function impl.change_bartender(key,data)
+    local id=data.ids[data.bartender][1]
+    local r=alife_storage_manager.get_state().pf_npc_editor.npcs[tostring(id)]
+    local se=assert(alife():object(id),"bartender missing")
+    assert(r and r.label=="raketa_m" and r.wrapper==se:section_name(),"wrong bartender")
+    local obj=level.object_by_id(id)
+    assert(not obj or (obj:alive() and not obj:is_talking()),"bartender busy")
+    local visual=choices[key]
+    assert(se:set_visual(visual),"visual "..visual)
+    if obj then
+        -- A running animation belongs to the old skeleton. A matching state
+        -- name alone would suppress the first cycle on the replacement.
+        local api=pf_npc_editor.scene_api()
+        local storage=db.storage[id]
+        if storage and storage.state_mgr then
+            api.reset_pose_executors(storage.state_mgr,{})
+        end
+        obj:set_visual_name(visual,true)
+        level.set_scene_occupant(obj,true)
+        if storage and storage.state_mgr then
+            api.apply_state_target(obj,storage,r.state,vector():set(r.x,r.y,r.z),r.yaw,true)
+        end
+    end
+    se:set_character_name("pf_rkt_"..key.."_name")
+    pf_npc_editor.scene_invalidate(id)
+end
+function impl.install(key,data,ids,created)
+    local graph=db.actor:game_vertex_id()
+    if key=="clear" then
+        pf_rkt_room.place(pf_rkt_zones.trim,graph,ids)
+        pf_rkt_room.place(pf_rkt_layout.places[pf_rkt_zones.zones.clear[1]],graph,ids)
+        assert(impl.masks(true,false),"deck mask")
+    elseif key=="private" then
+        local trim=alife():object(data.ids.clear[1])
+        assert(trim and trim:section_name()=="pf_rkt_motor_trim","missing motor trim")
+        assert(impl.masks(true,true),"engine mask")
+        alife():release(trim,true)
+        table.remove(data.ids.clear,1)
+    elseif choices[key] then
+        if data.bartender then impl.change_bartender(key,data)
+        else impl.post("m",key,graph,ids,created) end
+    elseif key=="hire" then
+        impl.post("18",key,graph,ids,created)
+    elseif key=="guards" then
+        impl.post("11",key,graph,ids,created)
+        impl.post("roof",key,graph,ids,created)
+    else
+        local places=pf_rkt_zones.zones[key]
+        local extra=data.done[key] and places
+        if key=="bar" and not extra then pf_rkt_room.place(pf_rkt_zones.cap,graph,ids) end
+        for _,n in ipairs(places or {}) do
+            local prior=moved[n]
+            if (not extra or prior=="shop") and
+                not (prior and impl.owned(data,prior,n)) and
+                not (extra and impl.owned(data,key,n)) then
+                pf_rkt_room.place(pf_rkt_layout.places[n],graph,ids)
+            end
+        end
+    end
+end
+
+function apply(key)
+    if not impl.allowed() or not byKey[key] or state.busy then return false,"blocked" end
+    if not state.loaded then impl.restore() end
+    local root=alife_storage_manager.get_state()
+    local data=root.pf_rkt_stages or {done={},ids={}}
+    local reason=impl.status(byKey[key],data)
+    if reason then return false,reason end
+    -- A completed zone passes status only to restore a missing fixture on an older save.
+    local tier=(data.done[key] or 0)+1
+    local repair=not choices[key] and tier>(byKey[key][3] or 1)
+    local price=choices[key] and quotes.host[1] or quotes[key] and quotes[key][tier]
+    if not repair and not price then return false,"failed" end
+    local fee=repair and 0 or price*1000
+    if db.actor:money()<fee then return false,"funds" end
+    state.busy=true
+    local ids,created={},{}
+    local ok,err=xpcall(function() impl.install(key,data,ids,created) end,debug.traceback)
+    state.busy=false
+    if not ok then
+        for _,id in ipairs(created) do pf_npc_editor.scene_api().remove_record(id) end
+        for i=#ids,1,-1 do
+            local se=alife():object(ids[i])
+            if se then alife():release(se,true) end
+        end
+        impl.masks(data.done.clear==1,data.done.private==1)
+        if SemiLog then SemiLog("[Raketa] "..tostring(err)) end
+        return false,"failed"
+    end
+    if choices[key] then
+        local old=data.bartender
+        if old then
+            ids=data.ids[old]
+            data.ids[old],data.done[old]=nil,nil
+        end
+        data.bartender=key
+        pf_rkt_voices.bartender_changed()
+    elseif repair then
+        for _,id in ipairs(ids) do table.insert(data.ids[key],id) end
+        return true,"done"
+    end
+    data.done[key]=(data.done[key] or 0)+1
+    data.ids[key]=ids
+    root.pf_rkt_stages=data
+    if fee>0 then db.actor:give_money(-fee) end
+    if choices[key] then pf_rkt_poster.finish() end
+    return true,"done"
+end
+
+function impl.tr(key) return game.translate_string("pf_rkt_step_"..key) end
+class "pf_rkt_window" (CUIScriptWnd)
+function pf_rkt_window:__init() super()
+    self:SetWindowName("pf_rkt_window")
+    pf_rkt_plan.init(self,rows,byKey,quotes,impl)
+end
+function pf_rkt_window:refresh(message)
+    pf_rkt_plan.refresh(self,message)
+end
+function pf_rkt_window:choose(key)
+    if key=="close" then self:Close();return end
+    local ok,why=apply(key)
+    if ok then self.upgraded=true end
+    self:refresh(not ok and impl.tr(why) or nil)
+    return ok
+end
+function pf_rkt_window:Close()
+    if state.ui==self then
+        pf_rkt_plan.close(self)
+        state.ui=nil
+        local upgraded=self.upgraded
+        self.upgraded=nil
+        self:HideDialog()
+        if upgraded then pf_rkt_flyby.start() end
+    end
+end
+function pf_rkt_window:OnKeyboard(dik,event)
+    if dik==DIK_keys.MOUSE_1 then
+        return pf_rkt_plan.mouse(self,event)
+    end
+    if event==ui_events.WINDOW_KEY_PRESSED then
+        if dik==DIK_keys.DIK_ESCAPE then
+            if not pf_rkt_plan.dismiss(self) then self:Close() end
+            return true
+        end
+        if dik==DIK_keys.DIK_F5 or dik==DIK_keys.DIK_F9 then self:Close();return false end
+    end
+    return CUIScriptWnd.OnKeyboard(self,dik,event)
+end
+function pf_rkt_window:Update()
+    CUIScriptWnd.Update(self)
+    if state.ui==self then pf_rkt_plan.update(self) end
+end
+function current_window() return state.ui end
+function open_plan()
+    if not impl.allowed() or not impl.near() then return false end
+    if state.ui then return true end
+    if pf_rkt_flyby.active() then return false end
+    if level.main_input_receiver() or pf_runtime_editor.is_active() then return false end
+    if not state.loaded then impl.restore() end
+    local win=pf_rkt_window()
+    state.ui=win
+    win:ShowDialog(true)
+    return true
+end
+-- The native task constructor also runs while loading a save. Only read its target.
+task_functor.pf_rkt_open_target=function()
+    local root=alife_storage_manager.get_state()
+    return root and root.pf_rkt_poster_id or nil
+end
+RegisterScriptCallback("load",function()
+    if state.ui then pf_rkt_plan.close(state.ui) end
+    if state.supply then state.supply.reset_trade() end
+    state.loaded,state.ready,state.legacy,state.ui,state.next_stock=nil,nil,nil,nil,nil
+end)
+RegisterScriptCallback("update",function()
+    if not db.actor or not alife() or level.name()~="pripyat_full" then return end
+    if not state.loaded then impl.restore() end
+    if state.supply then state.supply.update_trade() end
+    if time_global()<(state.next_stock or 0) then return end
+    state.next_stock=time_global()+1000
+    local root=alife_storage_manager.get_state()
+    if device().precache_frame==0 then pf_rkt_poster.sync(root) end
+    if state.legacy then return end
+    local data=root.pf_rkt_stages
+    if data and (data.bartender or data.ids.hire) then
+        state.supply=pf_rkt_supply
+        state.supply.update(data)
+    end
+end)
+

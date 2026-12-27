@@ -1,0 +1,134 @@
+-- Furniture 3. The bartender, seats and reserve points are deliberately absent.
+-- Keys are stable scene labels, not NPC ids or character profiles.
+local table_of = {
+    raketa_g1=1, raketa_b3=2, raketa_b1=2,
+    raketa_b8=3, raketa_b5=3, raketa_b6=3,
+    raketa_b11=4, raketa_b10=4, raketa_b9=4
+}
+local seats = {"raketa_g1","raketa_b3","raketa_b1","raketa_b8","raketa_b5",
+               "raketa_b6","raketa_b11","raketa_b10","raketa_b9"}
+-- Shoulder angles relative to the authored look vector: +80 and -67 degrees.
+-- Use the open end of a row. B10 would face through B9 on the way to the aisle.
+local left = {raketa_b1=true, raketa_b8=true, raketa_b9=true}
+local right = {raketa_b3=true, raketa_b6=true, raketa_b11=true}
+local normal = "pf_skad_table"
+local poses = {
+    {name="pf_rkt_left",     clip=1, side=left,  variants={1,3}},
+    {name="pf_rkt_left_alt", clip=1, side=left,  variants={2}},
+    {name="pf_rkt_right",    clip=4, side=right},
+    {name=normal}, {name=normal},
+    {name="pf_rkt_fas",      clip=0, variants={1,3}},
+    {name="pf_rkt_fas_alt",  clip=0, variants={2}},
+    {name="pf_rkt_sleep",    clip=3},
+    {name="pf_rkt_head",     clip=2}
+}
+local by_name = {}
+
+-- The installed 47-bone motion set already has these SoC cycles. No movement,
+-- scripted entry/exit or animation-owned direction at stationary scene points.
+function register_poses(graphs, states)
+    for _,p in ipairs(poses) do
+        by_name[p.name] = p
+        if p.clip then
+            local base = "bar_"..p.clip.."_idle_"
+            local graph = {
+                prop={maxidle=5, sumidle=5, rnd=65, moving=false},
+                idle={[0]=base.."0"}
+            }
+            if p.variants then
+                local clips = {}
+                for _,v in ipairs(p.variants) do clips[#clips+1] = base..v end
+                graph.rnd = {[0]=clips}
+            end
+            graphs[p.name] = graph
+            states[p.name] = {
+                weapon="none", movement=move.stand, mental=anim.free,
+                bodystate=move.standing, animation=p.name
+            }
+        end
+    end
+end
+
+-- Place restricted poses first. Do not duplicate a silhouette at one table.
+-- Backtrack only when the remaining places cannot take the last cards.
+local function deal(previous)
+    -- Rotate at least one of the two left-leaning guests on the next visit.
+    local rotate = false
+    for seat in pairs(left) do
+        if not previous[seat] or previous[seat].side ~= left then rotate = true end
+    end
+    local result, used = {}, {{},{},{},{}}
+    local function fill(i)
+        local pose = poses[i]
+        if not pose then return true end
+        local family = pose.clip or normal
+        local options = {}
+        for _,seat in ipairs(seats) do
+            local group = table_of[seat]
+            if not result[seat] and not used[group][family]
+                and (not pose.side or pose.side[seat])
+                and (group ~= 1 or pose.clip ~= 3) then
+                options[#options+1] = seat
+            end
+        end
+        while #options > 0 do
+            local seat = table.remove(options,math.random(#options))
+            local taken = used[table_of[seat]]
+            if not (rotate and i == 1 and previous[seat] and previous[seat].side == left) then
+                taken[family],result[seat] = true,pose.name
+                if fill(i+1) then return true end
+                taken[family],result[seat] = nil,nil
+            end
+        end
+        return false
+    end
+    if fill(1) then return result end
+end
+
+-- Occupants may come online at different times. Deal once for the whole visit
+-- and save the choices with the scene so loading beside a guest keeps his pose.
+function update(editor, position, static_seat)
+    local d2 = (position.x-934.5)^2 + (position.z+162)^2
+    local visit = editor.rkt_bar_visit
+    if d2 > 48*48 then
+        if visit and not pf_rkt_visits.open() then editor.rkt_bar_visit = nil end
+        return
+    end
+    if not visit then
+        if d2 > 35*35 then return end
+        local previous = {}
+        for _,r in pairs(editor.npcs) do
+            if table_of[r.label] and static_seat(r) and by_name[r.state] then
+                previous[r.label] = by_name[r.state]
+            end
+        end
+        if not next(previous) then return end
+        visit = deal(previous)
+        editor.rkt_bar_visit = visit
+    end
+    return visit
+end
+
+-- NPC Scene owns the body. Use the same fast switch as its pose picker if an
+-- earlier visit's idle is already playing (a full cycle can take 17 seconds).
+function apply(visit, r, api, npc)
+    local name = visit[r.label]
+    if not name or not by_name[r.state] or api.scene_target_id == r.id then return end
+    local p = by_name[name]
+    if not p then return end
+    if p.side then
+        -- A hand-edited point can keep its label but reverse its heading.
+        local toward = (934.5-r.x) * math.cos(r.yaw) * (p.side == left and 1 or -1)
+        if not p.side[r.label] or toward < 0.8 then name = normal end
+    end
+    if r.state == name then return end
+    if npc and api.state_is_compatible(name) then
+        local ready, storage = api.ready_remark_object(npc, true)
+        if ready and by_name[state_mgr.get_state(npc)] then
+            if npc:best_enemy() or npc:best_danger() then return end
+            local position = vector():set(r.x, r.y, r.z)
+            if not api.apply_state_target(npc, storage, name, position, r.yaw, true) then return end
+        end
+    end
+    r.state = name
+end

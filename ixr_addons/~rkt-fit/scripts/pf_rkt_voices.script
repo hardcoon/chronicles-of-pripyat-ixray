@@ -1,0 +1,353 @@
+-- Raketa, Furniture 3. Only the approved clips; sparse suffixes are intentional.
+local clips = {
+    holod = {"mar_csky_barman_meet_greet_2", "mar_csky_barman_meet_greet_3", "mar_csky_barman_hello_dialog_41"},
+    holod_bye = {"mar_csky_barman_meet_bye_1", "mar_csky_barman_meet_bye_3"},
+    ashot = {"val_freedom_trader_meet_2", "val_freedom_trader_meet_3", "val_freedom_trader_hello_dialog_11"},
+    ashot_bye = {"val_freedom_trader_meet_bye_1", "val_freedom_trader_meet_bye_2"},
+    guard = {"bar_guard_enter_1", "bar_guard_enter_2", "bar_guard_prohodi_1", "bar_guard_stop_2"},
+    technician = {"gar_bandit_tech_hello_11", "gar_bandit_tech_meet_greet_1", "gar_bandit_tech_meet_greet_2"},
+    barman = {"bar_barman_hello_2", "bar_barman_hello_3", "bar_barman_hello_4", "bar_barman_hello_5", "barman_hello1"},
+    wait = {"bar_barman_wait_1", "bar_barman_wait_2", "bar_barman_wait_3"},
+}
+
+-- Measured OGG lengths. The first two columns are both short (<=2 s).
+-- Only the reviewed nonverbal takes can be layered over another speaker.
+local common,scenario,voices={},{},{}
+local function takes(id,prefix,reactions,words,medium,long)
+    local pool=voices[id]
+    if not pool then
+        local list=prefix and common or scenario
+        list[#list+1]=id
+        pool={react={},short={},medium={},long={}}
+        voices[id]=pool
+    end
+    local stem=prefix and [[rest\]]..id.."_"..prefix or id
+    local function add(list,indices)
+        for _,n in ipairs(indices) do list[#list+1]=stem.."_"..n end
+    end
+    add(pool.react,reactions)
+    add(pool.short,words)
+    add(pool.medium,medium)
+    add(pool.long,long)
+end
+-- Voice, source, short reactions, short words, medium (2..6 s), long (>6 s).
+takes("n1","idle",{17,19,20,22,23},{},{11,12,13,15,16,18,21},{1,2,3,4,5,6,7,10})
+takes("n2","idle",{17,19,20,21,22,23,24},{14},{4,10,12,13,18},{2,3,5,6,8,9,11,15})
+takes("n3","idle",{17,19,20,21,22,23,24,25,27,28,29,30,31,32},{14},{4,10,12,13,18,26},{2,3,5,6,7,8,11,15,16})
+takes("s1","idle",{14,22,23,25,26,27},{24},{1,6,11,12,15,21},{2,3,4,5,7,8,9,13,17,19})
+takes("s2","idle",{27,30},{29},{1,4,7,10,12,15,24,25,26,28},{2,3,6,8,9,13,17,19,20})
+takes("s3","idle",{27,30,37},{29,36},{1,4,7,10,12,14,15,24,25,26,28},{2,3,6,8,9,13,17,19,23})
+takes("s3","fatique",{},{},{1},{})
+takes("s3","starvation",{},{7,8,9},{1,2,3,4,5,6},{})
+takes("bar_visitor",nil,{8,11,12},{2,6,9,10},{1,3,4,5,7,13},{14,15})
+takes("bar_veteran",nil,{4},{3},{1,2},{})
+takes("bar_hunter",nil,{},{1,3,4,5},{2},{})
+takes("psycho_talks",nil,{},{7},{1,2,3,4,5},{})
+
+function visitor_voice(hall,prior)
+    -- The two Informer greetings are reserved for his own role. Keep legacy slots and seats in sync.
+    if prior == "bar_informer" then return "bar_visitor" end
+    if prior and voices[prior] then return prior end
+    local source=hall and math.random(2)==1 and scenario or common
+    return source[math.random(#source)]
+end
+
+local rest_places = {
+    raketa_02="fire", raketa_07="fire", raketa_08="fire", raketa_10="fire",
+    raketa_15="tyre",
+    raketa_19="bunks", raketa_20="bunks", raketa_23="bunks", raketa_28="bunks"
+}
+
+local rt
+function reset()
+    if rt and rt.sound and rt.sound:playing() then rt.sound:stop() end
+    if rt and rt.line then rt.line:stop() end
+    if rt and rt.tail then rt.tail:stop() end
+    rt = {faces={}, speakers={}, previous={}, bags={}, last={}, ready={}, greeted={}, next_check=0, quiet=0}
+end
+
+-- Exhaust a group before repeating a clip, including across bag boundaries.
+local function draw(group)
+    local bag = rt.bags[group]
+    if not bag or #bag == 0 then
+        bag = {}
+        for i,name in ipairs(group) do bag[i] = name end
+        rt.bags[group] = bag
+    end
+    local i = math.random(#bag)
+    if bag[i] == rt.last[group] then i = i % #bag + 1 end
+    rt.last[group] = table.remove(bag,i)
+    return rt.last[group]
+end
+
+-- These three local visuals carry a face-only cycle for each approved line.
+-- The other actors (including legacy saves with a generic bartender) do not.
+local bartender_models = {
+    barman = [[actors\pf_rkt\barman]], wait = [[actors\pf_rkt\barman]],
+    holod = [[actors\pf_rkt\holod]], holod_bye = [[actors\pf_rkt\holod]],
+    ashot = [[actors\pf_rkt\barman_3]], ashot_bye = [[actors\pf_rkt\barman_3]]
+}
+
+-- Positional sounds bypass the stalker voice player. Drive only the head
+-- partition. Each reaction has its own sound and can finish before the speaker.
+local function start_face(sound,npc,clip,group)
+    local model=npc:get_visual_name()
+    local cycle
+    if model and model==bartender_models[group] then
+        cycle="pf_rkt_lip_"..clip
+    elseif npc:get_bone_id("jaw_1")~=65535 then
+        cycle="head_talk_0"
+    end
+    if not cycle then return end
+    npc:play_cycle(cycle,false)
+    rt.faces[sound]={id=npc:id(),model=model}
+end
+
+-- A settled seating layout is checked once per second. Finish even the
+-- shortest reactions on the audio end frame, independently of that check.
+function update_faces()
+    if not rt or not next(rt.faces) then return end
+    for sound,face in pairs(rt.faces) do
+        if not sound:playing() then
+            local npc=level.object_by_id(face.id)
+            if not npc or not npc:alive() or npc:get_visual_name()~=face.model then
+                rt.faces[sound]=nil
+            elseif not npc:is_talking() and npc:active_sound_count(true)==0 then
+                npc:play_cycle("head_idle_0",false)
+                rt.faces[sound]=nil
+            end
+        end
+    end
+end
+
+local function emit(clip,npc,now,volume,group)
+    local sound = sound_object([[pf_rkt\]]..clip)
+    local pos = npc:bone_position("bip01_head")
+    sound:play_at_pos(npc,pos,0,sound_object.s3d)
+    if not sound:playing() then
+        rt.quiet = now+10000
+        return
+    end
+    sound.min_distance = 2
+    sound.max_distance = 13
+    sound.volume = volume
+    start_face(sound,npc,clip,group)
+    return sound
+end
+
+local function play(group,npc,now)
+    local clip = draw(clips[group])
+    local sound = emit(clip,npc,now,1,group)
+    if not sound then return end
+    rt.sound = sound
+    rt.bar_voice = bartender_models[group] ~= nil
+end
+
+function bartender_changed()
+    if not rt then return end
+    if rt.bar_voice and rt.sound then
+        -- The same ID will own a different skeleton. Leave other speakers alone.
+        rt.faces[rt.sound]=nil
+        rt.sound:stop()
+        rt.sound=nil
+        rt.bar_voice=nil
+    end
+    rt.quiet = math.max(rt.quiet,time_global()+300)
+    rt.wait_since=nil
+    for k in pairs(bartender_models) do
+        rt.greeted[k]=nil
+    end
+end
+
+local function after(now,low,high)
+    return now + 1000*math.random(low,high)
+end
+
+local function greet(group,npc,now)
+    if rt.greeted[group] then return false end
+    rt.greeted[group] = true
+    if now < (rt.ready[group] or 0) then return false end
+    rt.ready[group] = group == "barman" and after(now,2,15) or after(now,90,120)
+    play(group,npc,now)
+    return true
+end
+
+-- Pick within the speaker's own recordings. Keep long stories apart and
+-- break up runs of short sounds, even with a small number of visitors.
+-- Some voices only have one take of a particular length.
+local function available(list,pool)
+    if #list==1 and list[1]==rt.previous[pool] then return 0 end
+    return #list
+end
+
+local function pick(pool,now)
+    local react=available(pool.react,pool)
+    local short=react+available(pool.short,pool)
+    local medium=available(pool.medium,pool)*.80
+    local long=now>=(rt.long_due or 0) and #pool.long*.7 or 0
+    if (rt.streak or 0)>=2 and medium+long>0 then short=0 end
+    local roll=math.random()*(short+medium+long)
+    if roll<short then return draw(roll<react and pool.react or pool.short) end
+    return draw(roll<short+medium and pool.medium or pool.long)
+end
+
+local function chatter(npc,voice,now,area,aside)
+    local pool=voices[voice]
+    local clip=aside and draw(pool.react) or pick(pool,now)
+    local sound=emit(clip,npc,now,aside and .62 or 1)
+    if not sound then return end
+    rt.previous[pool]=clip
+    local id=npc:id()
+    if aside then
+        -- Keep the main handle and its deadline intact even if this ends first.
+        rt.tail=sound
+        rt.speakers[id]=after(now,9,15)
+        rt.overlap_due=after(now,16,25)
+        return
+    end
+    local len=sound:length()
+    local finish=now+len
+    rt.line,rt.ends,rt.last_guest,rt.origin,rt.last_voice=sound,finish,id,area,voice
+    rt.react_at=nil
+    local hall=area=="hall"
+    local extra=hall and 0 or 2000
+    local chance,delay
+    if len<=2000 then
+        rt.streak=(rt.streak or 0)+1
+        rt.due=after(finish+extra,3,6)
+        delay=10
+    elseif len<=6000 then
+        rt.streak=0
+        rt.due=after(finish+extra,5,8)
+        chance,delay=.38,16
+    else
+        rt.streak=0
+        rt.due=after(finish+extra,8,12)
+        rt.long_due=after(finish,22,34)
+        chance,delay=.62,24
+    end
+    rt.speakers[id]=hall and after(finish,delay,delay+7) or rt.due
+    if chance and now>=(rt.overlap_due or 0) and math.random()<chance then
+        rt.react_at=now+math.floor(len*(.28+math.random()*.32))
+    end
+    if hall then rt.hall_group=voice:match("^[sn]%d$") and "guest" or "rest" end
+end
+
+-- The entrance is on the outside deck. The hall ends before the bunks.
+local function lounge(p)
+    if p.x < 931.25 or p.x > 938.15 then return end
+    if p.z >= -180.45 and p.z < -171.0 then return "fire" end
+    if p.z > -151.65 and p.z < -141.35 then return "bunks" end
+    if p.x >= 935.85 and p.z >= -161.45 and p.z < -158.7 then return "tyre" end
+end
+
+function update(now, editor, static_seat)
+    if not rt then reset() end
+    if now < rt.next_check then return end
+    if rt.tail and not rt.tail:playing() then rt.tail = nil end
+    if rt.line and not rt.line:playing() then rt.line,rt.react_at=nil,nil end
+    rt.next_check = now + 400
+    -- Count the first idle delay from playable time, even on a slow load.
+    if device().precache_frame > 0 or not get_hud() or level.main_input_receiver() then return end
+    local actor = db.actor
+    local p = actor:position()
+    local deck = p.y > -6.1 and p.y < -3.8
+    local hall = deck and p.x >= 931.25 and p.x <= 938.15 and p.z >= -164.15 and p.z <= -151.65
+    local gate = deck and p.x >= 937.9 and p.x < 943 and p.z > -176 and p.z < -168.5
+    local room = deck and lounge(p) or nil
+    local area=room or (hall and "hall" or nil)
+    if area~=rt.area then
+        rt.area,rt.react_at=area,nil
+        if area then rt.due=math.max(rt.due or 0,after(now,5,9)) end
+    end
+    if not gate then rt.greeted.guard = nil end
+    if not hall then
+        rt.greeted.barman,rt.greeted.technician = nil,nil
+        rt.wait_since,rt.greeted.wait = nil,nil
+        rt.greeted.holod,rt.greeted.ashot = nil,nil
+        rt.greeted.holod_bye,rt.greeted.ashot_bye = nil,nil
+    end
+
+    -- Staff greetings are exclusive. No chatter while the actor is in a dialog.
+    if rt.sound then
+        if rt.sound:playing() then return end
+        rt.sound,rt.bar_voice = nil,nil
+        rt.quiet = hall and now+500 or after(now,4,7)
+    end
+    if not (hall or gate or room) or now < rt.quiet
+        or not actor:alive() or actor:is_talking() then return end
+
+    if rt.tail then return end
+    local aside=rt.line~=nil
+    if aside then
+        if not rt.react_at or now<rt.react_at or rt.origin~=area or now>=rt.ends then return end
+        rt.react_at=nil -- one opportunity, never queue a late response
+    end
+    local due=area and (aside or now>=rt.due)
+    local guard,bar,tech,guest,previous,preferred
+    local count,preferred_count=0,0
+    local visit = editor.rkt_bar_visit
+    local target = pf_npc_editor.scene_api().scene_target_id
+    for _,r in pairs(editor.npcs) do
+        if static_seat(r) and r.id and r.id ~= target then
+            local npc = level.object_by_id(r.id)
+            if npc and npc:alive() and npc:section() == r.wrapper then
+                if not npc:is_talking() and npc:active_sound_count(true) == 0
+                    and not npc:best_enemy() and not npc:best_danger() then
+                    if r.label == "raketa_11" then guard = npc
+                    elseif r.label == "raketa_m" then bar = npc
+                    elseif r.label == "raketa_18" then tech = npc
+                    elseif due and r.state and r.state~="sleep" and r.state~="pf_rkt_sleep"
+                        and r.state~="pf_rkt_senka" and now>=(rt.speakers[r.id] or 0)
+                        and (not aside or r.id~=rt.last_guest) then
+                        local in_room=room and rest_places[r.label]==room and state_mgr.get_state(npc)==r.state
+                        local in_bar=not room and visit and visit[r.label]==r.state
+                        if (in_room or in_bar) and p:distance_to_sqr(npc:position())<(room and 64 or 100) then
+                            local voice=visitor_voice(in_bar,r.rkt_voice)
+                            r.rkt_voice=voice
+                            if r.id==rt.last_guest then
+                                previous=npc
+                            elseif not aside or (voice~=rt.last_voice and available(voices[voice].react,voices[voice])>0) then
+                                count=count+1
+                                if math.random(count)==1 then guest=npc end
+                                local group=voice:match("^[sn]%d$") and "rest" or "guest"
+                                if in_bar and not aside and rt.hall_group==group then
+                                    preferred_count=preferred_count+1
+                                    if math.random(preferred_count)==1 then preferred=npc end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if not aside and gate and guard and p:distance_to(guard:position()) <= 3.5 then
+        greet("guard",guard,now)
+        return
+    end
+    if not aside and hall and not room then
+        local dist = bar and p:distance_to(bar:position()) or 100
+        local stages = alife_storage_manager.get_state().pf_rkt_stages
+        local voice = stages and stages.bartender or "barman"
+        if voice == "barman" and dist >= 3.5 then rt.greeted.barman = nil end
+        if dist <= 2 and greet(voice,bar,now) then return end
+        if bar and voice ~= "barman" and dist >= 3.5 and rt.greeted[voice]
+            and greet(voice.."_bye",bar,now) then return end
+        if tech and p:distance_to(tech:position()) <= 3 and greet("technician",tech,now) then return end
+
+        -- "Come closer" is for a player lingering in front of the counter.
+        if voice == "barman" and not rt.greeted.barman and dist > 2 and dist <= 5 and p.z > bar:position().z then
+            rt.wait_since = rt.wait_since or after(now,10,15)
+            if now >= rt.wait_since and now >= (rt.ready.barman or 0) and greet("wait",bar,now) then return end
+        else
+            rt.wait_since = nil
+        end
+    end
+
+    guest=preferred or guest or previous
+    if guest then
+        chatter(guest,editor.npcs[tostring(guest:id())].rkt_voice,now,area,aside)
+    end
+end
