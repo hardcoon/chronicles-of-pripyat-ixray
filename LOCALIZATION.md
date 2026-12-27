@@ -1,5 +1,19 @@
 # Журнал локализации игровых файлов
 
+## 2026.12.27-dev.155
+
+<details>
+<summary>Файлы локализации — 2026.12.27-dev.155</summary>
+
+Обновлены названия настольных игр, реплики и подсказки на русском и английском языках.
+
+- M `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_table.xml`
+- M `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_table.xml`
+- M `ixr_addons/~rkt-fit/configs/text/eng/st_pf_rkt_services.xml`
+- M `ixr_addons/~rkt-fit/configs/text/rus/st_pf_rkt_services.xml`
+
+</details>
+
 ## 2026.12.27-dev.154
 
 <details>
