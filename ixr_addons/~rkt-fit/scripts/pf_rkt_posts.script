@@ -1,0 +1,97 @@
+-- Only the four paid posts belong to this layout. A visitor, an editor
+-- preview or an unrelated NPC reusing a stale server ID must never be moved.
+local roles = {
+    raketa_m    = {"m",    "pf_rkt_vendor",  1},
+    raketa_18   = {"18",   "pf_rkt_mech",    1, "hire"},
+    raketa_11   = {"11",   "pf_ne_npc_0157", 1, "guards"},
+    raketa_roof = {"roof", "pf_ne_npc_0157", 2, "guards"}
+}
+
+local function restore(r, p, se, api)
+    -- Positions are serialized as engine floats. Do not invalidate the pose
+    -- on every tick for the difference between a float and its Lua literal.
+    if r.x and r.y and r.z and r.yaw and math.abs(r.x-p[3])<.0001
+        and math.abs(r.y-p[4])<.0001 and math.abs(r.z-p[5])<.0001
+        and math.abs(r.yaw-p[6])<.0001 and r.state==p[2] and r.off_mesh then return end
+    local pos=vector():set(p[3],p[4],p[5])
+    local lv=level.vertex_id(pos)
+    if level.valid_vertex_id(lv) then r.level_vertex_id=lv end
+    r.x,r.y,r.z,r.yaw,r.state,r.off_mesh=pos.x,pos.y,pos.z,p[6],p[2],true
+    api.pin_server_record(se,r)
+    se:o_torso().yaw=-r.yaw
+    pf_npc_editor.scene_invalidate(r.id)
+end
+
+-- A state_mgr target alone cannot tell whether the animation is playing.
+-- Ignore gaps between clips and never skip the binocular draw/hide actions.
+local function watch_idle(npc, mgr, slot, name, now, roof)
+    local anim=mgr.animation
+    local v=anim and anim.states
+    if not v then return end
+    local matches=v.current_state==name and v.target_state==name
+    if (matches and npc:animation_count()>0) or (roof and not matches)
+        or v.anim_marker==1 or v.anim_marker==2 then
+        slot.stalled=nil
+        return
+    end
+    slot.stalled=slot.stalled or now
+    if now-slot.stalled<1500 then return end
+    if matches then
+        -- Resume a lost idle callback, preserving props and the cycle counter.
+        if v.anim_marker==3 then anim:animation_callback() end
+    else
+        -- Only the fixed table/sitting graphs have no enter/leave actions.
+        anim:set_state(name,true)
+    end
+    anim:set_control()
+    slot.stalled=nil
+end
+
+local function online(r, npc, api, now)
+    local ready,st=api.ready_remark_object(npc,true)
+    if not ready or npc:is_talking() or npc:best_enemy() or npc:best_danger() then
+        if st then st.rkt_post=nil end
+        return
+    end
+    local mgr=st.state_mgr
+    local slot=st.rkt_post
+    if not slot or slot.manager~=mgr then
+        slot={manager=mgr}
+        st.rkt_post=slot
+    end
+    if slot.next_check and now<slot.next_check then return end
+    slot.next_check=now+250
+    local pos=npc:position()
+    if (pos.x-r.x)^2+(pos.z-r.z)^2>.0001 or math.abs(pos.y-r.y)>.03 then
+        npc:set_npc_position(vector():set(r.x,r.y,r.z))
+    end
+
+    -- The NPC Scene catalog is built ten seconds after load. Use only a
+    -- registered, playable state here, without freezing that catalog early.
+    local def=state_lib.states[r.state]
+    if not api.state_runtime_compatibility(def) or not def.animation
+        or not api.weapon_transition_stable(npc) then slot.stalled=nil; return end
+    local roof=r.label=="raketa_roof"
+    if roof and not npc:object("wpn_binoc") then return end
+    if not slot.bound or mgr.target_state~=r.state then
+        local dir,look=api.state_look(vector():set(r.x,r.y,r.z),r.yaw)
+        npc:set_desired_direction(dir)
+        if not roof then api.reset_pose_executors(mgr,def) end
+        mgr:set_state(r.state,nil,nil,{look_position=look},not roof and {fast_set=true} or nil)
+        slot.bound,slot.stalled=true,nil
+    else
+        watch_idle(npc,mgr,slot,def.animation,now,roof)
+    end
+end
+
+function check(data, r, npc, api, posts, now)
+    local role=roles[r.label]
+    if not role or not data or not data.ids or r.key or r.rkt_extra
+        or api.scene_target_id==r.id then return end
+    local ids=data.ids[role[4] or data.bartender]
+    if not ids or ids[role[3]]~=r.id or r.wrapper~=role[2] then return end
+    local se=alife():object(r.id)
+    if not se or not se:alive() or se:section_name()~=r.wrapper then return end
+    restore(r,posts[role[1]],se,api)
+    if npc then online(r,npc,api,now) end
+end

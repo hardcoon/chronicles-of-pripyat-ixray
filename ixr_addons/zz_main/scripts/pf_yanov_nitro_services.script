@@ -98,7 +98,11 @@ local PDA_OFFERS = {
 		price = 12000
 	}
 }
-local PDA_OFFER_ORDER = { "novice", "stalker", "veteran", "master" }
+local PDA_RANK = {}
+for rank, offer in pairs(PDA_OFFERS) do
+	PDA_RANK[offer.locked] = rank
+end
+local pending_pdas = setmetatable({}, {__mode = "k"})
 
 local selected_section = nil
 local pda_transaction_result = "none"
@@ -250,71 +254,87 @@ local function selected_can_buy()
 	return can_prepare(selected_section)
 end
 
-local function oldest_actor_item(section)
-	if not db.actor or not alife() then return nil end
-	local selected = nil
-	local server_actor = alife():object(db.actor:id(), true)
-	if not server_actor then return nil end
+-- Both technicians accept the same four items. Keep only the lowest ID per
+-- rank, ignoring objects still awaiting GE_DESTROY in this particular save.
+function locked_pdas()
+	local sim = alife()
+	local actor = db.actor
+	if not actor or not sim then return {} end
+	local server_actor = sim:object(actor:id(), true)
+	if not server_actor then return {} end
+	local root = alife_storage_manager.get_state()
+	local sent = pending_pdas[root] or {}
+	local now = time_global()
+	local selected, pending = {}, {}
 	local ok = pcall(function()
-		for child_id in alife():get_children(server_actor) do
-			local object = alife():object(child_id, true)
-			if object and object:section_name() == section and
-					(not selected or tonumber(object.id) < tonumber(selected.id)) then
-				selected = object
+		for child_id in sim:get_children(server_actor) do
+			local object = sim:object(child_id, true)
+			local rank = object and PDA_RANK[object:section_name()]
+			if rank and tonumber(object.parent_id) == actor:id() then
+				local id = tonumber(object.id)
+				local old = sent[id]
+				if old and old.rank == rank and now < old.expires then
+					pending[id] = old
+				elseif not selected[rank] or id < selected[rank] then
+					selected[rank] = id
+				end
 			end
 		end
 	end)
 	if not ok then
-		printf("! [PF YANOV NITRO] failed to enumerate actor inventory for %s", tostring(section))
-		return nil
+		printf("! [PF PDA] failed to enumerate actor inventory")
+		return {}
 	end
+	if root then pending_pdas[root] = pending end
 	return selected
 end
 
 local function has_locked_pda(rank)
-	local offer = PDA_OFFERS[rank]
-	return offer ~= nil and oldest_actor_item(offer.locked) ~= nil
+	return locked_pdas()[rank] ~= nil
 end
 
-local function reflash_locked_pda(rank, first_speaker, second_speaker)
-	pda_transaction_result = "failed"
+-- The calling dialogue owns the price, access checks and reply.
+function unlock_pda(rank, price, first_speaker, second_speaker)
 	local offer = PDA_OFFERS[rank]
-	if not offer or not db.actor or not dialogs or
+	if not offer or not price or price <= 0 or not db.actor or not dialogs or
 			type(dialogs.relocate_money_from_actor) ~= "function" then
-		return false
+		return "failed"
 	end
-	local locked = oldest_actor_item(offer.locked)
-	if not locked then return false end
-	if db.actor:money() < offer.price then
-		pda_transaction_result = "no_money"
-		return false
-	end
+	local id = locked_pdas()[rank]
+	if not id then return "failed" end
+	if db.actor:money() < price then return "no_money" end
 
 	-- Create the returned working PDA before removing the locked original. If
 	-- creation or the final ownership check fails, roll back the new object and
 	-- leave both the player's money and original PDA untouched.
 	local replacement = alife():create(offer.unlocked, vector(), 0, 0, db.actor:id())
 	if not replacement then
-		printf("! [PF YANOV NITRO] failed to create unlocked PDA rank=%s", tostring(rank))
-		return false
+		printf("! [PF PDA] failed to create unlocked PDA rank=%s", tostring(rank))
+		return "failed"
 	end
-	local current = alife():object(locked.id, true)
+	local current = alife():object(id, true)
 	if not current or current:section_name() ~= offer.locked or
 			tonumber(current.parent_id) ~= db.actor:id() then
 		alife():release(replacement, true)
-		return false
+		return "failed"
 	end
 
+	local pending = pending_pdas[alife_storage_manager.get_state()]
+	if pending then pending[id] = {rank = rank, expires = time_global() + 30000} end
 	alife():release(current, true)
-	dialogs.relocate_money_from_actor(first_speaker, second_speaker, offer.price)
+	dialogs.relocate_money_from_actor(first_speaker, second_speaker, price)
 	news_manager.relocate_item(db.actor, "out", offer.locked)
 	news_manager.relocate_item(db.actor, "in", offer.unlocked)
-	pda_transaction_result = "success"
 	printf(
-		"[PF YANOV NITRO] unlocked PDA rank=%s old_id=%s new_id=%s price=%d",
-		tostring(rank), tostring(locked.id), tostring(replacement.id), offer.price
+		"[PF PDA] unlocked PDA rank=%s old_id=%s new_id=%s price=%d",
+		tostring(rank), tostring(id), tostring(replacement.id), price
 	)
-	return true
+	return "success"
+end
+
+local function reflash_locked_pda(rank, first_speaker, second_speaker)
+	pda_transaction_result = unlock_pda(rank, PDA_OFFERS[rank].price, first_speaker, second_speaker)
+	return pda_transaction_result == "success"
 end
 
 function sold_out(first_speaker, second_speaker)
@@ -353,10 +373,7 @@ end
 
 function has_any_locked_pda(first_speaker, second_speaker)
 	if not service_ready(first_speaker, second_speaker) then return false end
-	for _, rank in ipairs(PDA_OFFER_ORDER) do
-		if has_locked_pda(rank) then return true end
-	end
-	return false
+	return next(locked_pdas()) ~= nil
 end
 
 function has_locked_novice(first_speaker, second_speaker) return has_locked_pda("novice") end

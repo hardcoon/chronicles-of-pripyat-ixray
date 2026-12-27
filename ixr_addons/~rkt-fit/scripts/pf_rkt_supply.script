@@ -18,7 +18,7 @@ local goods={
          "ace52 dvl10 fal l96 m98b remington700 rpd rpk sv98 gauss"}
     }
 }
-local stock,policy
+local stock,policy,display,shelves,catalogue_policy
 local function current()
     local a=alife_storage_manager.get_state()
     return a and a.pf_rkt_stages
@@ -57,11 +57,30 @@ local function prepare()
             end
         end
     end
-    local groups={food={"[food]"},ammo={"[ammo]"},weapons={"[weapons]"},closed={"[closed]"}}
+    -- Use the same purchase rates as Hawaiian. Buy by class, independently
+    -- of today's stock. The ammo group also contains grenades and explosives.
+    local rounds={AMMO_S=true,S_VOG25=true,S_M209=true,S_OG7B=true}
+    local function purchase(sec,group)
+        if not ini:line_exist(sec,"class") then return end
+        local cls=ini:r_string(sec,"class")
+        -- Some STCoP rounds (.338 Lapua, 7.92) have no registry entry.
+        if rounds[cls] and (group=="ammo_explosives" or not group)
+            and ini:line_exist(sec,"box_size") and valid(sec) then
+            return "buy_ammo","0.10, 0.10"
+        end
+        if group=="weapons" and cls:match("^WP_") and ini:line_exist(sec,"ammo_class")
+            and cls~="WP_BINOC" and cls~="WP_SCOPE" and cls~="WP_SILEN" and cls~="WP_GLAUN"
+            and valid(sec) then
+            return "buy_weapons","0.12, 0.12"
+        end
+    end
+    local groups={food={"[food]"},ammo={"[ammo]"},weapons={"[weapons]"},closed={"[closed]"},
+        buy_ammo={"[buy_ammo]"},buy_weapons={"[buy_weapons]"}}
     ini:section_for_each(function(sec)
         if ini:line_exist(sec,"inv_weight") or ini:line_exist(sec,"inv_name") then
-            if (starter[sec] or (ini:line_exist("inventory_sort_registry",sec)
-                and ini:r_string("inventory_sort_registry",sec)=="food")) and not excluded[sec] and valid(sec) then
+            local group=ini:line_exist("inventory_sort_registry",sec) and ini:r_string("inventory_sort_registry",sec)
+            local buy,rate=purchase(sec,group)
+            if (starter[sec] or group=="food") and not excluded[sec] and valid(sec) then
                 local cooked=sec:match("_cook$")
                 stock.food[sec]={level=starter[sec] and 0 or 1,count=starter[sec],
                     price=cooked and 2 or 1.25}
@@ -70,7 +89,8 @@ local function prepare()
             -- item, including other categories and the NPC's own equipment.
             for key,lines in pairs(groups) do
                 local row=stock[key] and stock[key][sec]
-                lines[#lines+1]=row and (sec.." = "..row.price..", "..row.price) or sec
+                local factors=key==buy and rate or row and (row.price..", "..row.price)
+                lines[#lines+1]=factors and (sec.." = "..factors) or sec
             end
         end
         return false
@@ -117,18 +137,98 @@ local function restock(npc,record,key,day)
     record[key]={tier=level,day=day,revision=revision}
 end
 
+local function service(n,data,tech)
+    local ids=data and data.ids[tech and "hire" or data.bartender]
+    return n and ids and ids[1]==n:id() and n:alive()
+        and n:section()==(tech and "pf_rkt_mech" or "pf_rkt_vendor")
+end
+
+-- Hiring the technician is enough. Nitro's introductions and the weapon
+-- supply tiers have no bearing on the workshop's PDA service.
+local pda_prices={novice=50,stalker=100,veteran=1000,master=2000}
+local pda_reply,locked=nil,{}
+local function technician(a,b)
+    local data=current()
+    local actor=db.actor
+    if not actor or not a or not b or not data or not data.done or not data.ids
+        or (data.done.hire or 0)<1 then return end
+    local n=a:id()==actor:id() and b or b:id()==actor:id() and a
+    if service(n,data,true) then return n end
+end
+
+function pda_available(a,b)
+    locked=technician(a,b) and pf_yanov_nitro_services.locked_pdas() or {}
+    return next(locked)~=nil
+end
+
+local function unlock(a,b,rank)
+    local n=technician(a,b)
+    pda_reply="failed"
+    if not n or not db.actor:is_talking() or not n:is_talking() then
+        locked={}
+        return
+    end
+    pda_reply=pf_yanov_nitro_services.unlock_pda(rank,pda_prices[rank],a,b)
+    locked=pf_yanov_nitro_services.locked_pdas()
+end
+
+function pda_result() return game.translate_string("pf_rkt_pda_"..(pda_reply or "failed")) end
+function has_novice() return locked.novice~=nil end
+function has_stalker() return locked.stalker~=nil end
+function has_veteran() return locked.veteran~=nil end
+function has_master() return locked.master~=nil end
+function unlock_novice(a,b) unlock(a,b,"novice") end
+function unlock_stalker(a,b) unlock(a,b,"stalker") end
+function unlock_veteran(a,b) unlock(a,b,"veteran") end
+function unlock_master(a,b) unlock(a,b,"master") end
+
+local function set_filters(n,tech,key)
+    if tech then
+        n:buy_condition(policy,key and "buy_"..key or "closed")
+        n:sell_condition(policy,key or "closed")
+        n:buy_item_condition_factor(0.25)
+    else
+        n:buy_condition(policy,"closed")
+        n:sell_condition(key and catalogue_policy or policy,key or "food")
+    end
+end
+
+-- The native manager installs its initial conditions lazily. Finish that
+-- step before applying our own lists, including after a saved NPC rebinds.
+local function configure(n,tech,greeting)
+    local st=db.storage[n:id()]
+    if not st or not st.active_section or not st.overrides then return false end
+    if greeting or st.rkt_store~=st.overrides then
+        prepare()
+        trade_manager.update(n)
+        local active=display and display.id==n:id() and not display.pending
+        set_filters(n,tech,active and display.key or nil)
+        st.rkt_store=st.overrides
+    end
+    return true
+end
+
+-- Phrase zero runs before the ordinary Trade button is available. It also
+-- runs for characters hired before the current version of the bar.
+function begin_trade(first,second)
+    local actor=db.actor
+    local n=first and first:id()~=actor:id() and first or second
+    if not n then return end
+    local tech=n:section()=="pf_rkt_mech"
+    if not tech and n:section()~="pf_rkt_vendor" then return end
+    display=nil
+    if not service(n,current(),tech) or not configure(n,tech,true) then
+        -- A partially restored post must never fall back to generic trade.
+        prepare()
+        n:buy_condition(policy,"closed")
+        n:sell_condition(policy,"closed")
+    end
+end
+
 local function update_post(data,id,vendor,day)
     local n=id and level.object_by_id(id)
-    local st=n and db.storage[id]
-    local expected=vendor and "pf_rkt_vendor" or "pf_rkt_mech"
-    if not n or n:section()~=expected or not n:alive() or not st or not st.active_section
-        or n:is_talking() or db.actor:is_talking() then return end
-    prepare()
-    if not st.rkt_store then
-        n:buy_condition(policy,"closed")
-        n:sell_condition(policy,vendor and "food" or "closed")
-        st.rkt_store=true
-    end
+    if not service(n,data,not vendor) or not configure(n,not vendor) then return end
+    if n:is_talking() or db.actor:is_talking() then return end
     data.stock=data.stock or {}
     if vendor then
         restock(n,data.stock,"food",day)
@@ -148,19 +248,24 @@ function update(data)
     if tech then update_post(data,tech[1],false,day) end
 end
 
+local function trading(id)
+    local menu=ActorMenu.get_actor_menu()
+    if not menu or not menu:IsShown() or menu:GetMenuMode()~=2 then return false end
+    local partner=menu:GetPartner()
+    return partner and partner:id()==id
+end
+
 local function offer(first,second,key)
     local actor=db.actor
     local n=first and first:id()~=actor:id() and first or second
     local data=current()
     if not data or not n or not actor:is_talking() or not n:is_talking() then return end
-    local id=data.ids[key=="food" and data.bartender or "hire"]
-    if not id or id[1]~=n:id() or (key~="food" and grade(key)<1) then return end
-    if n:is_trade_enabled() and actor:is_trade_enabled() then
-        prepare()
-        n:buy_condition(policy,"closed")
-        n:sell_condition(policy,key)
-        actor:switch_to_trade()
-    end
+    local tech=key~="food"
+    if not service(n,data,tech) or (tech and grade(key)<1) or not n:is_trade_enabled()
+        or not actor:is_trade_enabled() or trading(n:id()) or not configure(n,tech) then return end
+    display=tech and {id=n:id(),tech=true,key=key} or nil
+    set_filters(n,tech,tech and key or nil)
+    actor:switch_to_trade()
 end
 
 function open_food(a,b) offer(a,b,"food") end
@@ -169,7 +274,6 @@ function open_weapons(a,b) offer(a,b,"weapons") end
 
 -- Reuse Savka's live classification, lot sizes and prices, without replacing
 -- the vendor's existing food inventory with a native buy_supplies call.
-local shelves, catalogue_policy, display
 function has_furniture() return grade("furniture")>0 end
 local function catalogue()
     if shelves then return end
@@ -204,17 +308,12 @@ local function catalogue()
     shelves=lists
 end
 
-local function vendor(n,data)
-    local ids=data and data.bartender and data.ids[data.bartender]
-    return n and ids and ids[1]==n:id() and n:section()=="pf_rkt_vendor" and n:alive()
-end
-
 local function select_shelf(a,b,key)
     local actor=db.actor
     local n=a and a:id()~=actor:id() and a or b
-    if display or not has_furniture() or not vendor(n,current()) or not actor:is_talking()
-        or not n:is_talking() or not actor:is_trade_enabled() or not n:is_trade_enabled() then return end
-    prepare()
+    if display or not has_furniture() or not service(n,current(),false) or not actor:is_talking()
+        or not n:is_talking() or not actor:is_trade_enabled() or not n:is_trade_enabled()
+        or trading(n:id()) or not configure(n,false) then return end
     catalogue()
     local wanted=shelves[key]
     if not wanted then return end
@@ -240,11 +339,11 @@ function reset_trade() display=nil end
 function update_trade()
     if not display then return end
     local n=level.object_by_id(display.id)
-    if not vendor(n,current()) then display=nil; return end
+    if not service(n,current(),display.tech) then display=nil; return end
     if display.pending then
         local actor=db.actor
         if not actor:is_talking() or not n:is_talking() or not has_furniture() or
-            not actor:is_trade_enabled() or not n:is_trade_enabled() then display=nil; return end
+            not actor:is_trade_enabled() or not n:is_trade_enabled() or trading(display.id) then display=nil; return end
         if time_global()<display.deadline then
             while #display.pending>0 do
                 local item=level.object_by_id(display.pending[#display.pending])
@@ -253,13 +352,10 @@ function update_trade()
             end
         end
         display.pending=nil
-        n:buy_condition(policy,"closed")
-        n:sell_condition(catalogue_policy,display.key)
+        set_filters(n,false,display.key)
         actor:switch_to_trade()
-    else
-        local menu=ActorMenu.get_actor_menu()
-        if menu and menu:IsShown() and menu:GetMenuMode()==2 then return end
-        n:sell_condition(policy,"food")
+    elseif not trading(display.id) then
+        set_filters(n,display.tech)
         display=nil
     end
 end
