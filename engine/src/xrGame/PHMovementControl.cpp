@@ -4,6 +4,7 @@
 #include "../xrCore/Collision/cl_intersect.h"
 #include "../xrEngine/AI/alife_space.h"
 #include "../xrPhysics/PHCharacter.h"
+#include "../xrPhysics/IPHStaticGeomShell.h"
 #include "../xrPhysics/IPHCapture.h"
 #include "../xrPhysics/IPhysicsShellHolder.h"
 #include "../xrPhysics/ElevatorState.h"
@@ -1265,6 +1266,11 @@ void CPHMovementControl::UpdateObjectBox(CPHCharacter* ach)
 {
 	if (!m_character || !m_character->b_exist) return;
 	if (!ach || !ach->b_exist) return;
+
+	// COP_ENGINE_PATCH: COP-ENG-330
+	// A seated character has no actor contact. Switching the actor's restrictor
+	// for it can still clear ground support while the actor runs past.
+	if (P_IsSceneOccupant(m_character)) return;
 
 	Fvector cbox;
 	//PKinematics(pObject->Visual())->CalculateBones();
