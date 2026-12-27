@@ -1,5 +1,19 @@
 # Журнал локализации игровых файлов
 
+## 2026.12.27-dev.156
+
+<details>
+<summary>Файлы локализации — 2026.12.27-dev.156</summary>
+
+Добавлено название настройки интенсивности солнечных теней на русском, английском, французском и упрощённом китайском языках.
+
+- M `gamedata/configs/text/eng/st_pf_video_settings.xml`
+- M `gamedata/configs/text/rus/st_pf_video_settings.xml`
+- M `ixr_addons/~pf-chs/configs/text/chs/st_pf_video_settings.xml`
+- M `ixr_addons/~pf-french/configs/text/fra/st_pf_video_settings.xml`
+
+</details>
+
 ## 2026.12.27-dev.155
 
 <details>
