@@ -507,7 +507,11 @@ luabind::object CCar::TravelRouteBegin(const Fvector& goal,float radius)
 {
     TravelRouteCancel();
     if(!IsMyCar()||!OwnerActor())return status("invalid_vehicle","not_driver");
-    if(!g_Alive()||!_valid(goal)||radius<1.f||radius>100.f)return status("invalid_vehicle","invalid_target");
+    // COP_ENGINE_PATCH: COP-ENG-331 - Lua supplies the destination radius from pf_travel.ltx.
+    // Bound the candidate scan independently of the 100 m start lookup.
+    constexpr float max_parking_radius = 500.f;
+    if(!g_Alive()||!_valid(goal)||!_valid(radius)||radius<1.f||radius>max_parking_radius)
+        return status("invalid_vehicle","invalid_target");
     if(!Device.Paused())return status("invalid_vehicle","requires_pause");
     // The facade checked that the driver was stationary before the short fade.
     // Remove any slope drift accumulated during that fade, after the world is frozen.
@@ -562,9 +566,10 @@ luabind::object CCar::TravelRouteBegin(const Fvector& goal,float radius)
     search.start=seed;
     int center=grid.index(goal.x,goal.z);if(center<0)return status("no_parking");
     row=center/grid.w;col=center%grid.w;reach=int(std::ceil(radius/grid.step));
-    for(int dr=-reach;dr<=reach;++dr)for(int dc=-reach;dc<=reach;++dc)
+    const int first_row=std::max(0,row-reach), last_row=std::min(int(grid.h)-1,row+reach);
+    const int first_col=std::max(0,col-reach), last_col=std::min(int(grid.w)-1,col+reach);
+    for(int r=first_row;r<=last_row;++r)for(int c=first_col;c<=last_col;++c)
     {
-        int r=row+dr,c=col+dc;if(r<0||c<0||r>=int(grid.h)||c>=int(grid.w))continue;
         int id=r*grid.w+c;Fvector p=point(grid,id);
         if(search.walk(id)&&p.distance_to(goal)<=radius-.25f)
         {job->candidates.push_back(id);}
