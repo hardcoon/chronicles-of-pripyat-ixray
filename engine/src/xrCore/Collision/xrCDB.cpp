@@ -3,6 +3,7 @@
 
 #include "xrCDB.h"
 #include "override/Model.h"
+#include "StaticMask.inl" // COP_ENGINE_PATCH: COP-ENG-328
 
 namespace Opcode 
 {
@@ -43,6 +44,7 @@ MODEL::MODEL()
 
 MODEL::~MODEL()
 {
+	StaticMask::release(this);
 	syncronize();		// maybe model still in building
 	status = S_INIT;
 	xr_delete(tree);

@@ -7,6 +7,7 @@
 
 #include "../../xrEngine/Fmesh.h"
 #include "FVisual.h"
+#include "../../xrCore/Collision/StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 
 #ifdef USE_DX11
 #include "../xrRenderDX10/dx10BufferUtils.h"
@@ -27,6 +28,7 @@ Fvisual::Fvisual()  : dxRender_Visual()
 Fvisual::~Fvisual()
 {
 	xr_delete	(m_fast);
+	xr_delete(m_filtered);
 }
 
 void Fvisual::Release	()
@@ -197,8 +199,78 @@ void Fvisual::Load		(const char* N, IReader *data, u32 dwFlags)
 		rm_geom.create		(vFormat,p_rm_Vertices,p_rm_Indices);
 }
 
+// COP_ENGINE_PATCH: COP-ENG-328. The loader already validated the vertex and
+// index windows. Keep the source buffers intact so a scripted restore is cheap.
+#ifndef _EDITOR
+void Fvisual::bindMask(dxRender_Visual* visual, u32 id, u32 type, IReader* chunk)
+{
+	auto* part = StaticMask::part(id);
+	if (!part || part->linked || (type != MT_NORMAL && type != MT_PROGRESSIVE)) return;
+	if (chunk->find_chunk(OGF_GCONTAINER) != sizeof(part->container)) return;
+	u32 container[6];
+	chunk->r(container, sizeof(container));
+	if (memcmp(container, part->container, sizeof(container))) return;
+	auto* v = dynamic_cast<Fvisual*>(visual);
+	if (!v || v->vCount != container[2] || v->iCount != container[5]) return;
+	if (!part->kept.empty())
+	{
+		auto* m = new IRender_Mesh;
+		m->vBase = v->vBase;
+		m->vCount = v->vCount;
+		m->iBase = 0;
+		m->iCount = u32(part->kept.size());
+		m->dwPrimitives = m->iCount / 3;
+		m->p_rm_Vertices = v->p_rm_Vertices;
+		m->p_rm_Vertices->AddRef();
+		const u32 size = m->iCount * sizeof(u16);
+#ifdef USE_DX11
+		if (FAILED(dx10BufferUtils::CreateIndexBuffer(&m->p_rm_Indices, part->kept.data(), size)))
+		{
+			xr_delete(m);
+			return;
+		}
+#else
+		const DWORD usage = Caps.geometry.bSoftware ? D3DUSAGE_SOFTWAREPROCESSING : 0;
+		void* bytes = nullptr;
+		if (FAILED(RDevice->CreateIndexBuffer(size, usage, D3DFMT_INDEX16, D3DPOOL_MANAGED, &m->p_rm_Indices, 0)) ||
+			FAILED(m->p_rm_Indices->Lock(0, 0, &bytes, 0)))
+		{
+			xr_delete(m);
+			return;
+		}
+		CopyMemory(bytes, part->kept.data(), size);
+		if (FAILED(m->p_rm_Indices->Unlock())) { xr_delete(m); return; }
+#endif
+		m->rm_geom.create(RImplementation.getVB_Format(container[0]), m->p_rm_Vertices, m->p_rm_Indices);
+		v->m_filtered = m;
+	}
+	v->m_maskBit = part->bit;
+	part->linked = true;
+}
+#endif
+
+bool Fvisual::renderMasked()
+{
+#ifndef _EDITOR
+	if (StaticMask::active(m_maskBit))
+	{
+		// The same retained faces serve colour, depth and shadow passes.
+		// Do not let a fast mesh or a lower progressive LOD bring back hidden faces.
+		if (m_filtered)
+		{
+			RCache.set_Geometry(m_filtered->rm_geom);
+			RCache.Render(D3DPT_TRIANGLELIST, vBase, 0, vCount, 0, m_filtered->dwPrimitives);
+			RCache.stat.r.s_static.add(vCount);
+		}
+		return true;
+	}
+#endif
+	return false;
+}
+
 void Fvisual::Render		(float )
 {
+	if (m_maskBit && renderMasked()) return;
 	//PROF_EVENT("Fvisual::Render");
 #if (RENDER==R_R2) || (RENDER==R_R4)
 	if (m_fast && RImplementation.phase==CRender::PHASE_SMAP && !RCache.is_TessEnabled())

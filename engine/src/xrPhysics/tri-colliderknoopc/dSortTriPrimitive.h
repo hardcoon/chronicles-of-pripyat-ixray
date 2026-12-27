@@ -8,6 +8,7 @@
 #include "../console_vars.h"
 #include "../PHWorld.h"
 #include "../../xrCore/Collision/xr_area.h"
+#include "../../xrCore/Collision/StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 #include "../../xrEngine/GameMtlLib.h"
 #ifdef DEBUG
 #include "../debug_output.h"
@@ -85,6 +86,14 @@ IC int dcTriListCollider::dSortTriPrimitiveCollide (
 	dxGeomUserData* data=dGeomGetUserData(o1);
 	dReal* last_pos=data->last_pos;
 	bool	no_last_pos	=last_pos[0]==-dInfinity;
+	const auto* model = inl_ph_world().ObjectSpace().GetStaticModel();
+	const u32 revision = StaticMask::revision(model);
+	if (revision != data->staticMaskRevision)
+	{
+		data->staticMaskRevision = revision;
+		data->pushing_neg = data->pushing_b_neg = false;
+		no_last_pos = true; // rebuild cached faces even for an unmoved body
+	}
 	const dReal* p=dGeomGetPosition(o1);
 
 	Fbox last_box;last_box.setb(data->last_aabb_pos,data->last_aabb_size);

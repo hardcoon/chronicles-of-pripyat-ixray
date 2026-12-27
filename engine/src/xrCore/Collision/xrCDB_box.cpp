@@ -2,6 +2,7 @@
 
 
 #include "xrCDB.h"
+#include "StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 #include "override/Model.h"
 
 using namespace CDB;
@@ -83,6 +84,7 @@ ICF bool planeBoxOverlap(const Point& normal, const float d, const Point& maxbox
 class _MM_ALIGN16 cform_box_collider
 {
 public:
+	StaticMask::Query selection;
 	COLLIDER*		dest;
 	TRI*			tris;
 	Fvector*		verts;
@@ -195,6 +197,7 @@ public:
 	}
 	void			_prim		(DWORD prim)
 	{
+		if (selection.skips(prim)) return;
 		TRI&	T	= tris[prim];
 		Fvector& v0	= verts[ T.verts[0] ];	mLeafVerts[0].x = v0.x;	mLeafVerts[0].y = v0.y;	mLeafVerts[0].z = v0.z;
 		Fvector& v1	= verts[ T.verts[1] ];	mLeafVerts[1].x = v1.x;	mLeafVerts[1].y = v1.y;	mLeafVerts[1].z = v1.z;
@@ -241,6 +244,7 @@ void COLLIDER::box_query(const MODEL *m_def, const Fvector& b_center, const Fvec
 	r_clear();
 
 	cform_box_collider BC(!!(box_mode&OPT_FULL_TEST), !!(box_mode&OPT_ONLYFIRST));
+	BC.selection = StaticMask::query(m_def);
 	BC._init(this, m_def->verts, m_def->tris, b_center, b_dim);
 	BC._stab(N);
 }
@@ -256,9 +260,11 @@ struct obb_collider
 	bool bFirst = false;
 
 	Fvector mLeafVerts[3];
+	StaticMask::Query selection;
 
 	void _prim(DWORD prim)
 	{
+		if (selection.skips(prim)) return;
 		TRI& T = tris[prim];
 		mLeafVerts[0] = verts[T.verts[0]];
 		mLeafVerts[1] = verts[T.verts[1]];
@@ -307,5 +313,6 @@ void COLLIDER::obb_query(const MODEL* m_def, const Fobb& obb)
 	r_clear();
 
 	obb_collider OC{ this, m_def->tris, m_def->verts, obb, !!(box_mode & OPT_FULL_TEST), !!(box_mode & OPT_ONLYFIRST) };
+	OC.selection = StaticMask::query(m_def);
 	OC._stab(N);
 }

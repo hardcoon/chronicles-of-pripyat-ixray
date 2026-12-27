@@ -2,6 +2,7 @@
 
 
 #include "xrCDB.h"
+#include "StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 #include "override/Model.h"
 #include "sse_intersect.h"
 
@@ -11,6 +12,7 @@ using namespace		Opcode;
 class _MM_ALIGN16 cform_ray_collider
 {
 public:
+	StaticMask::Query selection;
 	// Intersection Filter
 	bool			UseIntersectionFilter = false;
 	bool			continue_work = true;
@@ -112,6 +114,7 @@ public:
 	
 	void _prim(DWORD prim)
 	{
+		if (selection.skips(prim)) return;
 		float	u,v,r;
 		if (!_tri(tris[prim].verts, u, v, r))	return;
 		if (r<=0 || r>rRange)					return;
@@ -236,6 +239,7 @@ void COLLIDER::ray_query(const MODEL* m_def, const Fvector& r_start, const Fvect
 	// SSE
 	// Binary dispatcher
 	cform_ray_collider RC(CPU::ID.hasFeature(CPUFeature::SSE), !!(ray_mode&OPT_CULL), !!(ray_mode&OPT_ONLYFIRST), !!(ray_mode&OPT_ONLYNEAREST));
+	RC.selection = StaticMask::query(m_def);
 	RC._init(this, m_def->verts, m_def->tris, r_start, r_dir, r_range);
 	RC._stab(N);
 }
@@ -254,6 +258,7 @@ ICF void CDB::COLLIDER::rayTrace1(OpcodeContext* context)
 
 	cform_ray_collider RC(CPU::ID.hasFeature(CPUFeature::SSE), true, false, false);
 	RC.ctxt = context;
+	RC.selection = StaticMask::query(MDL);
 	RC._init_intersection(this, MDL, context->r_start, context->r_dir, context->r_range);
 	RC._stab(N);
 }

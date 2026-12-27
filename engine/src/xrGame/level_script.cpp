@@ -69,6 +69,7 @@ static LPCSTR game_application_session()
 #include "../xrServerEntities/restriction_space.h"
 #include "../xrEngine/GameMtlLib.h"
 #include "material_manager.h"
+#include "../xrCore/Collision/StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 
 using namespace luabind;
 
@@ -1527,6 +1528,11 @@ LPCSTR GetActorMaterialPairName()
 }
 
 #pragma optimize("s",on)
+static bool set_static_mask(LPCSTR name, bool hidden)
+{
+	return g_pGameLevel && physics_world() && !physics_world()->Processing() && StaticMask::set(name, hidden);
+}
+
 void CLevel::script_register(lua_State *L)
 {
     ScriptEditorSupport::Register(L);
@@ -1593,6 +1599,8 @@ void CLevel::script_register(lua_State *L)
 		def("rain_factor",						rain_factor),
 		def("patrol_path_exists",				patrol_path_exists),
 		def("vertex_position",					vertex_position),
+		def("set_static_mask", &set_static_mask),
+		def("static_mask_hidden", &StaticMask::hidden),
 		def("name",								get_name),
 		def("prefetch_sound",					prefetch_sound),
 

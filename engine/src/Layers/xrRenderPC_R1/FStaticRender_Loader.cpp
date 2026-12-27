@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #include "../xrRender/FBasicVisual.h"
+#include "../../xrCore/Collision/StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 #include "../../xrEngine/Fmesh.h"
+#include "../xrRender/FVisual.h"
 #include "../../xrEngine/xrLevel.h"
 #include "../../xrEngine/x_ray.h"
 #include "../../xrEngine/IGame_Persistent.h"
@@ -263,11 +265,13 @@ void CRender::LoadVisuals(IReader *fs)
 		chunk->r_chunk_safe			(OGF_HEADER,&H,sizeof(H));
 		V = Models->Instance_Create	(H.type);
 		V->Load						(0,chunk,0);
+		Fvisual::bindMask(V, index, H.type, chunk);
 		Visuals.push_back			(V);
 
 		chunk->close();
 		index++;
 	}
+	StaticMask::finish();
 }
 
 void CRender::LoadLights(IReader *fs)

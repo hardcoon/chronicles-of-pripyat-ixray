@@ -2,6 +2,7 @@
 
 
 #include "xrCDB.h"
+#include "StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 #include "override/Model.h"
 
 #include "Frustum.h"
@@ -20,6 +21,7 @@ class _MM_ALIGN16 cform_frustum_collider {
 
 public:
 	COLLIDER* dest;
+	StaticMask::Query selection;
 	TRI* tris;
 	Fvector* verts;
 	const CFrustum* F;
@@ -47,6 +49,7 @@ public:
 	}
 
 	void Prim(DWORD InPrim) {
+		if (selection.skips(InPrim)) return;
 		if (bClass3)
 		{
 			Src.resize(3);
@@ -118,6 +121,7 @@ void COLLIDER::frustum_query(const MODEL* m_def, const CFrustum& F)
 
 	// Binary dispatcher
 	cform_frustum_collider BC(!!(frustum_mode&OPT_FULL_TEST), !!(frustum_mode&OPT_ONLYFIRST));
+	BC.selection = StaticMask::query(m_def);
 	BC._init(this, m_def->verts, m_def->tris, &F);
 	BC.Stab(pNodes, mask);
 }

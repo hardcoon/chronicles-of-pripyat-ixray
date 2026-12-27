@@ -128,6 +128,7 @@ struct dxGeomUserData
 	xr_vector<int>				cashed_tries									;
 	Fvector						last_aabb_size									;
 	Fvector						last_aabb_pos									;
+	u32 staticMaskRevision = 0; // COP_ENGINE_PATCH: COP-ENG-328
 
 //	struct ContactsParameters
 //	{

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "xr_area.h"
+#include "StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 #define ENGINE_API
 #include "../xrEngine/xr_object.h"
 #include "../xrEngine/xrLevel.h"
@@ -121,6 +122,7 @@ void CObjectSpace::Load(IReader* F, CDB::build_callback build_callback)
 	}
 	
 	FS.r_close(F);
+	StaticMask::prepare(&Static, crc);
 }
 
 void CObjectSpace::Create(Fvector* verts, CDB::TRI* tris, const hdrCFORM& H, CDB::build_callback build_callback, void* pRW, bool RWMode)

@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "xr_area.h"
+#include "StaticMask.h" // COP_ENGINE_PATCH: COP-ENG-328
 #include "ISpatial.h"
 #include "cl_intersect.h"
 
@@ -70,7 +71,7 @@ BOOL CObjectSpace::_RayTest(const Fvector& start, const Fvector& dir, float rang
 	// static test
 	if (tgt & rqtStatic) {
 		// If we get here - test static model
-		if (cache)
+		if (cache && StaticMask::revision(&Static) <= 1)
 		{
 			// 0. similar query???
 			if (cache->similar(start, dir, range)) {
