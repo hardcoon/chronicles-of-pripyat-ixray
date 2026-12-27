@@ -1,5 +1,55 @@
 # Журнал локализации игровых файлов
 
+## 2026.12.27-dev.154
+
+<details>
+<summary>Файлы локализации — 2026.12.27-dev.154</summary>
+
+Обновлены русские и английские реплики о разблокировке КПК, ценах и поставках провизии.
+
+- M `ixr_addons/~rkt-fit/configs/text/eng/st_pf_rkt_services.xml`
+- M `ixr_addons/~rkt-fit/configs/text/rus/st_pf_rkt_services.xml`
+
+</details>
+
+## 2026.12.27-dev.153
+
+<details>
+<summary>Файлы локализации — 2026.12.27-dev.153</summary>
+
+Добавлены и обновлены тексты бара, настольных игр и заданий сталкеров.
+
+- A `ixr_addons/zzzzzzzzzzzzzzz_pf-f1-item-spawner/configs/text/eng/st_pf_f1_raketa.xml`
+- A `ixr_addons/zzzzzzzzzzzzzzz_pf-f1-item-spawner/configs/text/rus/st_pf_f1_raketa.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_raketa.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_rkt.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_skad.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_table.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_raketa.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_rkt.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_skad.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_table.xml`
+- A `ixr_addons/~rkt-fit/configs/text/eng/st_pf_rkt_poster.xml`
+- A `ixr_addons/~rkt-fit/configs/text/eng/st_pf_rkt_posts.xml`
+- A `ixr_addons/~rkt-fit/configs/text/eng/st_pf_rkt_services.xml`
+- A `ixr_addons/~rkt-fit/configs/text/eng/st_pf_rkt_stages.xml`
+- A `ixr_addons/~rkt-fit/configs/text/rus/st_pf_rkt_poster.xml`
+- A `ixr_addons/~rkt-fit/configs/text/rus/st_pf_rkt_posts.xml`
+- A `ixr_addons/~rkt-fit/configs/text/rus/st_pf_rkt_services.xml`
+- A `ixr_addons/~rkt-fit/configs/text/rus/st_pf_rkt_stages.xml`
+- M `ixr_addons/~minios-orders/configs/text/chs/st_minios_rumors.xml`
+- M `ixr_addons/~minios-orders/configs/text/eng/st_minios_rumors.xml`
+- M `ixr_addons/~minios-orders/configs/text/fra/st_minios_rumors.xml`
+- M `ixr_addons/~minios-orders/configs/text/rus/st_minios_rumors.xml`
+- M `ixr_addons/~pf-chs/configs/text/chs/st_pf_paq.xml`
+- M `ixr_addons/~pf-pa-quests/configs/text/eng/st_pf_paq.xml`
+- M `ixr_addons/~pf-pa-quests/configs/text/rus/st_pf_paq.xml`
+- M `ixr_addons/~pf-pseudo-alife/configs/text/eng/st_pf_irc_npcs.xml`
+- M `ixr_addons/~pf-pseudo-alife/configs/text/eng/st_pf_pa_rumors.xml`
+- M `ixr_addons/~pf-pseudo-alife/configs/text/rus/st_pf_irc_npcs.xml`
+
+</details>
+
 ## 2026.12.23-dev.152
 
 <details>
