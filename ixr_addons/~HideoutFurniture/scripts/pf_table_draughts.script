@@ -1,4 +1,4 @@
--- Russian draughts. The board runs from a8=1 to h1=64. Positive pieces
+-- Russian draughts and giveaway. The board runs from a8=1 to h1=64. Positive pieces
 -- belong to White. A king is worth +/-2. A move represents one landing.
 local directions={-9,-7,7,9}
 
@@ -17,8 +17,9 @@ local function position(s)
     return table.concat(key)..s.turn
 end
 
-function new()
+function new(giveaway)
     local s={board={},turn=1,taken={},history={},quiet=0,unchanged=0}
+    if giveaway==true then s.giveaway=true end
     for i=1,64 do
         local row=math.floor((i-1)/8)
         local playable=(row+i)%2==0
@@ -138,6 +139,10 @@ local function drawn(s,pawn,captured,promoted)
     s.unchanged=(captured or promoted) and 0 or s.unchanged+1
     if s.history[key]>=3 or s.quiet>=30 then return true end
 
+    -- In giveaway even a lone king can force its own capture.
+    -- Keep repetition and the quiet-move limit, skip material-based draws.
+    if s.giveaway then return false end
+
     local count,kings,road={[1]=0,[-1]=0},{[1]=0,[-1]=0},{}
     for square,piece in ipairs(s.board) do
         if piece~=0 then
@@ -168,6 +173,10 @@ local function drawn(s,pawn,captured,promoted)
     return (s.long and s.long>=15) or (s.short and s.short>=5)
 end
 
+local function winner_without_moves(s)
+    return s.giveaway and s.turn or -s.turn
+end
+
 function play(s,move)
     if type(move)~="table" then return false end
     for _,m in ipairs(moves(s)) do
@@ -177,7 +186,7 @@ function play(s,move)
             local promoted=advance(s,m)
             if not s.locked then
                 if #moves(s)==0 then
-                    s.winner=-s.turn
+                    s.winner=winner_without_moves(s)
                 elseif drawn(s,pawn,m.capture,promoted) then
                     s.winner=0
                 end
@@ -195,9 +204,17 @@ local function evaluate(s,side)
             local player=piece>0 and 1 or -1
             local x,y=(i-1)%8,math.floor((i-1)/8)
             local progress=player>0 and 7-y or y
-            local worth=math.abs(piece)==2 and 310 or 100+progress*4
-            if x>=2 and x<=5 then worth=worth+5 end
-            if (i-8)%7==0 and math.abs(piece)==2 then worth=worth+10 end
+            local worth
+            if s.giveaway then
+                -- Keep pieces away from safe edges and offer them to the
+                -- opponent. A king can be forced to take from far away.
+                worth=math.abs(piece)==2 and -130 or -100
+                if x>0 and x<7 and y>0 and y<7 then worth=worth+8 end
+            else
+                worth=math.abs(piece)==2 and 310 or 100+progress*4
+                if x>=2 and x<=5 then worth=worth+5 end
+                if (i-8)%7==0 and math.abs(piece)==2 then worth=worth+10 end
+            end
             score=score+player*side*worth
         end
     end
@@ -205,7 +222,7 @@ local function evaluate(s,side)
 end
 
 local function after(s,m)
-    local next_state={board={},turn=s.turn,taken={}}
+    local next_state={board={},turn=s.turn,taken={},giveaway=s.giveaway}
     for i=1,64 do next_state.board[i]=s.board[i] end
     for i,n in pairs(s.taken) do next_state.taken[i]=n end
     advance(next_state,m)
@@ -216,10 +233,10 @@ end
 -- turn per jump. Give each candidate a fixed budget to bound frame cost.
 local function search(s,side,depth,budget,alpha,beta)
     budget.left=budget.left-1
-    if budget.left<=0 then return evaluate(s,side) end
+    if budget.left<=0 and not s.giveaway then return evaluate(s,side) end
     local choices=moves(s)
-    if #choices==0 then return -s.turn*side*10000 end
-    if depth<=0 and not choices[1].capture then return evaluate(s,side) end
+    if #choices==0 then return winner_without_moves(s)*side*10000 end
+    if budget.left<=0 or (depth<=0 and not choices[1].capture) then return evaluate(s,side) end
     local maximize=s.turn==side
     local best=maximize and -math.huge or math.huge
     for _,move in ipairs(choices) do

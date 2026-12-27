@@ -1,6 +1,7 @@
 -- One transient match. Only this facade owns callbacks and the dialogue API.
 local state={}
 local impl={}
+local double_click_ms=350
 
 local function report(reason)
     local text="! [pf_table_game] "..tostring(reason)
@@ -78,7 +79,7 @@ function impl.display(t,status,button)
     t.button=button
     local marks,seen={},{}
     local function add(i,kind)
-        if i==0 or seen[i] then return end
+        if seen[i] or (i==0 and (t.panel or t.confirm)) then return end
         seen[i]=true
         local pos,anchor=pf_table_board.marker(t,i,kind=="land",kind=="focus")
         marks[#marks+1]={index=i,kind=kind,pos=pos,anchor=anchor}
@@ -94,10 +95,11 @@ function impl.display(t,status,button)
     ui_pf_table_game.refresh(t,status,button,marks)
 end
 
-function impl.select(t,cell)
+function impl.select(t,cell,p)
     local s=t.state
     local old=t.selected
     t.selected=s.locked or (t.nardy and s.bar[1]>0 and 25) or cell
+    if t.selected then t.first_move=false end
     if old~=t.selected then
         pf_table_board.hold(t,t.selected,time_global())
         if t.selected then
@@ -114,13 +116,39 @@ function impl.select(t,cell)
     for _,m in ipairs(t.legal) do
         if m.from==t.selected and m.to==0 then button="off" end
     end
+    -- Only a legal, manually selected source can arm a double click.
+    t.bear_click=button=="off" and {time=time_global(),x=p and p.x,y=p and p.y} or nil
     impl.display(t,status,button)
+end
+
+-- One deterministic ticket for the next victory in this save. Reopening
+-- a table, switching opponents or loading an earlier save cannot reroll it.
+local function prepare_reward()
+    local root=alife_storage_manager.get_state()
+    local stashes=root.pf_dynamic_stashes
+    local seed=stashes and tonumber(stashes.loot_seed) or 0
+    local serial=(tonumber(root.pf_table_wins) or 0)+1
+    local ticket=string.format("pf_table_v1_%.0f_%d",seed,serial)
+    return {ticket=ticket,serial=serial,tier=pf_puzzles_session.normal_stash_tier(ticket,"pf_table")}
+end
+
+local function settle_reward(t)
+    local prize=t.reward
+    t.reward=nil
+    if not prize or t.state.winner~=1 then return end
+    local ok,reason=pf_puzzles_session.grant_stash_reward(prize.ticket,prize.tier)
+    if not ok then report("stash reward: "..tostring(reason));return end
+    -- The queue and the counter are serialized together, even on deferred delivery.
+    alife_storage_manager.get_state().pf_table_wins=prize.serial
 end
 
 function impl.next_step(t,now)
     local s=t.state
     t.input,t.selected,t.wait,t.move,t.rolling=nil,nil,nil,nil,nil
+    t.bear_click=nil
     if s.winner then
+        local ok,err=pcall(settle_reward,t)
+        if not ok then report(err) end
         if t.panel then
             t.panel=false
             ui_pf_table_game.options(t)
@@ -163,14 +191,24 @@ end
 
 function impl.move(t,m,now)
     t.move=assert(m,"empty move")
+    t.bear_click=nil
     t.start=now
     t.wait,t.input,t.selected=nil,nil,nil
     pf_table_feedback.play(t,"slide",pf_table_board.origin(t,m.from))
     impl.display(t,t.state.turn==1 and "moving" or "thinking")
 end
 
-function impl.choose(t,index)
+function impl.choose(t,index,p)
     if t.selected then
+        local click=t.bear_click
+        if click and t.button=="off" then
+            local elapsed=time_global()-click.time
+            -- A tall stack shifts when lifted. At the same screen position
+            -- the next closest marker may now be a neighbouring landing.
+            local ratio=(4/3)*device().height/device().width
+            local same=p and click.x and ((p.x-click.x)/ratio)^2+(p.y-click.y)^2<=6*6
+            if (index==t.selected or same) and elapsed>=0 and elapsed<=double_click_ms then index=0 end
+        end
         for _,m in ipairs(t.legal) do
             if m.from==t.selected and m.to==index then
                 impl.move(t,m,time_global())
@@ -180,7 +218,7 @@ function impl.choose(t,index)
     end
     for _,m in ipairs(t.legal) do
         if m.from==index then
-            impl.select(t,t.selected~=index and index or nil)
+            impl.select(t,t.selected~=index and index or nil,p)
             return
         end
     end
@@ -229,10 +267,21 @@ function impl.resume(t)
     if t.rolling then t.rolling=t.rolling+elapsed end
     if t.raised then t.raised.start=t.raised.start+elapsed end
     t.confirm=nil
+    if t.button=="off" then impl.display(t,"choose","off") end
     ui_pf_table_game.confirmation(false)
 end
 
-function impl.event(t,key,value)
+-- Start and rematch share the rules selected in the dialogue.
+function impl.new_game(t)
+    t.state=t.rules.new(t.mode=="giveaway" or t.mode=="long_nardy")
+    t.first_move=true
+    local ok,reward=pcall(prepare_reward)
+    t.reward=ok and reward or nil
+    if not ok then report(reward) end
+end
+
+function impl.event(t,key,value,p)
+    if key=="close" or key=="settings" then t.bear_click=nil end
     if key=="error" then impl.fail(value)
     elseif t.leaving or (t.guest and not t.started and key~="tick") then return
     elseif t.guest and (key=="leave" or (key=="close" and t.button=="new")) then
@@ -241,7 +290,7 @@ function impl.event(t,key,value)
         if key=="leave" or key=="close" then
             impl.finish(false)
         elseif key=="resume" or key=="button" then
-            t.state=t.rules.new()
+            impl.new_game(t)
             pf_table_board.sync(t)
             if t.guest then pf_table_guest.pose(t) end
             pf_table_feedback.play(t,"slide",pf_table_board.origin(t))
@@ -252,10 +301,12 @@ function impl.event(t,key,value)
         elseif key=="resume" or key=="close" then impl.resume(t) end
     elseif key=="close" and not t.panel then
         t.confirm=time_global()
+        if t.button=="off" then impl.display(t,"choose","off") end
         ui_pf_table_game.confirmation(true)
     elseif key=="tick" then impl.frame(t,value)
     elseif key=="settings" or key=="close" then
         t.panel=not t.panel
+        if t.button=="off" then impl.display(t,"choose","off") end
         ui_pf_table_game.options(t)
     elseif t.panel and (key=="style" or key=="color" or key=="side" or
         (key=="auto" and t.nardy) or (key=="rug" and t.guest)) then
@@ -266,15 +317,15 @@ function impl.event(t,key,value)
         if t.button=="roll" then impl.roll(t,time_global())
         elseif t.button=="off" then impl.choose(t,0) end
     elseif t.input then
-        if key=="pick" then impl.choose(t,pf_table_board.pick(t,value))
-        elseif key=="square" then impl.choose(t,value)
+        if key=="pick" then impl.choose(t,pf_table_board.pick(t,value),value)
+        elseif key=="square" then impl.choose(t,value,p)
         elseif key=="clear" then impl.select(t) end
     end
 end
 
-function impl.dispatch(key,value)
+function impl.dispatch(key,value,p)
     if not state.match then return end
-    local ok,err=pcall(impl.event,state.match,key,value)
+    local ok,err=pcall(impl.event,state.match,key,value,p)
     if not ok then impl.fail(err) end
 end
 
@@ -340,7 +391,7 @@ function impl.update(t)
     if not t.state then
         pf_table_feedback.load_options(t)
         t.rules=t.nardy and pf_table_nardy or pf_table_draughts
-        t.state=t.rules.new()
+        impl.new_game(t)
         t.deadline=now+5000
         pf_table_board.spawn(t,npc)
         if t.guest then pf_table_guest.transfer(t,actor,npc) end
@@ -388,10 +439,11 @@ function impl.watch_destroy()
     binder.net_destroy=on_destroy
 end
 
-local function request(actor,npc,nardy,rival)
+local function request(actor,npc,mode,rival)
     if state.match or not actor or not npc or level.name()~="pripyat_full" then return false end
     local now=time_global()
-    local t={actor=actor:id(),npc=npc:id(),rival=rival or "barman",health=actor.health,nardy=nardy,
+    local t={actor=actor:id(),npc=npc:id(),rival=rival or "barman",health=actor.health,
+        mode=mode,nardy=mode=="nardy" or mode=="long_nardy",
         objects={},after=now+180,deadline=now+4000}
     if rival=="guest" and (not pf_table_guest.available(actor,npc) or not pf_table_guest.prepare(t,npc)) then
         return false
@@ -401,8 +453,10 @@ local function request(actor,npc,nardy,rival)
     return true
 end
 
-function start_checkers(actor,npc,rival) return request(actor,npc,false,rival) end
-function start_nardy(actor,npc,rival) return request(actor,npc,true,rival) end
+function start_checkers(actor,npc,rival) return request(actor,npc,"checkers",rival) end
+function start_giveaway(actor,npc,rival) return request(actor,npc,"giveaway",rival) end
+function start_nardy(actor,npc,rival) return request(actor,npc,"nardy",rival) end
+function start_long_nardy(actor,npc,rival) return request(actor,npc,"long_nardy",rival) end
 
 -- The game UI consumes quicksave/load. If an external autosave fires anyway,
 -- record the props and return point for the first update after loading it.

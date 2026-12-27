@@ -790,6 +790,30 @@ local function deliver_queued_rewards(silent)
     return true
 end
 
+local function deliver_victory_reward(current_time)
+    -- Delivery may be deferred, but only the queue serialized by this save may
+    -- be retried. The process-scoped puzzle session is never a grant source.
+    local granted, grant_error = deliver_queued_rewards(false)
+    if not granted then
+        state.reconcile_required = true
+        state.reconcile_after = current_time + RETRY_INTERVAL_MS
+        return true, "reward_deferred:" .. tostring(grant_error)
+    end
+    return true
+end
+
+-- Table matches share normal puzzle odds and the save's stash queue,
+-- without becoming native puzzle attempts or affecting puzzle records.
+function normal_stash_tier(ticket, game_id)
+    return reward_tier_for("normal", reward_roll(ticket, game_id, "normal"))
+end
+
+function grant_stash_reward(ticket, tier)
+    local queued, detail = queue_reward(ticket, tier)
+    if not queued then return false, detail end
+    return deliver_victory_reward(now_ms())
+end
+
 local function record_win(entry, score)
     local records = rawget(_G, "pf_puzzles_records")
     if not records then return false, "records_module_unavailable" end
@@ -900,15 +924,7 @@ function complete_attempt(game_id, native, event, score)
     end
     state.retry_after[game_id] = nil
 
-    -- Delivery may be deferred, but only the queue serialized by this save may
-    -- be retried. The process-scoped puzzle session is never a grant source.
-    local granted, grant_error = deliver_queued_rewards(false)
-    if not granted then
-        state.reconcile_required = true
-        state.reconcile_after = current_time + RETRY_INTERVAL_MS
-        return true, "reward_deferred:" .. tostring(grant_error)
-    end
-    return true
+    return deliver_victory_reward(current_time)
 end
 
 function reconcile_rewards(force)

@@ -38,7 +38,6 @@ local function spot(nardy,i,side,slot,king)
         local x,z=cell(i)
         return {x=x,y=21,z=z,flip=king and math.pi or 0}
     end
-    if i==0 then return {x=-258,y=31,z=side*98} end
     local sign=i==25 and side or (i<=12 and 1 or -1)
     return {x=column(i),y=(i==25 and 24 or 21)+math.floor((slot-1)/5)*10,
         z=sign*(181-((slot-1)%5)*37.5)}
@@ -197,9 +196,17 @@ function style(t,radiation)
     t.radiation=radiation
 end
 
+-- Footprint on the carpet to the right of the home board (board-local mm).
+local off={x=-345,y=2,z=100,half_x=60,half_z=79}
+
 local function destination(t,i)
     local s=t.state
-    local n=i==0 and 0 or s.board[i]
+    if i==0 then
+        if s.turn==1 then return {x=off.x,y=off.y+5,z=off.z} end
+        -- In long nardy the opponent bears off past point 13, across from 1.
+        return {x=s.long and s.turn<0 and 258 or -258,y=31,z=s.turn*98}
+    end
+    local n=s.board[i]
     return spot(t.nardy,i,s.turn,(n*s.turn>0 and math.abs(n) or 0)+1,false)
 end
 
@@ -279,7 +286,7 @@ function marker(t,i,target,focus)
     local p=target and destination(t,i) or t.top[i].pose
     -- The playing surface is 16 mm high, the central bar is 19 mm.
     -- On a stack the selected piece rests on the previous tier.
-    local surface=t.nardy and i==25 and 19 or 16
+    local surface=i==0 and off.y or t.nardy and i==25 and 19 or 16
     local anchor={x=p.x,y=focus and p.y-5 or surface,z=p.z}
     local held=focus and lifted(p,lift(t)) or p
     local click=point(t,held.x,held.y+5,held.z)
@@ -307,14 +314,17 @@ function guides(t,marks)
         local a=assert(t.guides[j])
         local n=t.nardy and t.state.board[m.index] or 0
         local covered=m.kind~="land" or n==-t.state.turn or math.abs(n)>=5
-        if m.kind=="focus" then
+        a.fixed=m.index==0
+        if a.fixed then
+            a.light=game.translate_string("pf_tbl_bear_locale")=="en" and "bear_en" or "bear_ru"
+        elseif m.kind=="focus" then
             a.light=t.nardy and "focus_n" or "focus_d"
         else
             a.light=covered and (t.nardy and "guide_n" or "guide_d") or "guide"
         end
         light(a,t.color)
         local p=m.anchor
-        p.twist=yaw
+        p.twist=a.fixed and 0 or yaw
         place(t,a,p)
         a.anchor=point(t,p.x,p.y,p.z)
     end
@@ -328,13 +338,13 @@ function wave(t,now)
     local spin=vector():set(0,frame(t).yaw+phase(now),0)
     for j=1,t.lit do
         local a=t.guides[j]
-        transform(assert(fetch(a),"lost board guide"),a.anchor,spin)
+        if not a.fixed then transform(assert(fetch(a),"lost board guide"),a.anchor,spin) end
     end
 end
 
-local function contains(t,cursor,x,z,dx,dz)
+local function contains(t,cursor,x,z,dx,dz,y)
     local function project(a,b)
-        return game.world2ui(point(t,x+a,16,z+b),false)
+        return game.world2ui(point(t,x+a,y or 16,z+b),false)
     end
     local a,b,c,d=project(dx,-dz),project(-dx,-dz),project(-dx,dz),project(dx,dz)
     local function inside(p,q)
@@ -345,6 +355,7 @@ end
 
 function pick(t,cursor)
     if t.nardy then
+        if t.button=="off" and contains(t,cursor,off.x,off.z,off.half_x,off.half_z,off.y) then return 0 end
         for i=1,24 do
             if contains(t,cursor,column(i),i<=12 and 106 or -114,19,99) then return i end
         end

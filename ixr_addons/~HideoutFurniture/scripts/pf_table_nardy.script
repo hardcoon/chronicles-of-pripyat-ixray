@@ -1,12 +1,18 @@
--- Single-game backgammon. Absolute points: White runs from 24 to 1,
--- Black from 1 to 24. A move uses one die. Bar = 25, borne off = 0.
-function new()
+-- A move uses one die. Bar = 25 (short only), borne off = 0.
+-- White runs 24..1. Black runs 1..24 in short, 12..1 then 24..13 in long.
+function new(long)
     local board={}
     for i=1,24 do board[i]=0 end
-    board[24],board[13],board[8],board[6]=2,5,3,5
-    board[1],board[12],board[17],board[19]=-2,-5,-3,-5
-    return {board=board,turn=1,bar={[1]=0,[-1]=0},off={[1]=0,[-1]=0},
+    local s={board=board,turn=1,bar={[1]=0,[-1]=0},off={[1]=0,[-1]=0},
         dice={},rolled={},opening=true}
+    if long==true then
+        board[24],board[12]=15,-15
+        s.long,s.rolls,s.head_left=true,0,1
+    else
+        board[24],board[13],board[8],board[6]=2,5,3,5
+        board[1],board[12],board[17],board[19]=-2,-5,-3,-5
+    end
+    return s
 end
 
 function roll(s)
@@ -20,6 +26,11 @@ function roll(s)
     end
     s.rolled={a,b}
     s.dice=a==b and {a,a,a,a} or {a,b}
+    if s.long then
+        -- Only the second player on their first roll gets this exception.
+        s.rolls=s.rolls+1
+        s.head_left=(s.rolls==2 and a==b and (a==3 or a==4 or a==6)) and 2 or 1
+    end
     return true
 end
 
@@ -27,10 +38,46 @@ local function point(side,distance)
     return side==1 and distance or 25-distance
 end
 
+-- Rotating by half a board also maps an absolute point back to distance.
+local function long_point(side,distance)
+    if side==1 then return distance end
+    return (distance+11)%24+1
+end
+
+-- A new six must include the newly occupied point. Count in the opponent's
+-- route so the physical 1/24 seam works, but never wrap past their finish.
+-- A vacated singleton no longer contributes, even on an intermediate step.
+local function traps_all(s,from,to)
+    local board,side=s.board,s.turn
+    if board[to]~=0 or s.off[-side]>0 then return false end
+    local vacant=board[from]==side and from
+    local d=long_point(-side,to)
+    local low,high=d,d
+    while low>1 do
+        local p=long_point(-side,low-1)
+        if p==vacant or board[p]*side<=0 then break end
+        low=low-1
+    end
+    while high<24 do
+        local p=long_point(-side,high+1)
+        if p==vacant or board[p]*side<=0 then break end
+        high=high+1
+    end
+    if high-low<5 then return false end
+    for i=1,low-1 do
+        if board[long_point(-side,i)]*side<0 then return false end
+    end
+    return true
+end
+
 -- Generate all ways to use one die, ignoring the other dice for now.
 local function add_move(out,s,from,to,die)
     local stack=s.board[to] or 0
-    if stack*s.turn>=-1 then
+    if s.long then
+        if stack*s.turn>=0 and (to==0 or not traps_all(s,from,to)) then
+            out[#out+1]={from=from,to=to,die=die}
+        end
+    elseif stack*s.turn>=-1 then
         out[#out+1]={from=from,to=to,die=die,hit=stack==-s.turn or nil}
     end
 end
@@ -42,12 +89,15 @@ local function single(s,die)
         return out
     end
     local farthest
+    local position=s.long and long_point or point
     for distance=24,1,-1 do
-        local from=point(side,distance)
+        local from=position(side,distance)
         if s.board[from]*side>0 then
             farthest=farthest or distance
             if distance>die then
-                add_move(out,s,from,from-side*die,die)
+                if distance~=24 or not s.long or s.head_left>0 then
+                    add_move(out,s,from,position(side,distance-die),die)
+                end
             elseif farthest<=6 and (distance==die or distance==farthest) then
                 add_move(out,s,from,0,die)
             end
@@ -59,6 +109,9 @@ end
 -- sign=1 plays a step, sign=-1 undoes it during the bounded dice search.
 local function transfer(s,m,sign)
     local side,board=s.turn,s.board
+    if s.long and m.from==long_point(side,24) then
+        s.head_left=s.head_left-sign
+    end
     if m.from==25 then
         s.bar[side]=s.bar[side]-sign
     else
@@ -145,9 +198,36 @@ function pass(s)
     return true
 end
 
+-- In long nardy even one checker closes a point. Spread out in front of
+-- opposing checkers, build connected blocks and keep the head moving.
+-- Past contact, favour clearing the rear and bearing off.
+local function long_value(s)
+    local side,board=s.turn,s.board
+    local score,behind,run=18*s.off[side],0,0
+    for their_d=24,1,-1 do
+        local p=long_point(-side,their_d)
+        local stack=board[p]*side
+        if stack>0 then
+            local d=long_point(side,p)
+            score=score-stack*d
+            if d==24 then score=score-6*stack end
+            if d>6 then score=score-2*stack end
+            if behind>0 then
+                run=run+1
+                score=score+4+math.min(behind,8)+math.min(run-1,5)*2
+            end
+        else
+            behind=behind-stack
+            run=0
+        end
+    end
+    return score
+end
+
 -- Prefer bearing off, hitting exposed pieces and making adjacent points.
 -- Once the armies have passed one another, no defensive play is required.
 local function value(s)
+    if s.long then return long_value(s) end
     local side=s.turn
     local score=23*s.off[side]+27*s.bar[-side]-32*s.bar[side]
     local first_enemy,previous=25,false
