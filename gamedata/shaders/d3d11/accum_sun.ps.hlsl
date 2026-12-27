@@ -7,11 +7,12 @@
 #include "shadow.hlsli"
 #include "metalic_roughness_light.hlsli"
 #include "ScreenSpaceContactShadows.hlsl"
+#include "pf_sun_intensity.hlsli"
 
 float4 main(v2p_volume I) : SV_Target
 {
     float2 tcProj = I.tc.xy / I.tc.w;
-	
+
     IXrayGbuffer O;
     GbufferUnpack(tcProj, I.hpos.xy, O);
 
@@ -24,13 +25,13 @@ float4 main(v2p_volume I) : SV_Target
 
     float4 Point = float4(O.Point.xyz, 1.f);
     Point.xyz += Shift * 0.025f;
-	
+
     float4 PS = mul(m_shadow, Point);
 
 #ifdef USE_FAR_ATTENTION
     float3 Factor = smoothstep(0.5f, 0.45f, abs(PS.xyz / PS.w - 0.5f));
     float Fade = Factor.x * Factor.y * Factor.z;
-	
+
     O.SSS *= 0.5f + 0.5f * Fade;
 #endif
 
@@ -46,7 +47,7 @@ float4 main(v2p_volume I) : SV_Target
 #ifdef USE_FAR_ATTENTION
 	float FarShadow = dot(Ldynamic_dir.xyz, O.Normal.xyz);
 	FarShadow = smoothstep(0.75f, 0.6f, FarShadow) * saturate(O.Hemi * 8.0f - 2.0f);
-	
+
     Shadow = lerp(FarShadow, Shadow, Fade);
 
 #elif defined(USE_HUD_SHADOWS)
@@ -56,9 +57,16 @@ float4 main(v2p_volume I) : SV_Target
     }
 #endif
 
+    float strength = pf_shadow_strength();
+    if (strength < 1.0f)
+    {
+        float fill = (1.0f - strength) * pf_outdoor_weight(O.Hemi, O.Depth);
+        Shadow = lerp(Shadow, 1.0f, fill);
+    }
+
     Shadow *= sunmask(Point);
 	Shadow = PushGamma(Shadow);
-	
-    return float4(Light * Shadow, Shadow);
-}
 
+    float visibility = strength > 1.0f ? max(Shadow, PF_SUN_PRESENT) : Shadow;
+    return float4(Light * Shadow, visibility);
+}

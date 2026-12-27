@@ -47,19 +47,28 @@ local function watch_idle(npc, mgr, slot, name, now, roof)
     slot.stalled=nil
 end
 
+-- Shared sound memory can still contain a shot from another part of the map.
+-- Match the planner's reaction, including its filters and inertia.
+local function active_danger(npc)
+    if not npc:best_danger() then return false end
+    local planner=npc:motivation_action_manager()
+    return not planner:initialized() or planner:evaluator(stalker_ids.property_danger):evaluate()
+end
+
 local function online(r, npc, api, now)
     local ready,st=api.ready_remark_object(npc,true)
-    if not ready or npc:is_talking() or npc:best_enemy() or npc:best_danger() then
+    if not ready or npc:is_talking() or npc:best_enemy() or active_danger(npc) then
         if st then st.rkt_post=nil end
-        return
+        return false
     end
     local mgr=st.state_mgr
     local slot=st.rkt_post
     if not slot or slot.manager~=mgr then
         slot={manager=mgr}
         st.rkt_post=slot
+        st.rkt_align=nil
     end
-    if slot.next_check and now<slot.next_check then return end
+    if slot.next_check and now<slot.next_check then return slot.bound==true end
     slot.next_check=now+250
     local pos=npc:position()
     if (pos.x-r.x)^2+(pos.z-r.z)^2>.0001 or math.abs(pos.y-r.y)>.03 then
@@ -70,9 +79,9 @@ local function online(r, npc, api, now)
     -- registered, playable state here, without freezing that catalog early.
     local def=state_lib.states[r.state]
     if not api.state_runtime_compatibility(def) or not def.animation
-        or not api.weapon_transition_stable(npc) then slot.stalled=nil; return end
+        or not api.weapon_transition_stable(npc) then slot.stalled=nil; return false end
     local roof=r.label=="raketa_roof"
-    if roof and not npc:object("wpn_binoc") then return end
+    if roof and not npc:object("wpn_binoc") then return false end
     if not slot.bound or mgr.target_state~=r.state then
         local dir,look=api.state_look(vector():set(r.x,r.y,r.z),r.yaw)
         npc:set_desired_direction(dir)
@@ -82,8 +91,10 @@ local function online(r, npc, api, now)
     else
         watch_idle(npc,mgr,slot,def.animation,now,roof)
     end
+    return true
 end
 
+-- nil for other seats, false for a busy employee, true when we can align this post.
 function check(data, r, npc, api, posts, now)
     local role=roles[r.label]
     if not role or not data or not data.ids or r.key or r.rkt_extra
@@ -93,5 +104,5 @@ function check(data, r, npc, api, posts, now)
     local se=alife():object(r.id)
     if not se or not se:alive() or se:section_name()~=r.wrapper then return end
     restore(r,posts[role[1]],se,api)
-    if npc then online(r,npc,api,now) end
+    if npc then return online(r,npc,api,now) end
 end

@@ -3,9 +3,58 @@
 local MIGRATION_FILE = "pf_video_defaults_v1.setting"
 local checked_this_session = false
 
+-- R4 exposes the dormant screen-space shadow strength as a live 0..1 uniform.
+-- Keep our 0..2 sun control independent of the legacy SSS profile and presets.
+local SHADOW_FILE = "pf_sun_intensity.setting"
+local saved_shadow
+local function shadow_step(value)
+    return math.max(0, math.min(40, math.floor(value * 20 + 0.5))) / 20
+end
+
+function shadow_available()
+    local console = get_console()
+    return console:get_token("renderer") == "renderer_r4"
+        and console:get_string("ssfx_shadow_intensity") ~= nil
+end
+
+function shadow_strength()
+    if saved_shadow == nil then
+        local file = io.open(getFS():update_path("$app_data_root$", SHADOW_FILE), "r")
+        local value = file and tonumber(file:read("*l") or "")
+        if file then file:close() end
+        saved_shadow = value and value >= 0 and value <= 2 and shadow_step(value) or 1
+    end
+    return saved_shadow
+end
+
+function preview_shadow(value)
+    get_console():execute(string.format("ssfx_shadow_intensity %.3f", shadow_step(value) * 0.5))
+end
+
+local function restore_shadow(dialog)
+    local video = dialog.dlg_video
+    if video and video.track_shadow then
+        video.track_shadow:SetFValue(shadow_strength())
+        video:RefreshShadow()
+    end
+end
+
+function save_shadow(dialog, batch)
+    local video = dialog.dlg_video
+    if not video or not video.track_shadow then return true end
+    local value = shadow_step(video.track_shadow:GetFValue())
+    if value == shadow_strength() then return true end
+    local path = getFS():update_path("$app_data_root$", SHADOW_FILE)
+    return batch:add(path, string.format("%.2f\n", value), function()
+        saved_shadow = value
+        preview_shadow(value)
+    end)
+end
+
 function apply_defaults_once()
     if checked_this_session then return end
     checked_this_session = true
+    if shadow_available() then preview_shadow(shadow_strength()) end
 
     local fs = getFS()
     local marker_path = fs:update_path("$app_data_root$", MIGRATION_FILE)
@@ -123,6 +172,7 @@ function init_preset_list(combo, current)
 end
 
 function set_current_preset(dialog)
+    restore_shadow(dialog)
     dialog.pf_queued_preset = nil
     dialog.pf_preset_token = nil
     dialog.pf_applied_preset_snapshot = nil
@@ -187,6 +237,7 @@ function finish_preset(dialog)
 end
 
 function rollback_preset(dialog)
+    restore_shadow(dialog)
     if dialog.pf_applied_preset_snapshot then
         restore_quality(dialog.pf_applied_preset_snapshot)
     end
