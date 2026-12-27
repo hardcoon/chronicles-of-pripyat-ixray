@@ -28,6 +28,10 @@ static LPCSTR game_application_session()
 #include "ScriptEditorSupport.h"
 #include "Actor.h"
 #include "script_game_object.h"
+#include "ai/stalker/ai_stalker.h"
+#include "CharacterPhysicsSupport.h"
+#include "PHMovementControl.h"
+#include "../xrPhysics/IPHStaticGeomShell.h"
 #include "patrol_path_storage.h"
 #include "xrServer.h"
 #include "client_spawn_manager.h"
@@ -1528,6 +1532,24 @@ LPCSTR GetActorMaterialPairName()
 }
 
 #pragma optimize("s",on)
+// COP_ENGINE_PATCH: COP-ENG-329 - scoped to the live character controller.
+static bool set_scene_occupant(CScriptGameObject* object, bool occupied)
+{
+	if (!object || !g_pGameLevel || !physics_world() || physics_world()->Processing() || !IsGameTypeSingle())
+		return false;
+	auto* npc = object->object().cast_stalker();
+	if (!npc || !npc->g_Alive() || !npc->character_physics_support())
+		return false;
+	auto* movement = npc->character_physics_support()->movement();
+	if (!movement || !movement->CharacterExist())
+		return false;
+	if (!occupied && !P_IsSceneOccupant(movement->PHCharacter()))
+		return true;
+	P_SetSceneOccupant(movement->PHCharacter(), occupied);
+	movement->SetNonInteractive(occupied || npc->animation_movement_controlled());
+	return true;
+}
+
 static bool set_static_mask(LPCSTR name, bool hidden)
 {
 	return g_pGameLevel && physics_world() && !physics_world()->Processing() && StaticMask::set(name, hidden);
@@ -1599,6 +1621,7 @@ void CLevel::script_register(lua_State *L)
 		def("rain_factor",						rain_factor),
 		def("patrol_path_exists",				patrol_path_exists),
 		def("vertex_position",					vertex_position),
+		def("set_scene_occupant", &set_scene_occupant),
 		def("set_static_mask", &set_static_mask),
 		def("static_mask_hidden", &StaticMask::hidden),
 		def("name",								get_name),

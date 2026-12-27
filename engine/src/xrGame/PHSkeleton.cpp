@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 #include "ObjectDamageProtection.h"
 #include "PHSkeleton.h"
+#include "../xrPhysics/IPHStaticGeomShell.h"
 #include "PhysicsShellHolder.h"
 #include "xrServer_Objects_ALife.h"
 #include "Level.h"
@@ -41,11 +42,14 @@ CPHSkeleton::CPHSkeleton()
 
 CPHSkeleton::~CPHSkeleton()
 {
+	DestroyStaticGeomShell(m_staticFixture);
 		ClearUnsplited();
 }
 
 void CPHSkeleton::RespawnInit()
 {
+	// COP_ENGINE_PATCH: COP-ENG-329
+	DestroyStaticGeomShell(m_staticFixture);
 	IKinematics*	K	=	smart_cast<IKinematics*>(PPhysicsShellHolder()->Visual());
 	if(K)
 	{
@@ -103,6 +107,21 @@ bool CPHSkeleton::Spawn(CSE_Abstract *D)
 				K->LL_SetBoneRoot(po->saved_bones.root_bone);
 				K->LL_SetBonesVisible(po->saved_bones.bones_mask);
 			}
+		}
+		// COP_ENGINE_PATCH: COP-ENG-329 - ignore rigid-body state from older
+		// saves. Keep the saved object transform and normal ALife packet layout.
+		if (K && IsGameTypeSingle() && READ_IF_EXISTS(pSettings, r_bool, obj->cNameSect(), "static_fixture", false))
+		{
+			if (po->_flags.test(CSE_PHSkeleton::flSavedData))
+			{
+				po->saved_bones.bones.clear();
+				ClearSavedBones();
+				po->_flags.set(CSE_PHSkeleton::flSavedData, FALSE);
+			}
+			m_flags.set(CSE_PHSkeleton::flSavedData | CSE_PHSkeleton::flActive, FALSE);
+			m_staticFixture = P_BuildFixture(obj);
+			CPHDestroyableNotificate::spawn_notificate(D);
+			return true;
 		}
 		SpawnInitPhysics(D);
 		RestoreNetState(po);

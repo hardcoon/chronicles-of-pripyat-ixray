@@ -11,8 +11,9 @@ void CPHCollideValidator::Init()
 	freeGroupID=0;
 	NonTypeFlags.set(cbNCGroupObject,TRUE);
 
-	ClassFlags.set(cbClassDynamic|cbClassCharacter|cbClassSmall|cbClassRagDoll|cbClassAnimated,TRUE);
-	ClassNCFlags.set(cbNCClassCharacter|cbNCClassSmall|cbNCClassDynamic|cbNCClassRagDoll|cbNCClassAnimated,TRUE);
+	// COP_ENGINE_PATCH: COP-ENG-329
+	ClassFlags.set(cbClassFixture|cbClassDynamic|cbClassCharacter|cbClassSmall|cbClassRagDoll|cbClassAnimated,TRUE);
+	ClassNCFlags.set(cbSceneOccupant|cbNCClassCharacter|cbNCClassSmall|cbNCClassDynamic|cbNCClassRagDoll|cbNCClassAnimated,TRUE);
 
 }
 CGID CPHCollideValidator::RegisterGroup()

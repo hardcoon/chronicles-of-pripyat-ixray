@@ -98,6 +98,9 @@ static void cammera_shell_character_collide_callback( bool& do_collide, bool bo1
 	if( !oposite_data || !oposite_data->ph_object || oposite_data->ph_object->CastType()!=CPHObject::tpCharacter)
 		return;
 	
+	// COP_ENGINE_PATCH: COP-ENG-329 - the camera has a separate character probe.
+	if (CPHCollideValidator::IsSceneOccupant(*oposite_data->ph_object))
+		return;
 	if(!oposite_data->ph_ref_object || !(oposite_data->ph_ref_object->IsStalker()) )
 		return;
 

@@ -109,6 +109,13 @@ BOOL CHangingLamp::net_Spawn(CSE_Abstract* DC)
 	light_render->set_shadow(!!lamp->flags.is(CSE_ALifeObjectHangingLamp::flCastShadow));
 	light_render->set_volumetric(!!lamp->flags.is(CSE_ALifeObjectHangingLamp::flVolumetric));
 	light_render->set_type	(lamp->flags.is(CSE_ALifeObjectHangingLamp::flTypeSpot)?IRender_Light::SPOT:IRender_Light::POINT);
+	// COP_ENGINE_PATCH: COP-ENG-329 - light parameters also apply to built fixtures in prior saves.
+	if (IsGameTypeSingle() && READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "static_fixture", false))
+	{
+		lamp->range = READ_IF_EXISTS(pSettings, r_float, cNameSect(), "fixture_range", lamp->range);
+		if (pSettings->line_exist(cNameSect(), "fixture_cone"))
+			lamp->spot_cone_angle = deg2rad(_min(120.f, _max(1.f, pSettings->r_float(cNameSect(), "fixture_cone"))));
+	}
 	light_render->set_range	(lamp->range);
 	light_render->set_virtual_size(lamp->m_virtual_size);
 	light_render->set_color	(clr);

@@ -12,6 +12,9 @@ class CPHCollideValidator
 
 	enum ETypeFlags 
 	{
+		// COP_ENGINE_PATCH: COP-ENG-329 - mounted props and their occupants.
+		cbClassFixture = 1<<13,
+		cbSceneOccupant = 1<<14,
 		cbNCGroupObject		=	1<<0,
 		cbNCStatic			=	1<<1,
 		cbClassDynamic		=	1<<2,
@@ -42,6 +45,19 @@ static		void			SetStaticNotCollide			(CPHObject& obj)										;
 static		void			SetNonDynamicObject			(CPHObject& obj)										;
 static		void			SetDynamicNotCollide		(CPHObject& obj)										;
 static		void			SetCharacterClass			(CPHObject& obj)										;
+// COP_ENGINE_PATCH: COP-ENG-329 - release restores the normal character mask.
+static void SetSceneOccupant(CPHObject& obj, bool occupied)
+{
+	obj.collide_class_bits().set(cbNCClassCharacter | cbSceneOccupant, occupied);
+}
+static void SetFixture(CPHObject& obj)
+{
+	obj.collide_class_bits().set(cbClassFixture, TRUE);
+}
+static bool IsSceneOccupant(const CPHObject& obj)
+{
+	return obj.collide_class_bits().test(cbSceneOccupant);
+}
 static		void			SetCharacterClassNotCollide	(CPHObject& obj)										;
 static		void			SetRagDollClass				(CPHObject& obj)										;
 static		void			SetRagDollClassNotCollide	(CPHObject& obj)										;

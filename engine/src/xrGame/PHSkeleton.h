@@ -7,6 +7,7 @@ class CSE_ALifePHSkeletonObject;
 class CSE_Abstract;
 class CSE_PHSkeleton;
 class NET_Packet;
+class IPHStaticGeomShell;
 class CPHSkeleton :
  public CPHDestroyableNotificate
 {
@@ -18,6 +19,8 @@ class CPHSkeleton :
 	shared_str			m_startup_anim;
 	flags8				m_flags;
 
+	// COP_ENGINE_PATCH: COP-ENG-329 - owned only for opt-in single-player fixtures.
+	IPHStaticGeomShell* m_staticFixture = nullptr;
 private:
 	//Creating
 

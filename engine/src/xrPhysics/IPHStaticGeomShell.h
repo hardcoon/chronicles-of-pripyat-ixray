@@ -9,6 +9,11 @@ class IPHStaticGeomShell
 
 class IPhysicsShellHolder;
 class IClimableObject;
+// COP_ENGINE_PATCH: COP-ENG-329
+class CPHCharacter;
+XRPHYSICS_API IPHStaticGeomShell* P_BuildFixture(IPhysicsShellHolder* obj);
+XRPHYSICS_API bool P_IsSceneOccupant(const CPHCharacter* character);
+XRPHYSICS_API void P_SetSceneOccupant(CPHCharacter* character, bool occupied);
 XRPHYSICS_API	IPHStaticGeomShell	*P_BuildStaticGeomShell(IPhysicsShellHolder* obj,ObjectContactCallbackFun* object_contact_callback);
 XRPHYSICS_API	IPHStaticGeomShell	*P_BuildLeaderGeomShell( IClimableObject* obj, ObjectContactCallbackFun* callback, const Fobb &b );
 XRPHYSICS_API	void				DestroyStaticGeomShell( IPHStaticGeomShell* &p );

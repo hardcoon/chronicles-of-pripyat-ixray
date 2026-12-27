@@ -94,6 +94,53 @@ IPHStaticGeomShell* P_BuildStaticGeomShell(IPhysicsShellHolder* obj,ObjectContac
 	return pUnbrokenObject;
 }
 
+// COP_ENGINE_PATCH: COP-ENG-329 - compound collision only. No rigid bodies,
+// joint solver, animated bone callbacks or approximation by a single box.
+IPHStaticGeomShell* P_BuildFixture(IPhysicsShellHolder* obj)
+{
+	IKinematics* K = obj->ObjectKinematics();
+	if (!K)
+		return nullptr;
+
+	K->CalculateBones(TRUE);
+	auto* shell = new CPHStaticGeomShell();
+	for (u16 i = 0; i < K->LL_BoneCount(); ++i)
+	{
+		const SBoneShape& shape = K->GetBoneData(i).get_shape();
+		if (shape.type == SBoneShape::stNone || shape.flags.test(SBoneShape::sfNoPhysics))
+			continue;
+		shell->add_Shape(shape, K->LL_GetTransform(i));
+		shell->last_geom()->set_bone_id(i);
+		shell->last_geom()->set_shape_flags(shape.flags);
+	}
+	if (!shell->has_geoms())
+	{
+		xr_delete(shell);
+		return nullptr;
+	}
+	shell->set_PhysicsRefObject(obj);
+	CPHCollideValidator::SetNonDynamicObject(*shell);
+	CPHCollideValidator::SetFixture(*shell);
+	shell->Activate(obj->ObjectXFORM());
+	for (u16 i = 0; i < shell->numberOfGeoms(); ++i)
+	{
+		CODEGeom* g = shell->Geom(i);
+		g->set_material(K->GetBoneData(g->bone_id()).get_game_mtl_idx());
+	}
+	return shell;
+}
+
+bool P_IsSceneOccupant(const CPHCharacter* character)
+{
+	return character && CPHCollideValidator::IsSceneOccupant(*character);
+}
+
+void P_SetSceneOccupant(CPHCharacter* character, bool occupied)
+{
+	if (character)
+		CPHCollideValidator::SetSceneOccupant(*character, occupied);
+}
+
 void DestroyStaticGeomShell(IPHStaticGeomShell* &UnbrokenObject)
 {
 	if( !UnbrokenObject )

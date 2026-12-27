@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 
 #include "CharacterPhysicsSupport.h"
+#include "../xrPhysics/IPHStaticGeomShell.h"
 #include "alife_space.h"
 #include "Hit.h"
 #include "PHDestroyable.h"
@@ -795,6 +796,15 @@ void CCharacterPhysicsSupport::ForceTransform( const Fmatrix &m )
 				return;
 	VERIFY(_valid(m));
 	m_EntityAlife.XFORM().set( m );
+	// COP_ENGINE_PATCH: COP-ENG-329 - a seat is an exact authored pose.
+	// The activation box would try to eject it from the chair on every snap,
+	// stepping the physics world and interrupting the nearby actor.
+	if (P_IsSceneOccupant(movement()->PHCharacter()))
+	{
+		movement()->SetPosition(m.c);
+		movement()->SetVelocity(0, 0, 0);
+		return;
+	}
 	if( movement()->CharacterExist() )
 			movement()->EnableCharacter();
 	set_movement_position( m.c );

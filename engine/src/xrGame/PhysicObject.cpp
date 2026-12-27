@@ -53,6 +53,16 @@ BOOL CPhysicObject::net_Spawn(CSE_Abstract* DC)
 	setVisible(TRUE);
 	setEnabled(TRUE);
 
+	// COP_ENGINE_PATCH: COP-ENG-329 - fixtures retain their script binder only.
+	if (!PPhysicsShell())
+	{
+		m_just_after_spawn = false;
+		m_activated = false;
+		if (!CScriptBinder::object())
+			SheduleUnregister();
+		return TRUE;
+	}
+
 	if (!PPhysicsShell()->isBreakable()&&!CScriptBinder::object()&&!CPHSkeleton::IsRemoving())
 		SheduleUnregister();
 
@@ -342,6 +352,9 @@ if(dbg_draw_doors)
 void CPhysicObject::UpdateCL()
 {
 	inherited::UpdateCL();
+	// COP_ENGINE_PATCH: COP-ENG-329
+	if (!m_pPhysicsShell)
+		return;
 
 	//Если наш физический объект анимированный, то 
 	//двигаем объект за анимацией
