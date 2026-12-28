@@ -1,0 +1,210 @@
+-- The car event owns timing and callbacks. Only server identities and death
+-- flags travel in the save. Monster binders own the transient alert cooldown.
+local plans = {
+    {"pseudodog_normal","dog_normal","pseudodog_normal","dog_normal","pseudodog_normal",
+     "dog_normal","pseudodog_normal","dog_normal","pseudodog_normal","dog_normal"},
+    {"pf_echo_bloodsucker","pf_echo_bloodsucker","pf_echo_bloodsucker",
+     "pf_echo_bloodsucker","pf_echo_bloodsucker","pf_echo_bloodsucker"},
+    {"pf_echo_burer","pf_echo_bloodsucker_wave3","pf_echo_chimera","pf_echo_bloodsucker_wave3"},
+    {"pf_echo_gigant"}
+}
+local labels = {
+    dog_normal="lz_nm_article_dog", pseudodog_normal="lz_nm_article_pseudodog",
+    pf_echo_bloodsucker="lz_nm_article_bloodsucker", pf_echo_burer="lz_nm_article_burer",
+    pf_echo_bloodsucker_wave3="lz_nm_article_bloodsucker",
+    pf_echo_chimera="lz_nm_article_chimera", pf_echo_poltergeist="pf_echo_poltergeist",
+    pf_echo_gigant="lz_nm_article_pseudogiant"
+}
+local spot = "red_location"
+local min_actor, min_car = 35, 30
+
+function is_final(wave)
+    return wave == #plans
+end
+
+local function protected(point)
+    for name in pairs(db.no_weap_zones or {}) do
+        local zone=db.zone_by_name[name]
+        if zone and zone:inside(point) then return true end
+    end
+    return false
+end
+
+local function suitable(p,origin,car,sites,ray)
+    if math.abs(p.y-origin.y)>3.5 or p:distance_to_sqr(origin)<min_actor^2
+        or p:distance_to_sqr(car)<min_car^2 or protected(p) then return false end
+    for _,site in ipairs(sites) do
+        if p:distance_to_sqr(site.pos)<3^2 then return false end
+    end
+    -- Require ground at the expected mesh height and space for the body.
+    -- Both static geometry and e.g. parked vehicles participate in the ray.
+    ray:set_position(vector():set(p.x,p.y+2.2,p.z))
+    return ray:query() and math.abs(ray:get_distance()-2.2)<.55
+end
+
+local function positions(actor,car,count)
+    local start,origin=actor:level_vertex_id(),actor:position()
+    if not level.valid_vertex_id(start) or protected(origin) or protected(car) then return end
+    local sites={}
+    -- Aim at a ring about the midpoint. Limit the shift if the player ran
+    -- far during the intro so every new group still starts within AI range.
+    local dx,dz=(car.x-origin.x)*.5,(car.z-origin.z)*.5
+    local scale=math.max(1,math.sqrt(dx*dx+dz*dz)/10)
+    dx,dz=dx/scale,dz/scale
+    local phase=math.random()*math.pi*2
+    local ray=ray_pick()
+    ray:set_ignore_object(actor)
+    ray:set_flags(3)
+    ray:set_direction(vector():set(0,-1,0))
+    ray:set_range(3)
+    local function try_site(x,z)
+        local distance=math.sqrt(x*x+z*z)
+        if distance<min_actor then return end
+        local direction=vector():set(x/distance,0,z/distance)
+        local lv=level.vertex_in_direction(start,direction,distance)
+        if not level.valid_vertex_id(lv) then return end
+        local p=level.vertex_position(lv)
+        if suitable(p,origin,car,sites,ray) then
+            sites[#sites+1]={pos=p,lv=lv}
+            return #sites==count
+        end
+    end
+    -- Trace out from the player's connected vertex. If a direction is
+    -- obstructed, fill the missing slots from successively finer sectors.
+    for pass=1,4 do
+        local sectors=math.max(count,6)*pass
+        for i=1,sectors do
+            local angle=phase+(i+pass*.37)*math.pi*2/sectors
+            local radius=math.random(43,55)
+            if try_site(dx+math.cos(angle)*radius,dz+math.sin(angle)*radius) then return sites end
+        end
+    end
+    -- In a narrow street reuse clear directions at different depths.
+    -- Never relax the exclusion distances, even on a retry.
+    local lanes=#sites
+    for radius=56,36,-4 do
+        for i=1,lanes do
+            local p=sites[i].pos
+            local x,z=p.x-origin.x,p.z-origin.z
+            local k=radius/math.sqrt(x*x+z*z)
+            if try_site(x*k,z*k) then return sites end
+            if try_site((x-z*.075)*k,(z+x*.075)*k) then return sites end
+            if try_site((x+z*.075)*k,(z-x*.075)*k) then return sites end
+        end
+    end
+end
+
+local function mark(server,m)
+    if level.map_has_object_spot(m.id,spot)==0 then
+        server:visible_for_map(true)
+        level.map_add_object_spot(m.id,spot,game.translate_string(labels[m.section]))
+    end
+end
+
+local function unmark(m)
+    if level.map_has_object_spot(m.id,spot)~=0 then
+        level.map_remove_object_spot(m.id,spot)
+    end
+end
+
+local function resolve(sim,m)
+    local server=sim:object(m.id,true)
+    if not server then unmark(m)
+    elseif server:section_name()==m.section and server:name()==m.name then
+        local o=level.object_by_id(m.id)
+        if (o and o:alive()) or (not o and server:alive()) then return server,o end
+        unmark(m)
+    end
+    -- A purged body or a recycled ID is final. Leave the new owner alone.
+    m.dead=true
+end
+
+local function actor_only(_,target)
+    return db.actor ~= nil and target ~= nil and target:id() == db.actor:id()
+end
+
+local function pursue(o,st,now)
+    if st.pf_echo_alert and now < st.pf_echo_alert then return end
+    if not st.pf_echo_alert then
+        o:set_enemy_callback(actor_only)
+        o:skip_transfer_enemy(true)
+    end
+    -- Keep normal combat AI. Anchor its search near the actor, with enough
+    -- room to approach from the spawn ring without triggering a retreat.
+    local actor = db.actor
+    local lv = actor:level_vertex_id()
+    if level.valid_vertex_id(lv) and o:accessible(lv) then
+        local radius = math.max(16, o:position():distance_to(actor:position()) + 10)
+        o:set_home(lv, 3, radius, true, 8)
+    else
+        o:remove_home()
+    end
+    o:force_detect_actor()
+    st.pf_echo_alert = now + 500
+end
+
+function clear(run,keep_alive)
+    if not run.members then return end
+    local sim=alife()
+    for _,m in ipairs(run.members) do
+        if not m.dead then
+            local server,o=resolve(sim,m)
+            if server then
+                unmark(m)
+                if not keep_alive then
+                    sim:release(server,true)
+                elseif o then
+                    local st=db.storage[m.id]
+                    if st and st.pf_echo_alert then
+                        o:set_enemy_callback()
+                        o:skip_transfer_enemy(false)
+                        o:remove_home()
+                        st.pf_echo_alert=nil
+                    end
+                end
+            end
+        end
+    end
+    run.members=nil
+end
+
+function spawn(run,actor,car_position)
+    local plan=plans[run.wave]
+    if not plan then return false end
+    if run.members then return #run.members==#plan end
+    local sites=positions(actor,car_position,#plan)
+    if not sites then return false end
+    local sim,gv=alife(),actor:game_vertex_id()
+    run.members={}
+    for i,section in ipairs(plan) do
+        local site=sites[i]
+        local server=sim:create(section,site.pos,site.lv,gv)
+        if not server then
+            clear(run)
+            return false
+        end
+        local m={id=server.id,name=server:name(),section=section}
+        run.members[i]=m
+        server.m_smart_terrain_id=65535
+        mark(server,m)
+    end
+    return true
+end
+
+function remaining(run,now)
+    if not run.members then return 0 end
+    local sim,count=alife(),0
+    for _,m in ipairs(run.members) do
+        if not m.dead then
+            local server,o=resolve(sim,m)
+            if server then
+                count=count+1
+                mark(server,m)
+                local st=o and db.storage[m.id]
+                if st then pursue(o,st,now) end
+            end
+        end
+    end
+    if count==0 then run.members=nil end
+    return count
+end

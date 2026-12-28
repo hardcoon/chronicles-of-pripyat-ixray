@@ -1,0 +1,228 @@
+-- All encounters share one vehicle lock. Release only our keys on exit.
+local engaged, vehicle_id = false, nil
+local ignition, lamps = {}, {}
+local locked_view
+
+function current(actor)
+    if actor and actor:alive() and actor:IsInCar() then
+        return actor:get_attached_vehicle()
+    end
+end
+
+function active()
+    return engaged
+end
+
+local function release(control)
+    if control.owned then
+        if level.is_block_action(control.action) then level.unblock_action(control.action) end
+        control.owned = nil
+    end
+end
+
+function release_view()
+    if not locked_view then return end
+    for _,id in ipairs(locked_view) do
+        if level.is_block_action(id) then level.unblock_action(id) end
+    end
+    locked_view=nil
+end
+
+local function leave()
+    release_view()
+    release(ignition)
+    release(lamps)
+    vehicle_id = nil
+end
+
+function reset()
+    leave()
+    engaged = false
+end
+
+-- eng-331: press_action takes the physical key. Both primary and secondary
+-- bindings are resolved by dik_to_bind. Never rebind or edit the player's cfg.
+local function bound_key(action, cached)
+    if cached and dik_to_bind(cached) == action then return cached end
+    for key = 1, 511 do
+        if dik_to_bind(key) == action then return key end
+    end
+    for key = DIK_keys.MOUSE_1, DIK_keys.MOUSE_5 do
+        if dik_to_bind(key) == action then return key end
+    end
+end
+
+-- The holder has its own camera. Switch it through the player's bindings
+-- once when a cabin scene or extraction takes the view. Never block exit.
+function driver_view(object)
+    if locked_view then return end
+    local car=object:get_car()
+    if car:weapon_mode_active() then car:Action(CCar.eWpnActivate,0) end
+    if not car:is_first_person_camera() then
+        for _,id in ipairs({key_bindings.kCAM_1,key_bindings.kCAM_2,key_bindings.kCAM_2}) do
+            local key=not level.is_block_action(id) and bound_key(id)
+            if key then
+                level.press_action(key)
+                level.release_action(key)
+                if car:is_first_person_camera() then break end
+            end
+        end
+    end
+    locked_view={}
+    for _,id in ipairs({key_bindings.kCAM_2,key_bindings.kCAM_3,key_bindings.kWPN_2}) do
+        level.block_action(id)
+        locked_view[#locked_view+1]=id
+    end
+end
+
+local function disable(control, action, running, now, actor)
+    control.action = action
+    if running and now >= control.retry and device().precache_frame == 0
+            and not device():is_paused() and not level.main_input_receiver() and not actor:is_talking() then
+        -- Only remove our own reference, synchronously, for the off pulse.
+        release(control)
+        if not level.is_block_action(action) then
+            local key = bound_key(action, control.key)
+            control.key = key
+            if key then
+                level.press_action(key)
+                level.release_action(key)
+            end
+        end
+        control.retry = now + (control.key and 250 or 1000)
+    end
+    if not control.owned then
+        level.block_action(action)
+        control.owned = true
+    end
+end
+
+function update(actor, enabled, view_vehicle)
+    if not enabled then
+        if engaged then reset() end
+        return
+    end
+    engaged = true
+    local object = current(actor)
+    if not object then
+        if vehicle_id then leave() end
+        return
+    end
+    if locked_view and (view_vehicle~=vehicle_id or object:id()~=vehicle_id) then release_view() end
+    if vehicle_id ~= object:id() then
+        vehicle_id = object:id()
+        ignition.retry, lamps.retry = 0, 0
+    end
+    local car = object:get_car()
+    local now = time_global()
+    -- kDETECTOR follows kNIGHT_VISION but is not exported (see bind_stalker).
+    disable(ignition, key_bindings.kNIGHT_VISION + 1, car.engine_running, now, actor)
+    disable(lamps, key_bindings.kTORCH, car.headlights_on, now, actor)
+end
+
+function stopped(object)
+    return object ~= nil and object:get_car():CurrentVel():magnitude() < 0.15
+end
+
+function eject(actor, object)
+    local seat = current(actor)
+    if not seat or not object or seat:id() ~= object:id() or not stopped(seat) then return false end
+    actor:detach_vehicle(false)
+    if actor:IsInCar() or actor:get_attached_vehicle() then return false end
+    leave()
+    return true
+end
+
+local function axes(object)
+    local r = object:get_editor_rotation()
+    return matrix():setXYZ(r.x, r.y, r.z)
+end
+
+-- DCP OGF left edge, driver eye Z, cabin aperture, optional armour type.
+-- From camera_pos_firsteye through the opaque mesh in its rest pose.
+-- Per 3 degrees of yaw, two ASCII bytes = min/max pitch + 80; min > max is solid.
+local profiles = {
+    veh_dcp_brdm = {-1.24, 1.45, [===[GTGTGTGTGTHSOSQOQOQOQOQOKOIRJSJRKRNRQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOJSISGTGTGT]===], 1},
+    veh_dcp_brdm_nogun = {-1.31, 1.45, [===[IYIYHYHYHYHYIYOYTXQOQOQOIOMSNVMVLVLVOUQUQOJNJQJSJTJTJTKSKSQOQOQOQOQOQOQOQOQOKTKUKUKUKTQTJNKRKSOSQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOPSLSINSVNWIXIXIYHVHOQOQOQOQOQOQOQOQOQOQOQOQOQOQOPWKXFXFXFXFXEXEXEXEXEXEXFXFXFTFPFLQOQOQOSXMYMYLYIYIYIYIY]===], 2},
+    veh_dcp_btr = {-1.50, 2.13, [===[HUHUHUHTHTJTQTQOQOQOQOQOQOQOQOQOKPKRLRQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOPTJTITHTHTHUHU]===], 1},
+    veh_dcp_gaz24 = {-1.00, 0.21, [===[HhHhHhIhIhIgJgJgKgKfKfKeJdIdKYKXKWKWJWN^I\L[PZTXGMGQGREVEVEVEVEVEVQOQOFVFVFVFVFUGUGUGOHMQOQOQOPTKTJUJUJUKVKVJVJVJVJVJVJVJVJUIUIUQOQOQOEOKYA[@\>^=_<`;a9b8X7AQOQOQO^fDg3g3g2h2h2h2h1h1h1h2h2h2h2h3g3g4f4e>dSc:L9[:VFPQOQOQOX`MbCcBdCeEfFfGfHgHgHh]===]},
+    veh_dcp_kamaz_army = {-1.50, 2.64, [===[=c>c>c?c?b@bAbBbBaCaD`>`>_H_R^AUB]B\C[EZFYEYHWOVFIFPQOFRFRFRFRFRFRQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOCU2X1Y1Y0Y0Y0Y0Y0Y0Y0Y0Y0Y1Y1Y1YKY2;TW6W5X6W7S8J9@QOR_G_=`;`;a;a:a:b:b:b;b<c]===]},
+    veh_dcp_kamaz_army_tent = {-1.50, 2.64, [===[=c>c>c?c?b@bAbBbBaCaD`>`>_H_R^AUB]B\C[EZFYEYHWOVFIFPQOFRFRFRFRFRFRQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOCU2X1Y1Y0Y0Y0Y0Y0Y0Y0Y0Y0Y1Y1Y1YKY2;TW6W5X6W7S8J9@QOR_G_=`;`;a;a:a:b:b:b;b<c]===]},
+    veh_dcp_lada_2101 = {-0.95, 0.275, [===[EcFcFcFcGcGbHbHbHaHaHYGXFXFXIXIWI]H\F[FZKZQYQOEPDUQODWDWDWDWDWDWDWDWDWQOEPEWEVEVEVFVFUFUGQGOQOQOQOIUIUIUIUIVIVIVIVIVIVIVIVIVHUHUQOQOQODJDYAZ?[>\=]<^;_:R9<QO^aIb6b5c4c4d3d3e2e2e2e2e2e2e2e2e2e2e3d3d4c4c5b6bAa7;FVE\ERDIQOX]H`@aAaBbCbDbEcEcEcEc]===]},
+    veh_dcp_lada_2107 = {-0.96, 0.26, [===[EbEbEbEbEbFbFbFaGaGaGSGSFRFRGRHRHSH\F[GZKYPXJMEQDUDVDVDVDVDVDVDVDVEVPVQOEVHUMUMUMULUKUKTGSQOQOQOLTITJTJUJUIUIULUNUNUNUNUNUNUNUNUNTQOQOQOLXIY@Z>Z=[;\:]9^9HQOQOU`?a4a4b3b3b2c2c2c1c1c1c1c1c2c2c2c2b3b3b4a5a5`6_7_B^D\DWDNQOV\H^A_A`B`CaDaEaEbEbEb]===]},
+    veh_dcp_lada_2108 = {-0.99, 0.28, [===[GjHjHiFiFiIiIhIhHgHgIfHeJeJdJbKaKaIaK_N^R]U\EPESEUEWEWEXEXEXEXEXEXEXEXEXRXQOQOQOTWGWHVHVIVIUJUJRQOSVNVLWLWRWQOQOQOQOQOQOQOQOQOQOQOQOQOQOX\QOQOQO_cUdHe;f:g9h8i7j6k6k5l4l4m4m3m3n3n3n3n3n3n3m3m3m4l4l5k5j6j6i7h8g9f:dFbF\FTEKQOQOJhEiEiEiFiFiFjGj]===]},
+    veh_dcp_luaz = {-0.90, 0.298, [===[@`@`@`A`A`A_A]AZBXBVBUBQBTBTB\B\C[DZEXKSTXEIELEUDUDVDVDVQODVDVDVDVQOQOQOQOQOQOQOQOQOJTKTKSKSQOQOQOQOQOQOQOLSLSLSLSLSLSLSQOQOQOQOQOQOIUHVGNQOQOQOQOQOQOQOQOQOQOQOQOQO7a1b0c0c/c/c/d/d/d/d/d/c/c`cQO1Y1b2b2a3a4`5_6_7^8H:L?N=EQOQOB_>_>`>`>`?`@`@`]===]},
+    veh_dcp_mercedes_w123 = {-1.03, 0.225, [===[FdGdGdGdGdGdGcGcGcGbGWGWGVHVFVFVFVHUGUGULZPYTXQOERDUDVDVDVDWDWDWEWFWQOQOEWIVIVPVQVQUQUGOHSHLQOQONUJVJVJVJWJWJWJWQWQWQWQWQWQWQWQVQOQOQOEQLYB[A\@]>^=_<`;\:P9>QOYdOeEe;f5f4f4f3g3g3g3g3g3g3f3f3f3f4e4e5d5c6c6b7aH_H]HXHQQOQOQOL`@bAbCcDcEdFdFdFdFd]===]},
+    veh_dcp_moskvich_2715 = {-0.97, 0.22, [===[GgGfHfHfHfHfHeIeIdIdHeHaI`L`J_I^I`H_GXGWHVMUQOELEREVQOEWEWEWEWEWEWEWEWQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOTc>d5e5e4f3f3g2g2g2g2h2h2h2h2h2h2g2g3g3f4f4e5eNd6S7`8^9X:M;BQOTbDcAdAeIeKfFfFfGfGgGg]===]},
+    veh_dcp_moskvich_408 = {-0.95, 0.22, [===[GgGfHfHfHfHfHeIeIdIdHeHaI`I`J_I^I`H_GXGWHVMUQOELEREVQOEWEWEWEWEWEWEWEWQOEOEVKVKVKUJUITKTGRGKQOPSITITIUIUIUIVIVIVIVIVIVIVIVHUHUIUHTQOQOFODXAY?[>\=]<^;_:PQOQOTc>d5e5e4f3f3g2g2g2g2h2h2h2h2h2h2g2g3g3f4f4e5eNd6S7`8^CXAM>BQOTbDcAdAeBeDfEfFfGfGgGg]===]},
+    veh_dcp_moskvich_412 = {-0.96, 0.22, [===[GgGfHfHfHfHfHeIeIdIdHeHaI`I`J_I^I`H_GXGWHVMUQOELEREVQOEWEWEWEWEWEWEWEWQOEOEVKVKVKUJUITKTGRGKQOPSITITIUIUIUIVIVIVIVIVIVIVIVHUHUIUHTQOQOFODXAY?[>\=]<^;_:PQOQOTc>d5e5e4f3f3g2g2g2g2h2h2h2h2h2h2g2g3g3f4f4e5eNd6SA`B^AX=M;BQOTbDcAdAeBeDfEfFfGfGgGg]===]},
+    veh_dcp_niva = {-1.04, -0.1, [===[DeDeDeDeDeDeEeEdEdEcEcEVEUEUFTGTHTHTHTD\G[MZRXQOJNCSCUCVCVDVDVDVDVDVDVQOQONVMVMVJVGVGVHVHUIUQOQOQOQOKUJUJUJUJUJVJVJVJVIVIUIUQOQOQOQOIXIZI[H\G]QO;?QOQOQOQO:b4c2d2d1d0e/e/e.f.f.f-f-f-f-e-e-e-e.d.d.c/c0b0a1`D_D\CYAR:J7BQOQOW]G`=b>c@dBdCdCeCeCe]===]},
+    veh_dcp_niva_2329 = {-1.10, 0.285, [===[DhDhDhEhFgFgFgFfFfGfGeFdFdGcHZHYIXHXIWFWHVL[QOQOKQDTDUCVCVCVCVCVCVDVDUDUQOQOQOQORUMTQOQOQOQOQOOSOSQOPSOSOSOXRXQOQOQOQOQOQOQOQOQOQOQOQOQOSXLY>Z<QQOQOQOL_=`5a3a2b1c0c0d/d/d.e.e.e-e-e-f-f-e.e.e.e/e/d0d0c1c2bEbFaE_E\DVALQOQOQdDe?eAfAfCgDgDgDhDh]===]},
+    veh_dcp_niva_green = {-1.04, 0.03, [===[DtDtDtDsDsEsErErEqEqEpEoEnEmElG\H[IZIXIYIYEYJ`O^T\QOEPETEWEXEXEXFXFXFXFXGXQOQOPXPXPWOWJWJWJWKVQOQOQOQOLVLVLVLVOVPWPWPWPWPVPVQOQOQOPYP[E\SXQOQOQOQOKc;e:f9f7g6h6i5i4j3j3j2k2k1k1k1k0k0k0k0k0j1j1i1h2f2dFaF]EVBP;I8C7=QOagUlJn>o<p>q?rArBsCsCsDtDt]===]},
+    veh_dcp_paz3206 = {-1.50, 2.15, [===[HpQOH[H[H[H[HdBcFZNZNY[mIYQOA^Sh?YDgAfEeFcDbDaE_QOQOX`FVFVFVFVFVFVFVFVQOQOQOG_H_FOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOdo0s-t-u,u,v,v+v+v+v+v+v,vQO,C-u-t.s.s/r0A1@3?LkQOQOQO7;G\8\HgHtHpSpGpSpHWHp]===]},
+    veh_dcp_raf = {-1.15, 1.325, [===[<n<n;n<n=n>n>n@m?m<l@lAkAjAjBiDhAfEbBaC`G_K_O^T\BKAOASALAVAVAVAVBVFVJVQOQOBIBTCUCUCUDUDTETITQOGSGSHSIRIRJRQOQOKRKRKRKRKRKRQOQOHTEMIV@X>EQOQOQOQOQOQOQOQbGe>f5g.g*h(i'i'j&j&j%k%k%k%k%k%k%k%k%k&j&j'i'i(h)h*/+e,a-ZESDKQO8=QOQO`ePh@j:k:k;l<m<m<n]===]},
+    veh_dcp_uaz = {-1.03, -0.09, [===[DdDdDdDdDdDdDcEcEcEcDbDbCaCXBWBWBWBWDWE\FZJYQXQOCLCUBUBUBUBUBUBUQOQOCLHUQOQOQOQOFOEHQUIUMTGTJTLTQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQO@P?X>Y:I5[4[3\2\1G0\QOQOQOQOQO1X-]+_+`+`+`+`+`+`+`QO,_-F-_.^/^/]0]1\FZLREI:A[aObDb>b;c<c>c@dAdBdCdCd]===]},
+    veh_dcp_uaz_broken = {-1.02, -0.155, [===[A{C{E{EzExFwEuErFoGkDhDdD`D[ZuGsHrRp\oGUH`ThIfJdu{i{k{k{e{I{I{I{I{I{I{I{I{I{?{@{K{K{K{K{K{L{L{L{M{M{G{G{G{F{G{F{F{F{F{F{F{F{F{F{L{K{J{I{H{G{F{3{2{0{.{,{+{){?{>{>{={={={<{<{<{;{;{;{;{;{;{;{<{<{<w=s=oQiRfReQdGeH]BPbuSvFwCxByAzA{@{@{@{@{?{?{@{]===]},
+    veh_dcp_uaz_van = {-1.20, 1.23, [===[?`>`>`?`@_@_A_A^B^B^B]B]B\C\D[DZDZDYDYDXDXEWGWNVQOQOEPETEUEUETETETFTQOQOQOQOQOQOQOQOGOHNHNHNINQOJNQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOQOJ[3^2_1_0`0`/`/a/a/a.a.a.a.a/a/a/a@aQO1R1`K_MZ384<5;QOQOQOVZA_;`:`:`<`=`>`>`?`?`]===]},
+    veh_dcp_uaz_van_broken = {-1.14, 1.26, [===[CbCaBaAaA`B`C`B_B_C^C^A]C]B\D\E[E[EZEYEYEXEXGWNWQOEKFREUEUEUEUEUEUFUQOQOQOQOQOQOQOGSGTHTHTISISQOJSJRKRQOQOQOMQMQMQQOMQMQMQQOQOJSQOFUDVCWQOQOQOQOQOQOQOQOQOQOQOQOCa1b/c/c.c.d-d-d-d-d-e-e-d-d-d-d.d.c9c0M0a3a2_DYIO5869QOQOQOPc?c<c>c@cAcBbBbCbCb]===]},
+    veh_dcp_zaz965 = {-0.75, 0.1, [===[C`C`D`D`D`E`E`E`EWEVDVEVFUFUGSGSFRFRGRMQQOBIAOASAUAVEW@W@W@W@W@W@W@W@WAWAWBWMUQOCUDUDUDUETETFSFRQOQONTKUKUKUKVKVKVKVKVKVKVKUJUJSQOQODTCVAW@X>Y=GQOQOF^9_5`4`3a2b1b0c/c.c.d-d-d-d,d,d,d,d,d,d,d-c-c.c.b/bCa1=1^2]3\6Y7V8O9EQOQOQODY@\@]@^A_B_B`C`]===]},
+    veh_dcp_zaz968_2 = {-0.84, 0.165, [===[GlGlGlGlGkGkGkGjGjGiGiGhGgG]F]H[G[G[HaH`M_S]EKEQDVDXDXDXDXDXDXDXDXDXEXQOQODUDWEVEVEVFVFUGUGPQOQOIUIVHVIVIWIWIWIWIWIWHWHWHWHWHWHVHTQOSVDYBZA[?\>]<^;W:J9=QOQOQe@f6g5h4h3i3i3j2j2j2k2k2k2k2k2k2j2j3j3j3i4i5h=gLg7P8_9bC\CPQOQOQOIe@hBiDiEjFjFkFkFk]===]},
+    veh_dcp_zil = {-1.53, 1.37, [===[EhFhGhGhGgHgHgHfHfHeHeGdGcGcGbGaG`H_H^H]H\H[GZGYIXKVQOQOFTQOFTFTFTFTGTQOQOQOQOQOGSGSGSJSJSHTITITLTLTJUMULULUIUIUIUIUIUIUJUIUINQOQOQOQOQOQOQOQOQOQOQOQOQOK\7^5^4_3_3`2`1a0a0a/b/b/b/b.b.b.b<bQO/b/b/A1AL`QOQOQOQO=E>_8b;d:d:e;e<f<f=g>g@g@hAhChDh]===]},
+    veh_dcp_zil131 = {-1.37, 1.2, [===[FiGiGiIhKhLhRhHgHgHfHfHeIdPcWbJYH`H`G_G^G]G\FZFYFXFWQOQOGVGVGVGVGVGUGUGUQOQOQOQOQOQOQOQOQOQOQOVYVYVYWZWZWZWZKQKQKQKQKQKQKQX[NQQOQOQOQOQOQOQOQOQOQOQOQOK^9_8`7a6b5b5c4c3d3d2e2e2e2e1f1fQO1f1f2f2e2e2e5e]bQOQOQOQO7CR`@cDeFfGfEg<g<h=h>h?iAiBiDiEi]===]},
+}
+
+function door(object)
+    local p, basis = profiles[object:section()], axes(object)
+    local point = vector():set(object:position())
+    -- Stand ahead of the exit capsule, just outside the driver's side.
+    point:mad(basis.i, (p and p[1] or -1) - 0.85)
+    point:mad(basis.k, (p and p[2] or 0) + 0.55)
+    return point
+end
+
+-- Follow the car's local axes, not a camera orbit. A driver turning their
+-- head should hear the breath stay behind their seat.
+function cabin_point(object,step)
+    local basis=axes(object)
+    local p=profiles[object:section()]
+    local edge,z=p and p[1] or -1,p and p[2] or 0
+    local pos=vector():set(object:position())
+    if step==1 then return pos:mad(basis.i,edge-.10):mad(basis.j,1.08):mad(basis.k,z) end
+    local height=math.abs(edge)>1.16 and 2.45 or 1.77
+    -- The camera can still report its old external position for a frame.
+    if not step then return pos:mad(basis.i,edge*.18):mad(basis.j,height-.45):mad(basis.k,z-.89) end
+    return pos:mad(basis.i,step==3 and .12 or edge*.51):mad(basis.j,height):mad(basis.k,z+.65-(step-2)*.73)
+end
+
+-- The armoured models have movable covers over the viewing ports.
+local function port_open(object, armour, yaw)
+    local panel
+    if armour == 2 and yaw >= 92 and yaw <= 108 then
+        panel = "front_left_door2"
+    elseif armour == 2 and yaw >= 21 and yaw <= 28 then
+        panel = "front_right_door2"
+    elseif yaw <= (armour == 2 and 8 or 12) or yaw >= 112 then
+        panel = "front_left_door"
+    elseif yaw < 21 then
+        panel = "front_right_door"
+    else
+        return true
+    end
+    local state = object:get_car():door_state(object:get_bone_id(panel))
+    return state == 2 or state == 4 -- opened or broken
+end
+
+-- Only this vehicle. Caller must also test world occlusion ignoring the car.
+function glass(object, origin, target)
+    if not object:get_car():is_first_person_camera() then return false end
+    local p = profiles[object:section()]
+    if not p then return false end
+    local basis = axes(object)
+    local ray = vector():sub(target, origin)
+    local x, y, z = ray:dotproduct(basis.i), ray:dotproduct(basis.j), ray:dotproduct(basis.k)
+    local yaw = math.floor(math.deg(math.atan2(x, z)) / 3 + 0.5) % 120
+    local pitch = math.deg(math.atan2(y, math.sqrt(x*x + z*z)))
+    local low, high = string.byte(p[3], 2*yaw + 1, 2*yaw + 2)
+    return pitch >= low - 80 and pitch <= high - 80
+           and (not p[4] or port_open(object, p[4], yaw))
+end

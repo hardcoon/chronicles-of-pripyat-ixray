@@ -1,0 +1,84 @@
+-- A bounded 96-second trail. Sequence numbers, not table iteration order,
+-- decide which turn comes next. All time here is unpaused play time.
+local capacity=384
+local function get(s,i)
+    return s.path[(i-1)%capacity+1]
+end
+
+function sample(s,pos,dt)
+    s.clock=s.clock+dt
+    local prev=s.seq>0 and get(s,s.seq)
+    if prev then
+        local d=(prev.x-pos.x)^2+(prev.y-pos.y)^2+(prev.z-pos.z)^2
+        if d>25^2 then
+            s.path,s.seq,s.cursor,s.last_seen={},0,nil,nil
+        elseif s.clock-prev.t<.25 then return
+        elseif d<.04^2 and s.seq>1 then
+            -- Preserve both ends of a stop, regardless of how long it lasts.
+            local a=get(s,s.seq-1)
+            if (a.x-pos.x)^2+(a.y-pos.y)^2+(a.z-pos.z)^2<.04^2 then
+                prev.t=s.clock
+                return
+            end
+        end
+    end
+    s.seq=s.seq+1
+    s.path[(s.seq-1)%capacity+1]={x=pos.x,y=pos.y,z=pos.z,t=s.clock}
+end
+
+function begin(s,allow_short)
+    if s.seq==0 then return end
+    local i=s.seq
+    local first=math.max(1,i-capacity+1)
+    if not allow_short and get(s,first).t>s.clock-60 then return end
+    while i>first and get(s,i).t>s.clock-60 do i=i-1 end
+    s.cursor,s.last_seen=i,nil
+    return pf_shade_stage.point(get(s,i))
+end
+
+-- Rejoin the recent, local part of the trail. Walking backwards from the
+-- newest sample prevents a long detour via an earlier visit to this street.
+function rejoin(s,pos,from)
+    local i=s.seq
+    local first=math.max(1,i-capacity+1)
+    while i>first do
+        local p=get(s,i-1)
+        if p.t<s.clock-60 or (p.x-pos.x)^2+(p.z-pos.z)^2>80^2
+            or (p.x-from.x)^2+(p.z-from.z)^2>82^2 then break end
+        i=i-1
+    end
+    s.cursor,s.last_seen,s.homing=math.max(i,1),nil,nil
+    return i>0 and pf_shade_stage.point(get(s,i)) or pos
+end
+
+function target(s,c)
+    -- A reserve spawn knows the direction to the actor. A distant glimpse
+    -- does not spend the marker or start counting escapes before detection.
+    if s.homing and not s.tracked then return c.pos end
+    if c.sees then
+        s.homing=nil
+        s.last_seen=pf_shade_stage.pack(c.pos)
+        s.cursor=s.seq+1
+        return c.pos
+    end
+    if s.last_seen then
+        local p=pf_shade_stage.point(s.last_seen)
+        if c.p:distance_to_sqr(p)>.65^2 then return p end
+        s.last_seen=nil
+    end
+    local i=math.max(s.cursor or 1,s.seq-capacity+1)
+    -- A stationary interval can span two samples. Only skip an old waypoint
+    -- when a newer sample actually exists at least one minute in the past.
+    if not s.tracked and i<s.seq and get(s,i).t<s.clock-90 and get(s,i+1).t<=s.clock-60 then
+        return begin(s,true)
+    end
+    while i<=s.seq do
+        local p=pf_shade_stage.point(get(s,i))
+        if c.p:distance_to_sqr(p)>.65^2 then
+            s.cursor=i
+            return p
+        end
+        i=i+1
+    end
+    s.cursor=i
+end

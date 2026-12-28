@@ -1,0 +1,154 @@
+-- One entry per prepared set of seek clips. Keep ids stable across saves.
+-- wave_ms is the chosen cue in this recording and the first suspension accent.
+local tracks = {
+    {id="justice", path=[[pf_echo\justice\j%03d]], duration_ms=271961,
+        wave_ms=29564, bpm=130},
+    {id="purepower", path=[[pf_echo\purepower\p%03d]], duration_ms=292390,
+        wave_ms=34909, bpm=110},
+    {id="override", path=[[pf_echo\override\o%03d]], duration_ms=312060,
+        wave_ms=28600, bpm=130},
+}
+local by_id = {}
+for _,t in ipairs(tracks) do
+    assert(not by_id[t.id] and t.wave_ms>0 and t.wave_ms<t.duration_ms and t.bpm>0)
+    by_id[t.id]=t
+end
+local fade_ms = 3000
+local rt
+
+function choose(run,previous)
+    local next_index = 1
+    for i,t in ipairs(tracks) do
+        if t.id == previous then
+            next_index = i % #tracks + 1
+            break
+        end
+    end
+    run.track_id = tracks[next_index].id
+    return run.track_id
+end
+
+function restore(run)
+    if not run or run.track_id ~= "torpeda" then return end
+    local replacement = by_id.purepower
+    run.track_id = replacement.id
+    -- Keep intro time. In a fight, match time since the original drop
+    -- without changing wave timers, survivors or the remaining fade.
+    if run.score_done or run.phase == "intro" then return end
+    local shift = replacement.wave_ms - 25524
+    run.score_ms = run.score_ms + shift
+    if run.fade_at then run.fade_at = run.fade_at + shift end
+    run.bounce_index = math.floor((run.score_ms - replacement.wave_ms) * replacement.bpm / 120000)
+end
+
+function track(run)
+    -- Original saves predate the playlist and always contain For Justice.
+    return by_id[run.track_id] or by_id.justice
+end
+
+local function stop(sound)
+    if sound and sound:playing() then sound:stop() end
+end
+
+local function release()
+    stop(rt.sound)
+    stop(rt.tail)
+    rt.sound,rt.tail = nil,nil
+    if rt.duck then
+        pf_copyright_music.set_media_active(rt.key,false)
+        rt.duck = nil
+    end
+end
+
+function reset()
+    if rt then release() end
+    rt = nil
+end
+
+local function start(object,position,cursor)
+    -- As in pf_skad_score, j000 plays uninterrupted. A restore starts
+    -- muted at the preceding whole second, then needs at most two joins.
+    local second = math.floor(cursor / 1000)
+    local span = second % 6 == 0 and 36 or 6
+    rt.boundary = second % 36 == 0 and rt.track.duration_ms or (second + span - second % span) * 1000
+    if rt.track.duration_ms-rt.boundary < 100 then rt.boundary=rt.track.duration_ms end
+    rt.head = second * 1000
+    stop(rt.tail)
+    rt.tail = rt.sound
+    rt.sound = sound_object(string.format(rt.track.path,second))
+    rt.sound:play_at_pos(object,position,0,sound_object.s3d)
+    rt.fade = 0
+end
+
+function update(run,object,now,listener)
+    if rt and rt.run ~= run then reset() end
+    if not run or run.score_done then reset() return end
+    if device().precache_frame > 0 or device():is_paused() then
+        if rt then rt.last = nil end
+        return
+    end
+    if not rt then
+        local t=track(run)
+        rt={run=run,track=t,key="pf_echo_"..t.id}
+    end
+    local duration = rt.track.duration_ms
+    local delta = math.max(0,now - (rt.last or now))
+    rt.last = now
+    local cursor = run.score_ms or 0
+    if run.phase=="outro" and not run.fade_at then run.fade_at=cursor end
+    rt.head = (rt.head or cursor) + delta
+    cursor = math.max(cursor,rt.head)
+    local ending = run.fade_at and math.min(duration,run.fade_at+fade_ms) or duration
+    if cursor >= ending then
+        run.score_ms,run.score_done = ending,true
+        reset()
+        return
+    end
+    run.score_ms = cursor
+    -- Keep time across an offline switch without retaining a client object.
+    if not object or (rt.retry and cursor < rt.retry) then
+        if rt.sound then release() end
+        rt.head = cursor
+        if not object then rt.retry = nil end
+        return
+    end
+    local position = pf_vehicle_radio and pf_vehicle_radio.sound_position(object,rt) or object:position()
+    if not rt.sound or rt.head >= rt.boundary then
+        rt.retry = nil
+        start(object,position,cursor)
+        delta = 0
+    end
+    if not rt.sound:playing() then
+        -- A missing audio device must not pin the saved cursor to a
+        -- whole second or cause a retry on every frame.
+        release()
+        rt.head,rt.retry = cursor,cursor + 1000
+        return
+    end
+    -- Apply the victory fade to both clips, including joins after an F9.
+    local volume = 1
+    if run.fade_at then
+        local left = (ending-cursor)/(ending-run.fade_at)
+        volume = left*left*(3-2*left)
+    end
+    local gain = rt.head < cursor and 0 or volume
+    if rt.tail then
+        -- Both clips contain the next 250 ms. Crossfade at radio level 100%.
+        rt.fade = math.min(1,rt.fade + delta / 90)
+        if rt.fade == 1 or not rt.tail:playing() then
+            stop(rt.tail)
+            rt.tail = nil
+        else
+            rt.tail:set_vehicle_radio_mix(position,false,volume*(1 - rt.fade))
+            gain = volume*rt.fade
+        end
+    end
+    rt.sound:set_vehicle_radio_mix(position,false,gain)
+    if pf_copyright_music and pf_copyright_music.set_media_active then
+        local audible = listener and position:distance_to_sqr(listener) < 80 * 80
+        if audible or rt.duck then
+            pf_copyright_music.set_media_active(rt.key,audible)
+            rt.duck = audible
+        end
+    end
+end

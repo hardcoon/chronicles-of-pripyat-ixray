@@ -40,7 +40,31 @@ local function scan()
             if item then result[#result+1]=item end
         end
     end)
-    return ok and result or nil,ok and nil or "pf_interiors_world_error"
+    if not ok then return nil,"pf_interiors_world_error" end
+    return result
+end
+-- Snapshot just the squared distances for the open Save dialog. Moving the
+-- slider must not enumerate ALife every frame. Saving still takes a fresh scan.
+function capture_distances()
+    if busy then return nil,"pf_interiors_busy" end
+    local objects,err=scan()
+    if not objects then return nil,err end
+    local origin=values(db.actor:position())
+    for i,object in ipairs(objects) do
+        objects[i]=codec.distance_sq(origin,object.position)
+    end
+    table.sort(objects)
+    return objects
+end
+function capture_count(distances,radius)
+    if radius<=0 then return 0 end
+    local limit=radius*radius
+    local lo,hi=0,#distances
+    while lo<hi do
+        local mid=math.floor((lo+hi+1)/2)
+        if distances[mid]<=limit then lo=mid else hi=mid-1 end
+    end
+    return lo
 end
 function capture(name,radius)
     if busy then return nil,"pf_interiors_busy" end
@@ -178,6 +202,11 @@ function removal_plan(layout)
     end
     return plan
 end
+local function stove_storage_valid(id)
+    local own=pf_hf_furniture.state(id)
+    local box=own and own.stove_storage and alife():object(own.stove_storage,true)
+    return not box or box:section_name()=="pf_hfe_stove_storage"
+end
 local function storage_check(plan)
     local sim=alife();local children={}
     for _,server in sim:objects() do
@@ -199,11 +228,7 @@ local function storage_check(plan)
             if not ok or type(empty)~="boolean" then return false,"pf_interiors_storage_unknown" end
             if not empty then filled=filled+1 end
         elseif entry.kind=="stove" then
-            local own=pf_hf_furniture.state(object.id)
-            local box=own and own.stove_storage and sim:object(own.stove_storage,true)
-            if box and box:section_name()~="pf_hfe_stove_storage" then
-                return false,"pf_interiors_storage_unknown"
-            end
+            if not stove_storage_valid(object.id) then return false,"pf_interiors_storage_unknown" end
             local ok,empty=pcall(pf_hf_stove.storage_empty,object.id)
             if not ok or type(empty)~="boolean" then return false,"pf_interiors_storage_unknown" end
             if not empty then filled=filled+1 end
@@ -212,6 +237,97 @@ local function storage_check(plan)
     if filled>0 then return false,"pf_interiors_storage_filled",filled end
     return true
 end
+
+-- Only scan when the player opens or refreshes Nearby. Keep plain snapshots,
+-- never client/server wrappers, while the list and confirmation are on screen.
+function nearby(radius)
+    if busy then return nil,"pf_interiors_busy" end
+    if not codec.finite(radius,maximum_radius) or radius<1 then return nil,"pf_interiors_bad_input" end
+    local objects,err=scan()
+    if not objects then return nil,err end
+    local origin,map=values(db.actor:position()),level.name()
+    local result={}
+    for _,record in ipairs(objects) do
+        local distance_sq=codec.distance_sq(origin,record.position)
+        if distance_sq<=radius^2 then
+            local client=level.object_by_id(record.id)
+            if client and client:section()==record.section then
+                local entry=definition(record.section)
+                local title=entry.title or system_ini():r_string(entry.item,"inv_name")
+                record.title=game.translate_string(title)
+                record.distance=math.sqrt(distance_sq)
+                record.name=client:name()
+                record.level=map
+                result[#result+1]=record
+            end
+        end
+    end
+    table.sort(result,function(a,b)
+        if a.distance==b.distance then return a.id<b.id end
+        return a.distance<b.distance
+    end)
+    return result
+end
+
+local function still_nearby(record,radius)
+    local sim=alife()
+    if not sim or not db.actor or not db.actor:alive() or type(record)~="table" or
+        not codec.finite(record.id,65534) or record.id<0 or record.id%1~=0 or
+        not codec.point(record.position) or not codec.point(record.rotation) or
+        level.name()~=record.level or not definition(record.section) then return false end
+    local client=level.object_by_id(record.id)
+    local server=sim:object(record.id,true)
+    if not client or client:section()~=record.section or client:name()~=record.name or
+        not server or tonumber(server.parent_id)~=65535 or server:section_name()~=record.section then return false end
+    local position,rotation=values(server.position),values(server.angle)
+    return codec.point(position) and codec.point(rotation) and
+        codec.distance_sq(values(db.actor:position()),position)<=radius^2 and
+        codec.distance_sq(position,record.position)<=tolerance^2 and angle_matches(rotation,record.rotation)
+end
+
+local function act_nearby(action,record,radius)
+    if not still_nearby(record,radius) then return false,"pf_interiors_world_changed" end
+    if action=="check" then return true end -- Highlighting a full container is safe.
+    local safe,problem=storage_check({record})
+    if not safe then
+        if problem=="pf_interiors_storage_filled" then problem="pf_hf_radial_container_full" end
+        return false,problem
+    end
+    if action=="move" then
+        if not pf_runtime_editor.available() then return false,"pf_hf_radial_edit_unavailable" end
+        -- Empty stoves rebuild their hidden storage at the new location.
+        -- Reject a recycled helper ID even if it changed mid-preview.
+        local stove=definition(record.section).kind=="stove"
+        local function recheck()
+            return still_nearby(record,radius) and (not stove or stove_storage_valid(record.id))
+        end
+        if not pf_hf_furniture.edit_placed(record.id,nil,recheck) then return false,"pf_hf_radial_edit_unavailable" end
+    elseif action=="pickup" then
+        if not pf_hf_furniture.pickup(record.id) then return false,"pf_interiors_world_error" end
+    elseif action=="delete" then
+        -- Layout removal matches by pose and could pick a coincident duplicate.
+        -- Use only the selected ID, already revalidated after confirmation.
+        release_created(record.id)
+        if getFS():exist("$game_scripts$","pf_minios.script") and pf_minios.is_computer(record.section) then
+            pf_minios.removed(record.id,record.section)
+        end
+    else return false,"pf_interiors_bad_input" end
+    return true
+end
+
+function nearby_action(action,record,radius)
+    if busy or pf_runtime_editor.is_active() then return false,"pf_interiors_busy" end
+    if not codec.finite(radius,maximum_radius) or radius<1 then return false,"pf_interiors_bad_input" end
+    busy=true
+    local ok,result,problem=pcall(act_nearby,action,record,radius)
+    busy=false
+    if not ok then
+        if SemiLog then SemiLog("[pf_interiors] nearby action failed: "..tostring(result)) end
+        return false,"pf_interiors_world_error"
+    end
+    return result,problem
+end
+
 function removable(layout)
     local plan,err=removal_plan(layout);if not plan then return nil,err end
     if #plan==0 then return nil,"pf_interiors_nothing_to_remove" end

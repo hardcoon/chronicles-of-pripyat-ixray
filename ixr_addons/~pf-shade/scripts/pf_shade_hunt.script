@@ -1,0 +1,336 @@
+-- Only unpaused play time advances these timers. Looking at the hunter
+-- never stops the approach, the driver's door countdown or the attack.
+local sprint_ratio=.80
+-- Roughly 1.1 seconds to contact at full pursuit speed. Commit only
+-- once per pursuit, even if the actor sidesteps or briefly disappears.
+local function last_cry(s,c)
+    if s.shriek then return end
+    s.shriek=true
+    pf_shade_stage.sound("last",pf_shade_stage.point(c.p,s.gait=="rush" and 1.03 or 1.61))
+end
+
+local function at_car(s,c)
+    local car=pf_shade_car
+    if not c.car or not car.stopped(c.car) then return end
+    local door=car.door(c.car)
+    local lateral=(door.x-c.p.x)^2+(door.z-c.p.z)^2
+    if lateral>.74^2 or math.abs(c.p.y-door.y)>1.65 then
+        return pf_shade_stage.move(s,c,door,c.sprint*sprint_ratio,false,pf_shade_stage.gait(s))
+    end
+    if not s.door then
+        s.door,s.vehicle,s.seen=4,c.car:id(),true
+        pf_shade_stage.sound("scratch",door)
+    elseif s.pull then
+        -- The frame which expired the door timer belongs to the wait.
+        -- Even a hitch there must leave the entire extraction animation.
+        s.pull=s.pull+c.dt
+    else
+        s.door=math.max(0,s.door-c.dt)
+        if s.door<=0 then
+            s.pull=0
+            pf_shade_stage.sound("pull",door)
+        end
+    end
+    if s.pull then
+        car.driver_view(c.car)
+        pf_shade_stage.face(s,c.p,c.pos)
+        if s.pull>=1.30 then last_cry(s,c) end
+        if s.pull>=2.4 then
+            local out=car.eject(c.a,c.car)
+            car.release_view()
+            s.pull,s.door,s.vehicle=nil,nil,nil
+            if out then s.extracted=true end
+        end
+        return "pull"
+    end
+    -- Stay below the driver's window, facing out, until the pull starts.
+    pf_shade_stage.face(s,c.pos,c.p)
+    return "crouch"
+end
+
+local function entrance(s,c,target)
+    local nav=pf_shade_nav
+    if s.wait then
+        s.wait=s.wait-c.dt
+        if s.wait>0 then
+            if s.age<(s.roof_at or 0) then return true end
+            s.roof_at=s.age+.14
+            if not nav.roof(c.p,c.o) and (not c.sees or nav.roof(c.pos,c.car or c.a)) then
+                return true
+            end
+            s.wait,s.entering=nil,nil
+            return false
+        end
+        s.wait=nil
+        s.entering=true
+    end
+    if not target or s.age<(s.roof_at or 0) then return false end
+    s.roof_at=s.age+.14
+    -- A low roof crossed on the way to a distant trail is not the door
+    -- the actor used. Only wait at a nearby entrance while the actor is in.
+    if c.d>20 and not s.tracked then
+        s.entering=nil
+        return false
+    end
+    if nav.roof(c.p,c.o) then
+        s.entering=nil
+        return false
+    end
+    -- The next leg must cross a threshold before checking for shelter.
+    local length=target:distance_to(c.p)
+    if length<.1 then return false end
+    local t=math.min(1,1.8/length)
+    local q=vector():set(c.p.x+(target.x-c.p.x)*t,c.p.y+(target.y-c.p.y)*t,c.p.z+(target.z-c.p.z)*t)
+    if not nav.roof(q,c.car or c.a) then
+        if t==1 then s.entering=nil end
+        return false
+    end
+    if not s.entering and nav.roof(c.pos,c.car or c.a) then
+        s.wait=math.random(50,100)/10
+        return true
+    end
+    return false
+end
+
+local function escape(s,withdraw)
+    s.breaks=(s.breaks or 0)+1
+    s.gait=nil
+    s.tracked,s.lost,s.perch=nil,0,nil
+    s.homing,s.search=nil,nil
+    if s.breaks>=3 then return "end" end
+    if not s.sheltered then s.rest=math.random(60,90) end
+    s.wait,s.entering,s.alert=nil,nil,nil
+    s.fast_until,s.shriek=nil,nil
+    s.door,s.vehicle,s.pull=nil,nil,nil
+    s.pass,s.passed,s.extracted=nil,nil,nil
+    s.last_seen=nil
+    return withdraw and "withdraw" or "crouch"
+end
+
+-- Only an active pursuit earns credit. Another NPC, crossing the radius
+-- twice or reaching a stalker during an existing break cannot stack it.
+function shelter(s,zone)
+    if zone~="npc" then return "end" end
+    s.sheltered=true
+    if s.withdrawn or s.rest then
+        s.rest=nil
+        return "withdraw"
+    end
+    if s.pull then pf_shade_car.release_view() end
+    s.seen=true
+    return escape(s,true)
+end
+
+-- A branch above the hunter is not a waypoint. Require an actual chase,
+-- a sustained height difference and no progress. Never count a jump,
+-- a staircase, a doorway delay, or a voluntary turn on level ground.
+local function unreachable(s,c)
+    local height=c.pos.y-c.p.y
+    local horizontal=(c.pos.x-c.p.x)^2+(c.pos.z-c.p.z)^2
+    if not s.tracked or c.car or s.wait or height<.8 or horizontal>4^2 then
+        s.perch=nil
+        return
+    end
+    local t=s.perch
+    if not t or c.d<t.best-.4 or (c.pos.x-t.x)^2+(c.pos.z-t.z)^2>2^2 then
+        s.perch={at=s.age,best=c.d,x=c.pos.x,z=c.pos.z}
+        return
+    end
+    if s.age<t.at+1.2 then return end
+    local nav=pf_shade_nav
+    if not t.check or s.age>=t.check then
+        if nav.feet(c.pos) then s.perch=nil return end
+        t.check=s.age+.25
+    end
+    t.low=t.low or s.age
+    if s.age>=t.low+.30 and nav.offscreen(c.p,c.dev) then
+        s.seen=true
+        return escape(s,true)
+    end
+    return "crouch"
+end
+
+-- The old object has been released. No proximity wake-up under the tree,
+-- no repeat credit until another pursuit. Retry only on walkable ground.
+function resume(s,c)
+    if s.sheltered then return end
+    s.rest=s.rest-c.dt
+    if s.rest>0 then return end
+    s.rest=.75
+    local nav=pf_shade_nav
+    if not c.car and not nav.feet(c.pos) then return end
+    local old=pf_shade_trail.begin(s,true)
+    if not old then return end
+    local p,lv,homing=nav.spawn(c.a,c.pos,old,c.car,3)
+    if not p or not pf_shade_stage.create(s,c.a,p,lv,homing and c.pos or old) then return end
+    s.homing=homing
+    s.withdrawn,s.rest,s.roof_at=nil,nil,nil
+end
+
+local function lost(s,c)
+    if s.rest then
+        s.rest=s.rest-c.dt
+        if s.rest>0 and not (c.sees and c.d<=20) then return "crouch" end
+        s.rest,s.lost,s.sensor=nil,0,nil
+        pf_shade_trail.begin(s)
+    end
+    -- One escape per contact. Staying hidden throughout a respite cannot
+    -- grant another escape until the hunter has found the actor again.
+    if c.sees and (not s.homing or c.d<=48) then s.tracked=true end
+    s.lost=(s.tracked and not c.sees and c.d>50) and (s.lost or 0)+c.dt or 0
+    if s.lost>=10 then return escape(s,false) end
+    return unreachable(s,c)
+end
+
+-- Commit to one shoulder and one heading on a head-on run. Steering
+-- against the live camera here would let a turning actor orbit forever.
+local function pass_player(s,c)
+    if not s.pass then
+        if c.d>10 or c.d<.08 or s.extracted or s.passed or (c.speed or 0)<3.6 then return end
+        local v=c.vel
+        local x,z=c.p.x-c.pos.x,c.p.z-c.pos.z
+        local speed=c.speed
+        if v.x*x+v.z*z<speed*c.d*.68 then return end
+        s.pass={x=v.x/speed,z=v.z/speed,side=x*v.z-z*v.x<0 and -1 or 1}
+    end
+    local f=s.pass
+    local x,z=c.p.x-c.pos.x,c.p.z-c.pos.z
+    local ahead,across=x*f.x+z*f.z,(x*f.z-z*f.x)*f.side
+    if ahead<-.52*c.d and ahead<-.56 then
+        s.pass,s.passed=nil,s.age
+        return
+    end
+    -- If a wall blocks this shoulder, try the other one, still circling
+    -- to the rear. The sweep and the speed limit are the same as the hunt.
+    if not f.retry or ahead<f.best-.30 then
+        f.retry,f.best=s.age+.68,ahead
+    elseif s.age>=f.retry then
+        f.side,f.retry,f.best=-f.side,s.age+.85,ahead
+    end
+    local wide=math.min(2.45,1.58+math.max(0,ahead)*.18)
+    local along=math.max(-1.65,ahead-3.1)
+    if ahead<2 and across<.82 then along=math.max(.15,ahead-.5) end
+    local side=f.side*wide
+    return vector():set(c.pos.x+along*f.x+side*f.z,c.pos.y,c.pos.z+along*f.z-side*f.x)
+end
+
+-- A route can lead to a blocked corner or to a point on a different floor.
+-- Compare to a fixed waypoint, so a moving actor cannot fake a stuck hunter.
+-- Doors, respite and an actual chase have their own rules and timers.
+local function search(s,c,target)
+    if s.tracked or s.wait or s.pass or c.d<=4 then
+        s.search=nil
+        return target
+    end
+    local q=s.search
+    if not q or (s.p.x-q.x)^2+(s.p.z-q.z)^2<q.goal or
+        (s.cursor~=q.cursor and (s.p.x-q.px)^2+(s.p.z-q.pz)^2>1.2^2) then
+        local p=target or c.pos
+        local range=math.sqrt((s.p.x-p.x)^2+(s.p.z-p.z)^2)
+        s.search={x=p.x,z=p.z,px=s.p.x,pz=s.p.z,cursor=s.cursor,goal=math.max(0,range-1.2)^2,at=s.age+4}
+        return target
+    end
+    if s.age<q.at then return target end
+    s.search=nil
+    if not s.homing then
+        s.homing,s.last_seen=true,nil
+        return c.pos
+    end
+    -- If even direct pursuit is trapped, move the same object out of frame.
+    -- Never award a break or reset the night, vehicle, music or gait here.
+    local nav=pf_shade_nav
+    if c.d>50 and c.d<200 and nav.offscreen(c.p,c.dev) then
+        local p,lv=nav.reserve(c.pos,c.p)
+        if p then
+            nav.reset()
+            pf_shade_stage.relocate(s,p,lv,c.pos)
+            s.entering,s.roof_at=nil,nil
+            return nil,true
+        end
+    end
+    return target
+end
+
+-- Keep the same object and pursuit. A legitimate escape always gets its
+-- ten uninterrupted seconds, even if the actor has already crossed 200 m.
+local function catch_up(s,c)
+    if c.d<200 or (s.lost or 0)>0 or s.age<(s.catch_at or 0) then return end
+    local nav=pf_shade_nav
+    if not nav.offscreen(c.p,c.dev) then return end
+    s.catch_at=s.age+1.5
+    local p,lv=nav.reserve(c.pos,c.p,nil,80)
+    if not p then return end
+    local target=pf_shade_trail.rejoin(s,c.pos,p)
+    nav.reset()
+    pf_shade_stage.relocate(s,p,lv,target)
+    s.wait,s.entering,s.roof_at,s.search=nil,nil,nil,nil
+    return true
+end
+
+function update(s,c)
+    local m=pf_shade_stage
+    -- Older saves can be mid-stare, including at the driver's door.
+    if s.locked or s.used or s.focus then
+        if s.locked then s.clip=nil end
+        s.locked,s.pause,s.used,s.focus=nil,nil,nil,nil
+    end
+    if s.grab then
+        -- A loaded capture restarts the single synchronised clip from contact.
+        s.grab=s.grab+c.dt
+        return m.death(s)
+    end
+    if s.vehicle and (not c.car or c.car:id()~=s.vehicle or not pf_shade_car.stopped(c.car)) then
+        pf_shade_car.release_view()
+        s.door,s.vehicle,s.pull=nil,nil,nil
+    end
+    -- Once the driver has been reached, camera changes and intermittent
+    -- sight rays through the vehicle cannot pause the four-second clock.
+    if s.door then return at_car(s,c) end
+    if c.car or c.d>14 then s.pass,s.passed=nil,nil end
+    local pause=lost(s,c)
+    if pause then return pause end
+    if catch_up(s,c) then return "idle" end
+    -- This clock controls the gait only. The 50 m / 10 s escape and the
+    -- trail cursor are independent, including while waiting at a doorway.
+    if c.sees then s.fast_until=s.age+4 end
+    local target,moved=search(s,c,pf_shade_trail.target(s,c))
+    if moved then return "idle" end
+    if not target or entrance(s,c,target) then
+        if c.view and c.d<=12 then
+            m.face(s,c.pos,c.p)
+            return "crouch"
+        end
+        return "idle"
+    end
+    -- One call on detection per pursuit. A wall, turn or brief loss of
+    -- sight does not rearm the call. A full escape does.
+    local level_contact=not c.car and c.sees and math.abs(c.p.y-c.pos.y)<.8
+    local close=level_contact and c.d<=10
+    if c.sees and not s.alert and c.d<=48 then
+        s.alert,s.seen=s.age,true
+        if not close then m.sound("cry",m.point(c.p,1.15)) end
+    end
+    if c.car and c.sees then
+        local clip=at_car(s,c)
+        if clip then return clip end
+    end
+    if level_contact then
+        if close then last_cry(s,c) end
+        local flank=pass_player(s,c)
+        if flank then return m.move(s,c,flank,c.sprint*sprint_ratio,false,m.gait(s)) end
+    end
+    if level_contact and c.d<=1.43 then
+        m.face(s,c.p,c.pos)
+        local safe,zone=pf_shade_nav.safe(c.pos)
+        if safe then return shelter(s,zone) end
+        s.grab,s.seen=0,true
+        return m.death(s)
+    end
+    -- Stop just short of the actor's collider. Never shorten a hidden trail
+    -- waypoint or the approach to a car, even when the actor is nearby.
+    if level_contact and c.d<4 then
+        local t=1.05/c.d
+        target=vector():set(c.pos.x+(c.p.x-c.pos.x)*t,c.pos.y,c.pos.z+(c.p.z-c.pos.z)*t)
+    end
+    return m.move(s,c,target,c.sprint*sprint_ratio,false,m.gait(s))
+end

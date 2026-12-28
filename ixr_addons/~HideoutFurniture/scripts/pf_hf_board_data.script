@@ -1,0 +1,56 @@
+-- One snapshot for all boards. Call on the board refresh timer, never per frame.
+local function game_date()
+    local y, m, d = game.get_game_time():get(0, 0, 0, 0, 0, 0, 0)
+    if not (y and m and d and y >= 1 and y <= 9999 and m >= 1 and m <= 12
+        and d >= 1 and d <= 31) then return nil end
+    return string.format("%02d.%02d.%04d", d, m, y)
+end
+
+local function board_nick(value)
+    if type(value) ~= "string" then return nil end
+    -- PDA names are UTF-8. Replace supplementary glyphs before the legacy
+    -- converter, which only handles one-, two- and three-byte sequences.
+    local text = value:gsub("[\240-\244][\128-\191][\128-\191][\128-\191]", "?")
+    text = lz_nm_core.text_for_legacy(text)
+    -- The font atlas draws plain glyphs. Drop color directives, keep literal %.
+    text = text:gsub("%%c%[[^%]]*%]", "")
+    text = text:gsub("[%z\1-\31\127\160]", " "):gsub("\\n", " ")
+    text = text:gsub(" +", " "):gsub("^ ", ""):gsub(" $", "")
+    if text ~= "" then return text:sub(1, 128) end
+end
+
+local function read_board()
+    if not db or not db.actor then return nil end
+    local date = game_date()
+    if not date then return nil end
+    -- The PDA performs its own tie-breaking, profile, blacklist and role checks.
+    -- Include offline players regardless of the user's temporary UI filters.
+    local records = pf_pda_player_stats.get_rows({
+        sort_field = "rank", sort_order = "desc", status_order = "any"
+    })
+    if type(records) ~= "table" then return nil end
+    local rows, fields = {}, {date}
+    for _, record in ipairs(records) do
+        local n = record.rank
+        -- CP1 may have counters but no score. CP2/CP3 allow exact 53-bit integers.
+        if type(n) == "number" and n >= 0 and n <= 9007199254740991 and n == math.floor(n) then
+            local nick = board_nick(record.nick)
+            if nick then
+                local rank, own = string.format("%.0f", n), record.own == true
+                rows[#rows + 1] = {nick = nick, rank = rank, own = own}
+                fields[#fields + 1] = nick
+                fields[#fields + 1] = rank
+                fields[#fields + 1] = own and "1" or "0"
+                if #rows == 10 then break end
+            end
+        end
+    end
+    return {date = date, rows = rows, key = table.concat(fields, "\31")}
+end
+
+function snapshot()
+    -- The actor and PDA may be unavailable while a save is being loaded.
+    local ok, result = pcall(read_board)
+    if ok then return result end
+    return nil
+end

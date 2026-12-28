@@ -1,0 +1,212 @@
+-- Night radio encounter. Only 'state' is marshalled. Vehicle callbacks are
+-- shared with pf_echo_hijack, so a single exit cannot start a second driver.
+local state, rt, cfg = {}, {}, {}
+local update
+
+local function schedule()
+    if state.run and not rt.scheduled then
+        RegisterScriptCallback("update", update)
+        rt.scheduled = true
+    elseif not state.run and rt.scheduled then
+        UnregisterScriptCallback("update", update)
+        rt.scheduled, rt.last, rt.check, rt.scan = nil, nil, nil, nil
+    end
+end
+
+function locked(id)
+    local r = state.run
+    return r ~= nil and r.locked == true and (not id or r.id == id)
+end
+
+function radio_busy(id)
+    local r = state.run
+    return r and r.id == id and r.phase ~= "departure" and not r.score_done
+end
+
+local function pack(p) return {x=p.x,y=p.y,z=p.z} end
+local function vec(p) return vector():set(p.x,p.y,p.z) end
+
+function disarm()
+    if state.run and state.run.phase == "departure" then
+        state.run = nil
+        schedule()
+    end
+end
+
+function arm(d)
+    if state.run or cfg.chance == 0 or d.last_position:distance_to_sqr(d.park) >= 25 then return end
+    if state.night ~= d.night then
+        state.night, state.attempts, state.used = d.night, 0, nil
+    end
+    if state.used or state.attempts > 0 then return end
+    state.run = {phase="departure",id=d.id,name=d.name,section=d.section,level=d.level,
+        park=pack(d.park),previous=pack(d.last_position)}
+    schedule()
+end
+
+-- A normal use ray cannot enter a non-script-usable car. Keep the second
+-- guard for an attach packet already queued when the encounter started.
+function entered(vehicle)
+    disarm()
+    if vehicle and locked(vehicle:id()) and db.actor then db.actor:detach_vehicle(false) end
+end
+
+local function unlock(r,vehicle,car)
+    if not r.locked then return end
+    r.locked = nil
+    if vehicle then
+        vehicle:set_nonscript_usable(true)
+        pf_echo_hydraulics.release(r,vehicle,car)
+    end
+    rt.bound = nil
+    pf_echo_hydraulics.reset()
+end
+
+local function finish(reason)
+    local r = state.run
+    if not r then return end
+    if r.locked then
+        unlock(r,cfg.vehicle(r))
+        pf_echo_waves.clear(r,reason=="timeout")
+    end
+    if r.phase ~= "departure" then pf_echo_score.reset() end
+    state.run, rt.reason = nil, reason
+end
+
+local function roll(r,a,v,car,p)
+    -- Older saves may already be armed for a second attempt.
+    if state.used or state.attempts > 0 then return disarm() end
+    local shade = rawget(_G,"pf_shade_car")
+    if not car or a:get_current_holder() or (shade and shade.active()) or state.night ~= cfg.night()
+        or v:position():distance_to_sqr(vec(r.park)) > 1 then return disarm() end
+    local departure = {park=vec(r.park), last_position=vec(r.previous)}
+    local crossed, reason = pf_echo_cars_logic.departure_crossed(departure,p,5)
+    if reason then return disarm() end
+    if not crossed then r.previous = pack(p) return end
+    if a:is_talking() or level.main_input_receiver() then return disarm() end
+    state.attempts = 1
+    if math.random(1,100) > cfg.chance then return disarm() end
+    cfg.cancel_other_events()
+    state.used, r.locked = true, true
+    r.phase, r.elapsed, r.score_ms, r.wave = "intro", 0, 0, 1
+    state.last_track = pf_echo_score.choose(r,state.last_track)
+    r.previous = nil
+end
+
+local function advance(r,a,v,car,now)
+    if r.phase == "intro" and r.score_ms < pf_echo_score.track(r).wave_ms then return end
+    if r.phase == "rest" and r.elapsed < r.next_wave then return end
+    if r.phase == "combat" then
+        if rt.check and now < rt.check then return end
+        rt.check = now + 150
+        if pf_echo_waves.remaining(r,now) > 0 then return end
+        if pf_echo_waves.is_final(r.wave) then
+            unlock(r,v,car)
+            r.phase = "outro"
+        else
+            r.wave, r.phase, r.next_wave = r.wave + 1, "rest", r.elapsed + 5000
+        end
+        return
+    end
+    -- Retry only if the AI mesh lacks enough safe sites for the whole wave.
+    if r.retry and r.elapsed < r.retry then return end
+    local center = v and v:position() or vec(r.park)
+    if pf_echo_waves.spawn(r,a,center) then
+        r.phase, r.retry, r.failed_at = "combat", nil, nil
+    else
+        r.failed_at, r.retry = r.failed_at or r.elapsed, r.elapsed + 1000
+        if r.elapsed - r.failed_at >= 20000 then
+            printf("! [pf_echo_raid] No safe sites for wave %d",r.wave)
+            unlock(r,v,car)
+            r.phase = "outro"
+        end
+    end
+end
+
+local function tick()
+    local r, a = state.run, db.actor
+    if not r or not a or not alife() or not app_ready() or device().precache_frame > 0
+        or device():is_paused() then rt.last=nil return end
+    if not pf_city_horrors_settings.is_enabled() or level.name() ~= r.level then return finish("cancel") end
+    if not a:alive() then return finish("dead") end
+    local now = time_global()
+    if r.phase == "departure" then
+        if rt.scan and now < rt.scan then return end
+        rt.scan = now + 100
+    end
+    local p = a:position()
+    local v, car = cfg.vehicle(r)
+    if car and car:GetfHealth() <= 0 then return finish("destroyed") end
+    if r.phase == "departure" then
+        roll(r,a,v,car,p)
+        if not r.locked then return end
+    end
+    if not v then
+        rt.bound = nil
+        local server = alife():object(r.id,true)
+        if not server or server:name() ~= r.name or server:section_name() ~= r.section then
+            return finish("missing")
+        end
+    end
+    r.elapsed = r.elapsed + math.max(0,now - (rt.last or now))
+    rt.last = now
+    if not r.score_done then pf_echo_score.update(r,v,r.elapsed,p) end
+    -- End before advancing a wave, even on a load or the last tick of a rest.
+    if r.score_done then return finish(r.locked and "timeout" or "complete") end
+    if r.locked then
+        if v then
+            if not rt.bound then
+                v:set_nonscript_usable(false)
+                rt.bound = true
+            end
+            if a:IsInCar() then entered(a:get_attached_vehicle()) end
+        end
+        advance(r,a,v,car,now)
+        if v and r.locked then pf_echo_hydraulics.update(r,v,car,now) end
+    end
+end
+
+update = function()
+    local ok, err = pcall(tick)
+    if not ok then
+        printf("! [pf_echo_raid] %s",tostring(err))
+        pcall(finish,"error")
+        state.run = nil
+    end
+    schedule()
+end
+
+function unload()
+    -- The world is being destroyed. Do not touch ALife or remove saved foes.
+    if state.run and state.run.phase ~= "departure" then
+        pf_echo_score.reset()
+        pf_echo_hydraulics.reset()
+    end
+    state = {}
+    schedule()
+    rt = {}
+end
+
+function initialize(ini,night,vehicle,cancel)
+    if cfg.night then return end
+    cfg.night, cfg.vehicle, cfg.cancel_other_events = night, vehicle, cancel
+    cfg.chance = math.min(100,ini:r_u32("pf_echo_raid","chance_percent"))
+    RegisterScriptCallback("save_state",function(data) data.pf_echo_raid = state end)
+    RegisterScriptCallback("load_state",function(data)
+        unload()
+        state = data.pf_echo_raid or {}
+        pf_echo_score.restore(state.run)
+        if state.run and state.run.phase ~= "departure" then
+            state.last_track = pf_echo_score.track(state.run).id
+        end
+        schedule()
+    end)
+    RegisterScriptCallback("new_game_created",unload)
+end
+
+function status()
+    local r = state.run or {}
+    return {phase=r.phase,id=r.id,wave=r.wave,locked=locked(),elapsed=r.elapsed,score_ms=r.score_ms,
+        score_done=r.score_done,track_id=r.track_id,night=state.night,attempts=state.attempts or 0,used=state.used,
+        chance=cfg.chance,reason=rt.reason}
+end

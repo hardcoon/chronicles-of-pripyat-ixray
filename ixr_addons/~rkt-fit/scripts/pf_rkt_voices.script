@@ -58,12 +58,33 @@ local rest_places = {
     raketa_19="bunks", raketa_20="bunks", raketa_23="bunks", raketa_28="bunks"
 }
 
-local rt
-function reset()
+local rt, warmed
+local function reset_runtime()
     if rt and rt.sound and rt.sound:playing() then rt.sound:stop() end
     if rt and rt.line then rt.line:stop() end
     if rt and rt.tail then rt.tail:stop() end
     rt = {faces={}, speakers={}, previous={}, bags={}, last={}, ready={}, greeted={}, next_check=0, quiet=0}
+end
+
+-- Called only by pf_rkt_fit's load callback. The first regular update of
+-- a new game may initialise playback but must never read a whole sound bank.
+function reset()
+    reset_runtime()
+    if warmed or not level or type(level.prefetch_sound)~="function"
+        or level.name()~="pripyat_full" then return end
+    local root=alife_storage_manager.get_state()
+    if not root or not root.pf_rkt_stages or not pf_rkt_zones.open_for_guests(root.pf_rkt_stages) then return end
+
+    -- The engine caches sources, not playing emitters. No shuffle, actor,
+    -- playback handle or saved state is involved. Keep this flag across F9.
+    local function prepare(list)
+        for _,clip in ipairs(list) do level.prefetch_sound([[pf_rkt\]]..clip) end
+    end
+    for _,list in pairs(clips) do prepare(list) end
+    for _,pool in pairs(voices) do
+        for _,list in pairs(pool) do prepare(list) end
+    end
+    warmed=true
 end
 
 -- Exhaust a group before repeating a clip, including across bag boundaries.
@@ -242,7 +263,7 @@ local function lounge(p)
 end
 
 function update(now, editor, static_seat)
-    if not rt then reset() end
+    if not rt then reset_runtime() end
     if now < rt.next_check then return end
     if rt.tail and not rt.tail:playing() then rt.tail = nil end
     if rt.line and not rt.line:playing() then rt.line,rt.react_at=nil,nil end

@@ -22,5 +22,15 @@ PreviewOutput main(v_TL input)
     output.twoSided = twoSidedUi ? 1 : 0;
     if (twoSidedUi) output.color.g = 1;
     if (cameraRelative) output.color.a = 1;
+    // pf_hf_board: each tagged world quad selects one CP1251 byte from RGBA.
+    float2 tag = input.Tex0 + float2(512, 1024);
+    if (!cameraRelative && all(tag >= 0) && all(tag <= float2(7, 1)))
+    {
+        uint lane = (uint)(tag.x * 0.5);
+        uint code = (uint)round(output.color[lane] * 255);
+        float2 localUV = tag - float2(2 * lane, 0);
+        output.uv = (float2(code & 15, code >> 4) + localUV) / 16.0;
+        output.color = 1;
+    }
     return output;
 }

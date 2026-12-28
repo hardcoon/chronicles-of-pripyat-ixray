@@ -1,0 +1,268 @@
+-- World positions projected through IX-Ray. Nothing here owns an input receiver,
+-- a light, a server entity, or a particle-library replacement.
+local sin,cos,min,max=math.sin,math.cos,math.min,math.max
+local variant={4,5,6,0,2,3,8}
+local count={6,4,3,2,1,2,4}
+local span={.041,.032,.15,.13,.155,.07,.07}
+local speed={3,4,1.15,1.9,1.4,3.8,2.1}
+local radius={.52,.38,.72,.68,1.36,.29,.61}
+local floor_size={2.25,1.9,10,2.4,2.5,2.1,2.8}
+local sounds={[1]="gnats",[2]="mosquitoes",[5]="dragonflies",[7]="bees"}
+
+class "pf_insects_view" (CUIScriptWnd)
+function pf_insects_view:__init() super()
+    self:SetAutoDelete(false)
+    self:SetWndRect(Frect():set(0,0,1024,768))
+    self:Show(false)
+end
+function pf_insects_view:Update()
+    if self.tick then self.tick() end
+end
+
+function create(s,tick)
+    s.depth=render_get_dx_level and render_get_dx_level()>=0x000A0000
+        and getFS():exist("$game_shaders$","d3d11\\pf_insects_wings.lua")~=nil
+        and getFS():exist("$game_shaders$","d3d11\\pf_insects_wings.ps.hlsl")~=nil
+    s.view=pf_insects_view()
+    s.view.tick=tick
+    s.children,s.used,s.rect,s.world={},0,Frect(),vector()
+    s.view:Show(true)
+    level.add_dialog_to_render(s.view)
+end
+function close(s)
+    if s.view then
+        s.view.tick=nil
+        s.view:Show(false)
+        level.remove_dialog_to_render(s.view)
+        s.view=nil
+    end
+end
+local function draw(s,x,y,w,h,tile,alpha,r,g,b,z)
+    s.used=s.used+1
+    -- Positive and negative pool indices keep each CUIStatic tied to one atlas.
+    local bee=tile>=8
+    local slot=s.used-s.bee_used
+    if bee then
+        tile=tile-8
+        s.bee_used=s.bee_used+1
+        slot=-s.bee_used
+    end
+    local entry=s.children[slot]
+    if not entry then
+        local c=CUIStatic()
+        c:SetAutoDelete(true)
+        c:Enable(false)
+        local atlas=bee and "ui\\pf_insects\\bees" or "ui\\pf_insects\\wings"
+        if s.depth then c:InitTextureEx(atlas,"pf_insects_wings")
+        else c:InitTexture(atlas) end
+        c:SetStretchTexture(true)
+        s.view:AttachChild(c)
+        entry={c=c}
+        s.children[slot]=entry
+    end
+    local c=entry.c
+    -- Each quad uses part of a single atlas. Encode view Z in the two integer
+    -- parts of UV; the pixel shader samples the original fractional coordinates.
+    local code=s.depth and math.floor(z*64+.5) or 0
+    if entry.tile~=tile or entry.depth~=code then
+        local u=(tile%4)*128+math.floor(code/128)*512
+        local v=math.floor(tile/4)*128+(code%128)*256
+        c:SetTextureRect(s.rect:set(u+.5,v+.5,u+127.5,v+127.5))
+        entry.tile,entry.depth=tile,code
+    end
+    c:SetWndRect(s.rect:set(x-w*.5,y-h*.5,x+w*.5,y+h*.5))
+    c:SetTextureColor(GetARGB(math.floor(255*alpha),r,g,b))
+    c:Show(true)
+end
+local function hide_unused(s,old,bees)
+    for i=s.used-s.bee_used+1,old-bees do s.children[i].c:Show(false) end
+    for i=s.bee_used+1,bees do s.children[-i].c:Show(false) end
+end
+function hide(s)
+    local old,bees=s.used,s.bee_used or 0
+    s.used,s.bee_used=0,0
+    hide_unused(s,old,bees)
+end
+-- Project the sight line onto the campfire's vertical axis. A moth on either
+-- side of the fire should not look like it is sitting in the flame.
+local function flame_mask(cam,point,fire)
+    local dx,dz=point.x-cam.x,point.z-cam.z
+    local x,z=fire.x-cam.x,fire.z-cam.z
+    local u=(dx*x+dz*z)/max(.001,dx*dx+dz*dz)
+    if u<=0 then return 1 end
+    local height=cam.y+u*(point.y-cam.y)-fire.y
+    local horizontal=math.sqrt((x-u*dx)^2+(z-u*dz)^2)
+    return min(1,max(0,(horizontal-.72)/.25,(height-1.42)/.26,(-height-.25)/.25))
+end
+-- UI quads bypass scene lighting. Modulate RGB, leaving animation and fades intact.
+local function color(value)
+    return math.floor(255*min(1,value)+.5)
+end
+local function tint(s,g,now)
+    if g.k.id==3 then
+        local v=color(s.cfg.glow)
+        return v,v,v
+    end
+    local strength=s.cfg.wing
+    if g.source then
+        if g.fire then return color(.65*strength),color(.46*strength),color(.28*strength) end
+        return color(.55*strength),color(.52*strength),color(.43*strength)
+    end
+    local lit=g.sunlit and s.sun_y>.0175 and 1 or 0
+    local k=g.lit_at and min(1,max(0,now-g.lit_at)/350) or 1
+    g.exposure,g.lit_at=(g.exposure or 0)*(1-k)+lit*k,now
+    local canopy=g.skips and .72 or 1
+    local ambient=canopy*(s.cfg.shade+(1-s.cfg.shade)*g.exposure)
+    local direct=g.exposure*(g.skips and .45 or 1)
+    if s.depth then
+        -- Blue zero selects scene lighting. R and G carry sky and sun weights.
+        return color(strength*ambient/1.5),color(strength*direct/1.5),0
+    end
+    local daylight=.35+.65*min(1,max(0,(s.sun_y+.12)/.3))
+    local v=color(strength*(ambient*.34*daylight+direct*.33))
+    return v,v,v
+end
+local function swarm(s,g,time,now,aspect,focal,cam,dir)
+    local k,p=g.k,g.p
+    local i=k.id
+    local red,green,blue=tint(s,g,now)
+    local far=i==3 and g.distance>=k.far
+    local n=far and 2 or (g.distance>s.cfg.near and math.ceil(count[i]*.6) or count[i])
+    local size=min(68,max(floor_size[i],span[i]*focal/max(.5,g.distance)))
+    local alpha=g.alpha*min(1,(now-g.seen)/360)
+    if i==3 then
+        -- Preserve a two-pixel core after projection on a 720p display.
+        size=min(26,max(size,15-4*min(1,g.distance/100)))
+    end
+    size=size*k.scale
+    local retreat=g.leave and (now-g.leave)/400 or 0
+    local scatter=0
+    if g.stir_until then
+        local remaining=g.stir_until-now
+        scatter=min(1,max(0,(remaining+1150)/1150),max(0,(now-(g.stir_start or now))/240))
+        if not g.stir_start then g.stir_start=now end
+        if remaining<=-1150 then g.stir_until,g.stir_start=nil,nil end
+    end
+    local r=radius[i]*(1+retreat+.65*scatter)
+    -- Independent X and Z oscillations can peak together. Even during
+    -- scatter, .48 * sqrt(1 + .71^2) stays inside the .60 m allowance.
+    if g.fire then r=min(r,.48) end
+    for j=1,n do
+        local a=g.phase+2.4*j
+        local t=time*speed[i]*(.88+.037*j)+a
+        local x,z=sin(t),cos(t*1.27+a)
+        if i==5 then x=sin(1.48*x) end
+        if i==7 then
+            -- Alternate short feeding hovers with quick arcs to the next stem.
+            x=sin(t+.72*sin(t*2))+.06*sin(t*4.2)
+            z=cos(t*1.14+a)+.09*sin(t*3.1)
+        end
+        local rise=sin(t*1.73)*min(.27,r*.45)+.06*cos(2.77*t)
+        if i==7 then rise=.15*sin(t*1.62)+.026*sin(8*t+a)-.08*cos(2*t) end
+        local y=p.y+rise+(i==4 and -.28 or .44)*retreat+scatter*(.23+.085*sin(a))
+        if g.ground then y=max(g.ground+.13,y) end
+        local point=s.world:set(p.x+r*x,y,p.z+r*z*.71)
+        local depth=dir and ((point.x-cam.x)*dir.x+(point.y-cam.y)*dir.y+(point.z-cam.z)*dir.z) or 1
+        local q=game.world2ui(point,false)
+        if depth>.08 and q.x>=0 and q.x<=1024 and q.y>=0 and q.y<=768 then
+            local tile=variant[i]
+            local width,h,opacity=size,size,alpha
+            if i==3 then
+                local pulse=(.5+.5*sin(t*2.7+a+.55*cos(t)))^1.5
+                opacity=alpha*(.14+.86*pulse)*(1-.18*g.distance/k.range)
+                if j%3==0 then tile=7 end
+            elseif i==7 then
+                local wing=math.floor(3.99*(.5+.5*sin(time*57+a)))
+                tile=8+wing+(cos(t+.72*sin(t*2))<0 and 4 or 0)
+                -- Resolve the individual at arm's length, avoiding oversized quads.
+                if g.distance<4 then
+                    width=min(38,max(floor_size[i],span[i]*focal/max(.5,cam:distance_to(point))))*k.scale
+                    h=width
+                end
+            elseif i==4 or i==6 then
+                width=size*(.24+.76*math.abs(sin(t*(i==4 and 8 or 10))))
+                if i==4 and (g.key+j)%2==0 then tile=1 end
+            elseif i==5 then
+                h=size*(.46+.34*math.abs(cos(t*18)))
+            else
+                opacity=alpha*(.67+.26*sin(t*6))
+            end
+            if g.fire then opacity=opacity*flame_mask(cam,s.world,g.fire) end
+            if opacity>.035 then draw(s,q.x,q.y,width*aspect,h,tile,opacity,red,green,blue,depth) end
+        end
+    end
+end
+function frame(s,cam,now)
+    local old,bees=s.used,s.bee_used or 0
+    s.used,s.bee_used=0,0
+    local d=device()
+    local dir=s.depth and d.cam_dir
+    local aspect=1024*d.height/(768*math.max(d.width,1))
+    local focal=384/math.tan(math.rad(max(10,d.fov))*.5)
+    for _,g in ipairs(s.groups) do
+        if g.clear and g.alpha>.025 and cam:distance_to(g.eye)<.65 then
+            local q=game.world2ui(g.p,false)
+            -- At close range the centre can be behind the eye while other members are visible.
+            if q.x>=0 or g.distance<4 then swarm(s,g,now*.001,now,aspect,focal,cam,dir) end
+        end
+    end
+    hide_unused(s,old,bees)
+end
+function silent(g)
+    if g.voice then
+        g.voice:stop()
+        g.voice=nil
+    end
+end
+-- Give a playing group a small lead so crossing a boundary does not
+-- repeatedly restart both sounds. Compare before releasing any voices.
+local function nearer(a,b)
+    local x=a.distance-(a.voice and .65 or 0)
+    local y=b.distance-(b.voice and .65 or 0)
+    if x==y then return a.voice~=nil and b.voice==nil end
+    return x<y
+end
+
+local function start(g,now)
+    local file=g.k.id==1 and g.key%2==0 and "gnats_b" or sounds[g.k.id]
+    g.begin=now
+    g.voice=sound_object("pf_insects\\"..file)
+    g.voice:play_at_pos(db.actor,g.p,0,sound_object.s3d+sound_object.looped)
+    g.voice.volume=0
+    g.voice.min_distance=min(1.3,g.k.sound*.75)
+    g.voice.max_distance=g.k.sound
+end
+
+function audio(s,now)
+    local cfg,order=s.cfg,s.audible
+    local n=0
+    for _,g in ipairs(s.groups) do
+        -- Enter at buzz_start_m, keep the same source until sound_m.
+        if cfg.voices>0 and cfg.volume>0 and sounds[g.k.id] and g.clear and not g.leave
+            and g.alpha>.01 and g.distance<g.k.sound
+            and (g.voice or (g.alpha>.6 and g.distance<min(cfg.trigger,.85*g.k.sound))) then
+            n=n+1
+            order[n]=g
+        else
+            silent(g)
+        end
+    end
+    if n==0 then return end
+    if n>cfg.voices then
+        table.sort(order,nearer)
+        -- Stop displaced sources first, respecting the limit even during handover.
+        for i=n,cfg.voices+1,-1 do
+            silent(order[i])
+            order[i]=nil
+        end
+        n=cfg.voices
+    end
+    for i=1,n do
+        local g=order[i]
+        if not g.voice then start(g,now) end
+        local range=g.k.sound
+        local fade=min(1,(now-g.begin)/cfg.buzz_in,(range-g.distance)/min(cfg.buzz_fade,range*.65))
+        g.voice.volume=cfg.volume*g.alpha*fade
+        order[i]=nil
+    end
+end

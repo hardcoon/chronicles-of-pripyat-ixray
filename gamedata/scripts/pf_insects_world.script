@@ -1,0 +1,160 @@
+-- All queries including sound occlusion debit the same budget.
+local natural={[7]=true,[9]=true,[13]=true,[14]=true}
+local leaves={[20]=true,[58]=true}
+local directions={{1,0},{-1,0},{0,1},{0,-1}}
+local function cast(s,p,dx,dy,dz,range)
+    local ray=s.ray
+    s.rays=s.rays+1
+    ray:set_position(p)
+    ray:set_direction(s.dir:set(dx,dy,dz))
+    ray:set_range(range)
+    return ray:query()
+end
+function prepare(s)
+    s.ray,s.dir,s.from=ray_pick(),vector(),vector()
+    s.ray:set_flags(rq_target.rqtBoth)
+    s.ray:set_ignore_object(db.actor)
+end
+-- Leaves may admit a swarm under the canopy, but never let a camera ray
+-- pass through them. DX11 also tests every sprite pixel against scene depth.
+local function visible(s,g,cam)
+    local p=g.p
+    local dist=cam:distance_to(p)
+    if dist<=.16 then return true end -- already inside the swarm
+    return not cast(s,cam,(p.x-cam.x)/dist,(p.y-cam.y)/dist,(p.z-cam.z)/dist,dist-.07)
+end
+
+-- Each invocation issues at most one ray. A pending probe survives the frame.
+function probe(s,g)
+    local p,ray=g.p,s.ray
+    if g.step==0 then
+        local y=g.ground+1.6
+        if not cast(s,s.from:set(p.x,y,p.z),0,-1,0,2.1) or not natural[ray:get_material()] then return false end
+        local ground=y-ray:get_distance()
+        if math.abs(ground-g.ground)>.32 then return false end
+        p.y=ground+g.height
+        g.up,g.step=ground+.12,1
+    elseif g.step==1 then
+        if cast(s,s.from:set(p.x,g.up,p.z),0,1,0,32) then
+            if not leaves[ray:get_material()] or (g.skips or 0)>=5 then return false end
+            g.skips=(g.skips or 0)+1
+            g.up=g.up+math.max(.04,ray:get_distance()+.04)
+        else g.step=2 end
+    elseif g.step==6 then
+        -- Do not let hidden sites occupy all the slots around a wall.
+        return visible(s,g,device().cam_pos)
+    else
+        local d=directions[g.step-1]
+        local reach=g.k.id==5 and 1.65 or (g.fire and .60 or (g.source and .36 or .83))
+        if cast(s,p,d[1],0,d[2],reach) then return false end
+        g.step=g.step+1
+    end
+end
+function sight(s,cam,now,budget)
+    local n=#s.groups
+    for _=1,n do
+        if s.rays>=budget then break end
+        s.cursor=s.cursor%n+1
+        local g=s.groups[s.cursor]
+        local due=g.checked and now-g.checked or 1000
+        if due>=(g.distance<s.cfg.near and 65 or 145) or not g.eye or cam:distance_to(g.eye)>.28 then
+            local ok=visible(s,g,cam)
+            if ok~=nil then
+                if ok and not g.clear then g.seen=now end
+                g.clear,g.checked=ok,now
+                g.eye=(g.eye or vector()):set(cam)
+                if ok then g.hidden=nil else g.hidden=g.hidden or now end
+            end
+        end
+    end
+end
+-- Only spend a spare ray. Shelter above the swarm is already known from probe().
+-- Watch the sun from the swarm position, independent of where the player stands.
+function shade(s,now)
+    if s.sun_minute~=s.minute then
+        -- R4 uses a fixed late-June solar day. Approximate its declination
+        -- and time correction at noon, and trace in the opposite direction to the light.
+        local lat,dec=math.rad(50.27),math.rad(23.21)
+        local angle=math.rad((s.minute/60-12)*15-31.23)
+        local x=math.cos(dec)*math.cos(angle)
+        s.sun_x=math.cos(dec)*math.sin(angle)
+        s.sun_y=math.sin(lat)*math.sin(dec)+math.cos(lat)*x
+        s.sun_z=math.sin(lat)*x-math.cos(lat)*math.sin(dec)
+        s.sun_minute=s.minute
+    end
+    if s.rays>=s.cfg.rays or s.sun_y<=.0175 then return end
+    for _,g in ipairs(s.groups) do
+        if g.clear and not g.source and g.k.id~=3 and now>=(g.light_check or 0) then
+            g.sunlit=not cast(s,g.p,s.sun_x,s.sun_y,s.sun_z,80)
+            g.light_check=now+1200
+            return
+        end
+    end
+end
+function weather(cfg)
+    if surge_manager.is_started() then return 0,0 end
+    local rain=level.rain_factor()
+    if rain>0 and rain>=cfg.rain then return 0,0 end
+    local strength=1
+    if cfg.quiet>0 then
+        local m=surge_manager.get_surge_manager()
+        if m and m.last_surge_time and type(m._delta)=="number" and m._delta>0 then
+            local left=m._delta-game.get_game_time():diffSec(m.last_surge_time)
+            if left>=0 then strength=math.min(1,left/cfg.quiet) end
+        end
+    end
+    local damp=rain>0 and 1-rain/math.max(.001,cfg.rain) or 1
+    return strength*damp,rain
+end
+
+-- Compare the same weapon only. Do not steal callback.weapon_fired from Bodycam.
+local function fired(s,obj,next_ammo)
+    if s.cfg.shot<=0 then return false end
+    local item=obj:active_item()
+    if not item then return false end
+    local id=item:id()
+    local section=item:section()
+    local weapon=s.weapon[section]
+    if weapon==nil then
+        local ini=system_ini()
+        weapon=ini:line_exist(section,"ammo_mag_size") and ini:line_exist(section,"ammo_class")
+        s.weapon[section]=weapon
+    end
+    if not weapon then return false end
+    local n=item:get_ammo_in_magazine()
+    local old=s.ammo[id]
+    next_ammo[id]=n
+    return old and n<old and n>=0
+end
+local function disturb(s,pos,shot,now)
+    local cfg=s.cfg
+    for _,g in ipairs(s.groups) do
+        if not g.leave and g.distance<=cfg.near then
+            local d=(pos.x-g.p.x)^2+(pos.z-g.p.z)^2
+            if shot and d+(pos.y+1-g.p.y)^2<=cfg.shot^2 then
+                g.leave=now
+                s.cool[g.key]=now+cfg.delay
+            elseif cfg.pass>0 and d<cfg.pass^2 and math.abs(pos.y+1-g.p.y)<1.9 then
+                -- Keep the site and the voice. A passer-by only widens the orbit.
+                g.stir_until=now+420
+            end
+        end
+    end
+end
+function reactions(s,actor,pos,now)
+    local cfg=s.cfg
+    if cfg.near<=0 or (cfg.pass<=0 and cfg.shot<=0) or #s.groups==0 then return end
+    disturb(s,pos,false,now)
+    if now<s.next_people then return end
+    s.next_people=now+350
+    local next_ammo={}
+    disturb(s,pos,fired(s,actor,next_ammo),now)
+    nearest.set(cfg.near+math.max(cfg.shot,cfg.pass),pos)
+    for i=0,nearest.size()-1 do
+        local o=nearest.get(i)
+        if o and o:id()~=actor:id() and IsStalker(o) and o:alive() then
+            disturb(s,o:position(),fired(s,o,next_ammo),now)
+        end
+    end
+    s.ammo=next_ammo
+end

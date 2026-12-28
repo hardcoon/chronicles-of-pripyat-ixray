@@ -1,0 +1,100 @@
+-- Client-only state lives with the placed furniture, never in the save packet.
+local shared = {count=0}
+local RANGE = 15
+local function near(pos,m)
+    if not db.actor then return false end
+    local actor=db.actor:position()
+    local j=m.j
+    local x,y,z=pos.x+.39071*j.x-actor.x,pos.y+.39071*j.y-actor.y,pos.z+.39071*j.z-actor.z
+    return x*x+y*y+z*z<=RANGE*RANGE
+end
+local function read(now)
+    -- Concurrent binders can reuse a read, not each other's displayed version.
+    if not shared.at or now<shared.at or now-shared.at>=180 then
+        shared.at=now
+        shared.data=pf_hf_board_data.snapshot()
+    end
+    return shared.data
+end
+local function pose(s,object,pos)
+    local r=object:get_editor_rotation()
+    if s.x==pos.x and s.y==pos.y and s.z==pos.z and s.rx==r.x and s.ry==r.y and s.rz==r.z then
+        return false
+    end
+    s.x,s.y,s.z,s.rx,s.ry,s.rz=pos.x,pos.y,pos.z,r.x,r.y,r.z
+    s.basis=matrix():setXYZ(r.x,r.y,r.z)
+    return true
+end
+function destroy(binder)
+    local s=binder.board_print
+    if not s then return end
+    pf_hf_board_print.dispose(s)
+    binder.board_print=nil
+    shared.count=shared.count-1
+    if shared.count==0 then shared.at,shared.data=nil,nil end
+end
+function spawn(binder)
+    destroy(binder)
+    local o=binder.object
+    local s={prefix="hf_rank_"..o:id().."_",due=0}
+    binder.board_print=s
+    shared.count=shared.count+1
+    -- First impression is seeded before the object can be presented.
+    -- No subsequent reads are allowed with even a corner in the frame.
+    local pos=o:position()
+    pose(s,o,pos)
+    if near(pos,s.basis) then s.page=read(time_global()) end
+end
+local function menu_blocks_print()
+    if not level.main_input_receiver() then return false end
+    -- The in-hand PDA takes UI input while the world is still visible.
+    local pda=ActorMenu and ActorMenu.get_pda_menu and ActorMenu.get_pda_menu()
+    return not (pda and pda:IsShown() and pda:UsesPhysicalLayout())
+end
+function update(binder,rendered)
+    local s=binder.board_print
+    if not s then return end
+    local o,now=binder.object,time_global()
+    local print=pf_hf_board_print
+    if not rendered or not db.actor or not o:get_render_visible() then
+        print.show(s,false)
+        return
+    end
+    local pos=o:position()
+    local moved=pose(s,o,pos)
+    if not near(pos,s.basis) then
+        print.dispose(s)
+        return
+    end
+    local cam=device()
+    if cam:is_paused() or level.inventory_shown() or menu_blocks_print() or pf_runtime_editor.is_active() then
+        if moved then print.move(s,pos,s.basis) end
+        print.show(s,false)
+        return
+    end
+    local view=pf_hf_board_view
+    local visible=view.in_frame(pos,s.basis,cam)
+    local candidate=s.page
+    if visible then
+        s.due=0
+    elseif now>=s.due or s.due-now>1000 then
+        s.due=now+1000
+        local fresh=read(now)
+        if fresh then candidate=fresh end
+    end
+    if not candidate then return end
+    if s.blocks and not s.blocks[1].handle:valid() then print.dispose(s) end
+    if not s.blocks or not s.page or s.page.key~=candidate.key then
+        if not s.retry or (not visible and now>=s.retry) then
+            if print.prepare(s,candidate,pos,s.basis) then
+                s.page=candidate
+                s.retry=nil
+                moved=false
+            else
+                s.retry=now+2000
+            end
+        end
+    end
+    if moved then print.move(s,pos,s.basis) end
+    print.show(s,view.front(pos,s.basis,cam))
+end

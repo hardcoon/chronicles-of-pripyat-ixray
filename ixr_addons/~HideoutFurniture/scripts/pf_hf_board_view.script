@@ -1,0 +1,79 @@
+-- Bounds of pf_hf_board in the furniture catalogue. Its origin is at the
+-- bottom edge, halfway through the thickness. The printed side faces -Z.
+local HX, HY, HZ = 0.58423871, 0.39071056, 0.01226678
+local PAD = 0.02
+local abs, sqrt, tan, rad, huge = math.abs, math.sqrt, math.tan, math.rad, math.huge
+
+local function finite(n)
+    return type(n) == "number" and n > -huge and n < huge
+end
+
+local function xyz(v)
+    if not v then return end
+    local x, y, z = v.x, v.y, v.z
+    if finite(x) and finite(y) and finite(z) then return x, y, z end
+end
+
+local function unit(x, y, z)
+    return x and abs(x*x + y*y + z*z - 1) < 0.001
+end
+
+local function valid_axes(ax, ay, az, bx, by, bz, cx, cy, cz)
+    return unit(ax, ay, az) and unit(bx, by, bz) and unit(cx, cy, cz)
+        and abs(ax*bx + ay*by + az*bz) < 0.001
+        and abs(ax*cx + ay*cy + az*cz) < 0.001
+        and abs(bx*cx + by*cy + bz*cz) < 0.001
+end
+
+-- Signed projections of the centre and the three half-axes onto a camera axis.
+local function project(a, b, c, dx, dy, dz, ix, iy, iz, jx, jy, jz, kx, ky, kz)
+    return a*dx + b*dy + c*dz, HX*(a*ix + b*iy + c*iz),
+        HY*(a*jx + b*jy + c*jz), HZ*(a*kx + b*ky + c*kz)
+end
+
+local function outside_pair(t, z, zi, zj, zk, x, xi, xj, xk)
+    -- Inward normals are t*forward +/- side. Scale the margin by their
+    -- length so the clearance stays in metres at every zoom and aspect.
+    local d = t*z + PAD*sqrt(1 + t*t)
+    local i, j, k = t*zi, t*zj, t*zk
+    return d + x + abs(i + xi) + abs(j + xj) + abs(k + xk) < 0
+        or d - x + abs(i - xi) + abs(j - xj) + abs(k - xk) < 0
+end
+
+-- A refresh is safe only if all eight corners lie outside a common plane.
+-- Conservative when loading, close to the camera, back-facing or occluded.
+function in_frame(origin, basis, device)
+    if not basis or not device then return true end
+    local fov, aspect = device.fov, device.aspect_ratio
+    if not finite(fov) or fov <= 0 or fov >= 180 or not finite(aspect) or aspect <= 0 then return true end
+    local ox, oy, oz = xyz(origin)
+    local ex, ey, ez = xyz(device.cam_pos)
+    if not ox or not ex then return true end
+    local ix, iy, iz = xyz(basis.i)
+    local jx, jy, jz = xyz(basis.j)
+    local kx, ky, kz = xyz(basis.k)
+    if not valid_axes(ix, iy, iz, jx, jy, jz, kx, ky, kz) then return true end
+    local fx, fy, fz = xyz(device.cam_dir)
+    local rx, ry, rz = xyz(device.cam_right)
+    local ux, uy, uz = xyz(device.cam_top)
+    if not valid_axes(fx, fy, fz, rx, ry, rz, ux, uy, uz) then return true end
+
+    local dx, dy, dz = ox - ex + HY*jx, oy - ey + HY*jy, oz - ez + HY*jz
+    local z, zi, zj, zk = project(fx, fy, fz, dx, dy, dz, ix, iy, iz, jx, jy, jz, kx, ky, kz)
+    if z + abs(zi) + abs(zj) + abs(zk) < -PAD then return false end
+    local vertical = tan(rad(fov) * 0.5)
+    local horizontal = vertical / aspect
+    if outside_pair(horizontal, z, zi, zj, zk, project(rx, ry, rz, dx, dy, dz, ix, iy, iz, jx, jy, jz, kx, ky, kz)) then
+        return false
+    end
+    return not outside_pair(vertical, z, zi, zj, zk, project(ux, uy, uz, dx, dy, dz, ix, iy, iz, jx, jy, jz, kx, ky, kz))
+end
+
+function front(origin, basis, device)
+    if not basis or not device then return false end
+    local ox, oy, oz = xyz(origin)
+    local ex, ey, ez = xyz(device.cam_pos)
+    local kx, ky, kz = xyz(basis.k)
+    if not ox or not ex or not unit(kx, ky, kz) then return false end
+    return (ex - ox)*kx + (ey - oy)*ky + (ez - oz)*kz < -0.003
+end

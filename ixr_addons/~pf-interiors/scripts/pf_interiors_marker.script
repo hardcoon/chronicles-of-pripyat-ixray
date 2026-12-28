@@ -1,0 +1,89 @@
+-- A short-lived outline in the world plus a HUD target for hidden furniture.
+-- Retain no game object or HUD wrappers between frames.
+local prefix="pf_int_focus_"
+local active
+local geometry=pf_runtime_editor_geometry
+local function center(record)
+    local client=level.object_by_id(record.id)
+    if not client or client:section()~=record.section then return end
+    local entry=pf_hf_furniture_catalog.by_object[record.section]
+    local bounds=entry.kind=="workbench" and pf_hf_workbench.model_bounds() or pf_hf_furniture.bounds(entry)
+    local rotation=pf_runtime_editor_math.RuntimeEditorQuaternion(client:get_editor_rotation())
+    local vertices=geometry.corners(bounds,client:position(),rotation,false)
+    return geometry.scale(geometry.add(vertices[1],vertices[8]),.5),vertices
+end
+function obstructed(record)
+    local point=center(record)
+    if not point then return false end
+    local eye=device().cam_pos
+    local delta=geometry.sub(point,eye)
+    local hit=geometry.cast(ray_pick(),eye,delta,geometry.length(delta)-.05,db.actor)
+    return hit and (not hit.object or hit.object:id()~=record.id)
+end
+
+function reset()
+    if not active then return end
+    local previous=active
+    active=nil
+    local renderer=rawget(_G,"debug_render")
+    if renderer then pcall(renderer.clear_owner,prefix) end
+    local hud=get_hud()
+    if hud then
+        hud:RemoveCustomStatic("pf_int_marker")
+        hud:RemoveCustomStatic("pf_int_label")
+    end
+    return previous
+end
+
+local function place(hud,key,ttl,x,y,w,h)
+    local item=hud:GetCustomStatic(key) or hud:AddCustomStatic(key,true,ttl/1000)
+    local wnd=item:wnd()
+    wnd:SetWndRect(Frect():set(x-w/2,y-h/2,x+w/2,y+h/2))
+    return wnd
+end
+local function update_marker()
+    local a=active
+    local ttl=a.until_time-time_global()
+    local obj=level.object_by_id(a.id)
+    if ttl<=0 or not obj or obj:section()~=a.section or obj:name()~=a.name or not db.actor or not db.actor:alive()
+        or level.name()~=a.level or pf_runtime_editor.is_active() then reset();return end
+    local hud=get_hud()
+    if not hud then return end
+    local screen=game.world2ui(a.point,false)
+    local x,y=screen and screen.x,screen and screen.y
+    if not x or x < -9000 or y < -9000 then
+        local dir=device().cam_dir
+        local delta=geometry.sub(a.point,device().cam_pos)
+        x=dir.z*delta.x-dir.x*delta.z>0 and 1000 or 24
+        y=384
+    end
+    x=math.max(24,math.min(1000,x));y=math.max(24,math.min(720,y))
+    local kx=(4/3)*device().height/device().width
+    place(hud,"pf_int_marker",ttl,x,y,32*kx,32):SetTextureColor(GetARGB(255,255,194,81))
+    local label=place(hud,"pf_int_label",ttl,math.max(170,math.min(854,x)),y+28,340,24)
+    label:SetText(a.title)
+end
+function update()
+    if not active then return end
+    local ok,err=pcall(update_marker)
+    if not ok then reset();pf_interiors.report("marker: "..tostring(err)) end
+end
+function show(record,radius)
+    reset()
+    local point,vertices=center(record)
+    if not point then return false end
+    active={point=point,until_time=time_global()+10000,level=level.name(),
+        id=record.id,name=record.name,section=record.section,title=record.title,radius=radius}
+    local ok,err=pcall(function()
+        local renderer=rawget(_G,"debug_render")
+        if not renderer or not renderer.available() then return end
+        for i,pair in ipairs(geometry.edges) do
+            local line=debug_render.add_object(prefix..i,DBG_ScriptObject.line):cast_dbg_line()
+            line.point_a=vertices[pair[1]];line.point_b=vertices[pair[2]]
+            line.color=fcolor():set(1,.65,.18,1);line.visible=true
+        end
+    end)
+    if not ok then pf_interiors.report("outline unavailable: "..tostring(err)) end
+    update()
+    return active~=nil
+end

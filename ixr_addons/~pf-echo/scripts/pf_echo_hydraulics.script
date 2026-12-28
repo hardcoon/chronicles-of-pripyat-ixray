@@ -1,0 +1,150 @@
+-- Effects on the actual parked car. Only scalar fields on run survive a load.
+local SLAM_MS, OPEN_MS = 3000, 850
+local FLASH_MIN_MS, FLASH_MAX_MS = 350, 850
+local OPENING, OPENED, CLOSED = 0, 2, 3
+local doors = {"left_door", "right_door", "back_left_door", "back_right_door",
+    "front_left_door", "front_right_door", "left_hatch", "right_hatch"}
+local headlights = {"left_light", "right_light", "middle_light", "left_light2", "right_light2",
+    "top_left_light", "top_left_light2", "top_right_light", "top_right_light2"}
+local state = {}
+
+function reset()
+    state = {}
+end
+
+-- eng-333 CScriptEntity::AddAction immediately processes the first command on a
+-- spawned object. Leave neither a queued command nor a script owner on the car.
+local function command(vehicle, op)
+    if vehicle:get_script() or vehicle:action_count() ~= 0 then return end
+    action(vehicle, op)
+    vehicle:reset_action_queue()
+end
+
+local function lights(vehicle, car, on)
+    local mode = on and object.activate or object.deactivate
+    for _, name in ipairs(headlights) do
+        local id = vehicle:get_bone_id(name)
+        -- CCar resolves some child bones to the parent door before lights.
+        if id ~= 65535 and car:door_state(id) == -1 then
+            command(vehicle, object(name, mode))
+        end
+    end
+end
+
+local function open_door(run, vehicle, car)
+    -- Sample only the doors this model actually has. Try once per interval
+    -- even when all the hinges have been destroyed.
+    local count, chosen, bone, closed = 0
+    for _, name in ipairs(doors) do
+        local id = vehicle:get_bone_id(name)
+        if id ~= 65535 then
+            local phase = car:door_state(id)
+            if phase == OPENED or phase == OPENING or phase == CLOSED then
+                count = count + 1
+                if math.random(1, count) == 1 then
+                    chosen, bone, closed = name, id, phase == CLOSED
+                end
+            end
+        end
+    end
+    if closed then car:switch_door(bone) end
+    run.slam_door = chosen or false
+end
+
+local function close_door(run, vehicle, car)
+    if run.slam_door then
+        local id = vehicle:get_bone_id(run.slam_door)
+        local phase = id ~= 65535 and car:door_state(id)
+        if phase == OPENING or phase == OPENED then car:switch_door(id) end
+    end
+    run.slam_door = nil
+end
+
+local function bounce(run, vehicle, car, strong)
+    if car:CurrentVel():magnitude() > 0.5 then return end
+    local shell = vehicle:get_physics_shell()
+    if not shell or shell:get_elements_number() < 3 then return end
+    local root = shell:get_element_by_order(0)
+    if root:is_fixed() or root:global_transform().j.y < 0.96 then return end
+    local spin = vector()
+    shell:get_angular_vel(spin)
+    if spin:magnitude() > 0.5 then return end
+    -- DCP's bumper is a rigid child of the chassis. A zero-damage impulse
+    -- there pitches the body up instead of compressing the wheel springs.
+    local bone = run.section == "veh_dcp_brdm_nogun" and "front" or "front_bamper"
+    if vehicle:get_bone_id(bone) == 65535 then return end
+    local p = vehicle:position()
+    local dx, dz = run.park.x - p.x, run.park.z - p.z
+    -- Bias the next jump towards the parking spot. Leave a car knocked away alone.
+    local drift = math.sqrt(dx*dx + dz*dz)
+    if drift > 1.5 then return end
+    local correction = math.min(0.65, 0.24 / math.max(0.01, drift))
+    local dir = vector():set(dx*correction, 1, dz*correction)
+    dir:normalize()
+    local impulse = hit()
+    impulse.power = 0
+    impulse.draftsman = vehicle
+    impulse.direction = dir
+    impulse.impulse = vehicle:mass() * (strong and 2.0 or 1.63)
+    impulse.type = hit.strike
+    impulse:bone(bone)
+    vehicle:hit(impulse)
+end
+
+local function rhythm(run, vehicle, car)
+    if run.score_done then return end
+    local track = pf_echo_score.track(run)
+    -- Anchor beats one and three to the drop. Never replay missed impulses.
+    local elapsed = run.score_ms - track.wave_ms
+    if elapsed < 0 then return end
+    local interval = 120000 / track.bpm
+    local accent = math.floor(elapsed / interval)
+    if run.bounce_index == accent then return end
+    local first = run.bounce_index == nil
+    run.bounce_index = accent
+    if first or elapsed - accent * interval < 125 then
+        bounce(run, vehicle, car, first or accent % 2 == 0)
+    end
+end
+
+function update(run, vehicle, car, now_ms)
+    local t = run.elapsed
+    if car.engine_running then command(vehicle, move(move.off)) end
+    if run.phase == "intro" then
+        -- Older saves could already be flashing during the introduction.
+        if run.next_slam then
+            release(run,vehicle,car)
+            run.next_slam,run.next_flash,run.bounce_index = nil,nil,nil
+        end
+        return
+    end
+    if not run.next_slam then
+        run.next_slam = t + OPEN_MS
+        run.lights_before = car.headlights_on
+        run.lights_on = run.lights_before
+    end
+    if t >= run.next_slam then
+        close_door(run, vehicle, car)
+        run.next_slam = run.next_slam + (1 + math.floor((t - run.next_slam) / SLAM_MS)) * SLAM_MS
+    elseif run.slam_door == nil and t >= run.next_slam - OPEN_MS then
+        open_door(run, vehicle, car)
+    end
+    -- A separate saved timer keeps the lamps independent of the doors.
+    if not run.next_flash or t >= run.next_flash then
+        run.next_flash = t + math.random(FLASH_MIN_MS,FLASH_MAX_MS)
+        run.lights_on = not run.lights_on
+    end
+    if state.lights ~= run.lights_on or (car.headlights_on ~= run.lights_on and t >= state.retry) then
+        lights(vehicle, car, run.lights_on)
+        state.lights, state.retry = run.lights_on, t + 500
+    end
+    rhythm(run, vehicle, car)
+end
+
+function release(run, vehicle, car)
+    if vehicle and car and car:GetfHealth() > 0 then
+        close_door(run, vehicle, car)
+        if run.lights_before ~= nil then lights(vehicle, car, run.lights_before) end
+    end
+    reset()
+end

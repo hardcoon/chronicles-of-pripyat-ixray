@@ -390,6 +390,7 @@ local function process(ctx,s,v,ts,alarm)
         local m=v.people[i]
         local se=pf_rkt_people.object(m)
         local r=not v.extra and record(m,ctx)
+        if se and se.online then rt.any_online=true end
         if not se or (not v.extra and not r) then
             if v.extra then pf_rkt_people.erase(m) end
             rt.byid[m.id],rt.online[m.id]=nil,nil
@@ -567,8 +568,11 @@ function update(ctx)
     end
     local alarm=storm()
     if not alarm then clear_ramp(ctx,s,ts) end
+    rt.any_online=false
     for _,v in pairs(s.parties) do process(ctx,s,v,ts,alarm) end
-    change_seats(s,rt.st)
+    -- process already checked every server object. Run the transition pass
+    -- on the last disconnect and the first reconnect, not while all stay away.
+    if rt.any_online or next(rt.online) then change_seats(s,rt.st) end
     if ctx.enabled then
         if not alarm then replenish(ctx,s,ts) end
     else
@@ -576,9 +580,23 @@ function update(ctx)
     end
 end
 
+-- Work queued by the seating controller must not outlive a visit. Checking
+-- the party by ID alone would also accept a new visitor reusing that ID.
+function still_seated(m)
+    local v=rt.byid and rt.byid[m.id]
+    if v and v.since and not v.extra and rt.s.parties[v.key]==v then
+        for _,member in ipairs(v.people) do
+            if member==m then return true end
+        end
+    end
+    return false
+end
+
 -- Merge only for the pose/voice passes, never persist a traveller as a new NPC.
-function scene(editor)
-    if not rt.s then return editor end
+-- change_seats tracks reconnects even when nobody can see the bar. Outside
+-- the visit radius an empty online set needs only the editor's static posts.
+function scene(editor, distant)
+    if not rt.s or (distant and not next(rt.online)) then return editor end
     local view={npcs={},rkt_bar_visit=editor.rkt_bar_visit}
     for k,m in pairs(editor.npcs) do view.npcs[k]=m end
     for _,v in pairs(rt.s.parties) do

@@ -187,72 +187,150 @@ local function watch_roof(npc,r,now)
     storage.rkt_watch = true
 end
 
-local function check_seats(now)
-    if level.name() ~= "pripyat_full" then return end
-    local root = alife_storage_manager.get_state()
-    local editor = root and root.pf_npc_editor
-    if not editor or not editor.npcs then return end
-    local owner=editor
-    editor=pf_rkt_visits.scene(owner)
-    local visit = pf_rkt_guests.update(editor, db.actor:position(), static_seat)
-    owner.rkt_bar_visit=editor.rkt_bar_visit
+-- Only records cross a frame boundary. Never hold a client object or its
+-- storage across an offline transition, a level change or a quickload.
+local work, seats = {}, {}
+function seats.reset()
+    work={slow={},fast={},token={},scan=0,retry=math.huge}
+end
+
+function seats.apply(root,r,api,visit,now)
     local active
-    for _,r in pairs(editor.npcs) do
+    local npc = level.object_by_id(r.id)
+    local online = npc and npc:alive() and npc:section() == r.wrapper
+    -- Apply the mask before moving a newly online or reskinned NPC.
+    if online and level.set_scene_occupant(npc,true) then
+        local st=db.storage[r.id]
+        if st then st.rkt_checked=work.token end
+    end
+    local post_ready
+    if root.pf_rkt_stages and (not npc or online) and not r.key then
+        post_ready=pf_rkt_posts.check(root.pf_rkt_stages,r,npc,api,pf_rkt_zones.posts,now)
+    elseif online and r.label=="raketa_m" and math.abs(r.z+163.35641)<0.001 then
+        -- Pre-upgrade layouts have no hired staff IDs.
+        r.z=pf_rkt_zones.posts.m[5]
+        api.pin_server_record(alife():object(r.id),r)
+        pf_npc_editor.scene_invalidate(r.id)
+    end
+    if online and r.yaw then
+        if visit then pf_rkt_guests.apply(visit, r, api, npc) end
+        if r.key then pf_rkt_people.pose(r,npc,api) end
+        local st=db.storage[r.id]
+        if st and r.rkt_extra then
+            pf_rkt_board_dialog.bind_guest(npc,st.meet,not silent_seat(r))
+        end
+        if st and not npc:invulnerable() then
+            npc:invulnerable(true)
+            st.rkt_protected=true
+        end
+        quiet_seat(npc, r)
+        if r.label=="raketa_roof" and watch_roof(npc,r,now) then active = true end
+        if api.scene_target_id == r.id or post_ready == false then
+            if db.storage[r.id] then db.storage[r.id].rkt_align = nil end
+        elseif align_seat(api,npc,r,now,post_ready) then
+            active = true
+        end
+    end
+    return active
+end
+
+function seats.run(root,owner,api,r,now)
+    -- A guest can leave, be replaced, or hand the slot back to NPC Scene
+    -- between discovery and maintenance. Resolve ownership before the client.
+    if not static_seat(r) then return end
+    if r.key then
+        if not pf_rkt_visits.still_seated(r) then return end
+    elseif owner.npcs[tostring(r.id)]~=r then return end
+    local visit=work.visit and work.visit==owner.rkt_bar_visit and work.visit
+    return seats.apply(root,r,api,visit,now)
+end
+
+function seats.scan(root,owner,api,now)
+    work.scan=now+1000
+    local pos=db.actor:position()
+    local distant=(pos.x-934.5)^2+(pos.z+162)^2>48*48
+    local view=pf_rkt_visits.scene(owner,distant)
+    local visit=pf_rkt_guests.update(view,pos,static_seat)
+    owner.rkt_bar_visit=view.rkt_bar_visit
+    work.visit=visit
+    for _,r in pairs(view.npcs) do
         if static_seat(r) and r.id then
-            local npc = level.object_by_id(r.id)
-            local api = pf_npc_editor.scene_api()
-            local online = npc and npc:alive() and npc:section() == r.wrapper
-            -- Apply the mask before moving a newly online or reskinned NPC.
-            if online then level.set_scene_occupant(npc,true) end
-            local post_ready
-            if root.pf_rkt_stages and (not npc or online) and not r.key then
-                post_ready=pf_rkt_posts.check(root.pf_rkt_stages,r,npc,api,pf_rkt_zones.posts,now)
-            elseif online and r.label=="raketa_m" and math.abs(r.z+163.35641)<0.001 then
-                -- Pre-upgrade layouts have no hired staff IDs.
-                r.z=pf_rkt_zones.posts.m[5]
-                api.pin_server_record(alife():object(r.id),r)
-                pf_npc_editor.scene_invalidate(r.id)
-            end
-            if online and r.yaw then
-                if visit then pf_rkt_guests.apply(visit, r, api, npc) end
-                if r.key then pf_rkt_people.pose(r,npc,api) end
-                local st=db.storage[r.id]
-                if st and r.rkt_extra then
-                    pf_rkt_board_dialog.bind_guest(npc,st.meet,not silent_seat(r))
-                end
-                if st and not npc:invulnerable() then
-                    npc:invulnerable(true)
-                    st.rkt_protected=true
-                end
-                quiet_seat(npc, r)
-                if r.label=="raketa_roof" and watch_roof(npc,r,now) then active = true end
-                if api.scene_target_id == r.id or post_ready == false then
-                    if db.storage[r.id] then db.storage[r.id].rkt_align = nil end
-                elseif align_seat(api,npc,r,now,post_ready) then
-                    active = true
+            local st=db.storage[r.id]
+            if st and st.rkt_checked==work.token and
+                (not r.key or st.rkt_seat==r and st.rkt_label==r.label) then
+                if work.fast[r.id]~=r then work.slow[#work.slow+1]=r end
+            else
+                -- New client or seat. Install collision, protection and bind
+                -- immediately. An offline employee may still need server repair.
+                work.fast[r.id]=nil
+                if seats.apply(root,r,api,visit,now) then
+                    work.fast[r.id]=r
+                    work.retry=math.min(work.retry,now+65)
                 end
             end
         end
     end
-    pf_rkt_voices.update(now, editor, static_seat)
-    return active
+    pf_rkt_voices.update(now,view,static_seat)
+    work.voice=now+400
+end
+
+local function check_seats(now)
+    if level.name()~="pripyat_full" then
+        seats.reset()
+        work.scan=now+1000
+        return
+    end
+    local root=alife_storage_manager.get_state()
+    local owner=root and root.pf_npc_editor
+    if not owner or not owner.npcs then
+        seats.reset()
+        work.scan=now+1000
+        return
+    end
+    local api=pf_npc_editor.scene_api()
+    if now>=work.retry then
+        -- Only unfinished turns and the rooftop equipment handshake retry.
+        for id,r in pairs(work.fast) do
+            if not seats.run(root,owner,api,r,now) then work.fast[id]=nil end
+        end
+        work.retry=next(work.fast) and now+65 or math.huge
+        if next(work.fast) and now>=work.voice and now<work.scan then
+            pf_rkt_voices.update(now,pf_rkt_visits.scene(owner),static_seat)
+            work.voice=now+400
+        end
+    end
+    -- Drain even on low frame rates. Never replace a half-processed list.
+    if #work.slow==0 and now>=work.scan then
+        seats.scan(root,owner,api,now)
+        return
+    end
+    for i=1,3 do
+        local r=table.remove(work.slow)
+        if not r then break end
+        if seats.run(root,owner,api,r,now) then
+            work.fast[r.id]=r
+            work.retry=math.min(work.retry,now+65)
+        end
+    end
 end
 
 -- Scenario graphs load quest effects that need a live game level.
-local registered, next_check = false, 0
+local registered=false
 RegisterScriptCallback("load", function()
-    registered, next_check = false, 0
+    registered=false
+    seats.reset()
     pf_rkt_voices.reset()
 end)
 RegisterScriptCallback("update", function()
     if not db.actor or not alife() then return end
     if not registered then
         register_pose()
-        registered = true
+        seats.reset()
+        registered=true
     end
-    local now = time_global()
+    local now=time_global()
     pf_rkt_voices.update_faces()
-    if now >= next_check then
-        next_check = now + (check_seats(now) and 65 or 1000)
+    if #work.slow>0 or now>=work.scan or now>=work.retry then
+        check_seats(now)
     end
 end)

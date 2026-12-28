@@ -270,7 +270,7 @@ function place_item(item,variant)
         local ok=pf_runtime_editor.begin({section=entry.object,title=entry.title,
             source_item_id=id,source_section=entry.item,bounds=bounds(entry),visual=entry.visual,
             base_rotation=entry.base_rotation,preview_source=entry.preview_source,initial_distance=2,
-            check_collision=entry.placement_collision,
+            check_collision=entry.placement_collision, orientation_mode=entry.orientation_mode,
             extension=entry.building and pf_hf_building.create(entry.object) or nil,
             on_copy=function(excluded) return prepare_copy(entry.object,excluded) end,
             on_confirm=function(pose,source_id) return create_placed(pose,source_id,entry.object) end,
@@ -339,11 +339,14 @@ local function apply_edit(pose,id,section)
     return id
 end
 
-function edit_placed(id,opening_key)
+function edit_placed(id,opening_key,nearby_check)
     if not db.actor or not db.actor:alive() or pf_runtime_editor.is_active() or pending[id] then return false end
     local object=level.object_by_id(id)
     local entry=object and definition(object:section())
-    if not entry or not entry.item or not in_interaction_range(object) then return false end
+    -- Nearby validates the selected snapshot and radius without a hit ray.
+    -- The radial menu still uses the normal surface/interaction distance.
+    local in_range=nearby_check or in_interaction_range
+    if not entry or not entry.item or not in_range(object) then return false end
     if not edit_empty(object,entry) then return false end
     if not can_edit_transform(object) then
         report_action_failure("edit",id,"transform API unavailable")
@@ -359,7 +362,7 @@ function edit_placed(id,opening_key)
         pending[id]=nil
         if not client or not server or server:section_name()~=section or
             not db.actor or db.actor:id()~=actor_id or not db.actor:alive() or level.name()~=level_name or
-            not in_interaction_range(client) then return end
+            not in_range(client) then return end
         if not edit_empty(client,entry) then return end
         local model_bounds,visual
         if entry.kind=="workbench" then
@@ -373,11 +376,16 @@ function edit_placed(id,opening_key)
             preview_source=entry.preview_source,opening_key=opening_key,
             check_collision=entry.placement_collision,
             extension=entry.building and pf_hf_building.create(entry.object) or nil,
-            orientation_mode=entry.kind=="workbench" and "local_minus_z_front" or nil,
-            initial_pose={position=vector():set(client:position()),rotation=client:get_editor_rotation()},
+            orientation_mode=entry.kind=="workbench" and "local_minus_z_front" or entry.orientation_mode,
+            -- A recovered piece starts at the crosshair, not inside the wall.
+            -- The original stays in place until the player confirms.
+            initial_pose=not nearby_check and {position=vector():set(client:position()),rotation=client:get_editor_rotation()} or nil,
             confirm_error_texts={not_empty="pf_hf_radial_container_full"},
             on_copy=function(excluded) return prepare_copy(section,excluded) end,
-            on_confirm=function(pose) return apply_edit(pose,id,section) end})
+            on_confirm=function(pose)
+                if nearby_check and not nearby_check() then return nil,"source_lost" end
+                return apply_edit(pose,id,section)
+            end})
         if not ok then report_action_failure("edit",id,err) end
     end,function() pending[id]=nil end)
     if not queued then pending[id]=nil end

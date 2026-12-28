@@ -237,6 +237,7 @@ end
 local function update_pose(s,confirming)
     local anchor,quaternion,position,rotation
     local align_surface=s.align_surface and s.spec.orientation_mode~="local_minus_z_front"
+    local wall=align_surface and s.spec.orientation_mode=="wall_minus_z_front"
     if s.state=="PREVIEW" and s.pose then
         -- Inspection never derives a new transform from the moving camera or
         -- the surface under its crosshair. Only validity/ALife IDs are refreshed.
@@ -254,8 +255,14 @@ local function update_pose(s,confirming)
         local distance=freeze_distance or target_distance(s)
         local normal=s.fixed_frame and s.fixed_frame.normal
         if align_surface and not s.fixed_frame then
-            local hit=geometry.cast(s.target_ray,cam_pos,cam_dir,1000,db.actor)
-            normal=geometry.surface_normal(s.target_ray,cam_pos,cam_dir,1000,db.actor,hit)
+            local ignore=wall and s.spec.source_object_id and level.object_by_id(s.spec.source_object_id) or db.actor
+            local hit=geometry.cast(s.target_ray,cam_pos,cam_dir,1000,ignore)
+            normal=geometry.surface_normal(s.target_ray,cam_pos,cam_dir,1000,ignore,hit)
+            -- Reattaching an existing board must use the new wall, not the old pivot depth.
+            if wall and hit then
+                distance=hit.distance
+                if s.state=="ADV_CTRL" then s.camera_distance=distance end
+            end
         end
         anchor,quaternion=donor.calculate_pose(s.offset,s.rotation_offset,s.spec.base_rotation,
             cam_pos,cam_dir,distance,align_surface,normal)
@@ -264,6 +271,12 @@ local function update_pose(s,confirming)
             s.valid=false;s.error="pf_rt_no_surface"
             if s.hud then s.hud:refresh(s) end
             return false
+        end
+        if wall then
+            -- The surface frame points +Y outwards. The printed face is local -Z.
+            quaternion=pf_runtime_editor_math.get_rotation_around(vector():set(1,0,0),
+                -math.pi/2):multiply(quaternion)
+            quaternion:normalize()
         end
         if s.tilt_offset~=0 then
             -- The donor's handedness makes products apply left-to-right. Tilt
@@ -304,7 +317,7 @@ local function update_pose(s,confirming)
     local valid=true
     s.error=nil
     if not geometry.finite(position) or not geometry.finite(rotation) then valid=false;s.error="pf_rt_no_surface" end
-    local distance=(s.extension or s.state=="PREVIEW" or s.fixed_frame) and anchor:distance_to(device().cam_pos) or target_distance(s)
+    local distance=(s.extension or wall or s.state=="PREVIEW" or s.fixed_frame) and anchor:distance_to(device().cam_pos) or target_distance(s)
     if distance>s.spec.max_range then valid=false;s.error="pf_rt_too_far" end
     -- Furniture does not navigate. The actor supplies ALife bookkeeping IDs;
     -- the chosen pose may be indoors, upstairs or entirely outside the AI grid.
@@ -397,14 +410,6 @@ local function toggle_collision(s)
     s.check_collision=not s.check_collision
     default_collision=s.check_collision
 end
-local function toggle_surface(s)
-    if s.state=="PREVIEW" then return end -- Mode 3 cannot change the held transform.
-    s.fixed_frame=nil -- An explicit alignment change starts a new editing plane.
-    if s.spec.orientation_mode=="local_minus_z_front" then show_status(s,"pf_rt_upright_only")
-    else
-        s.align_surface=not s.align_surface;default_surface=s.align_surface
-    end
-end
 local function get_active_rotation(s)
     if s.rotation_axis==2 then return s.tilt_offset end
     if s.rotation_axis==3 then return s.roll_offset end
@@ -454,13 +459,6 @@ local function capture_drag_frame(s)
     if geometry.dot(forward,camera_up)<0 then forward=geometry.scale(forward,-1) end
     s.drag_frame={origin=geometry.copy(s.offset),source=source,view={i=right,j=source.j,k=forward}}
 end
-local function controller_access(s)
-    return {get_offset=function() return get_drag_offset(s) end,set_offset=function(v) set_drag_offset(s,v) end,
-        get_rotation=function() return get_active_rotation(s) end,set_rotation=function(v) set_active_rotation(s,v) end,
-        confirm=confirm,toggle_collision=function() toggle_collision(s) end,
-        toggle_surface=function() toggle_surface(s) end,
-        set_state=function(state) set_state(s,state) end,close=function() close_controls(s) end}
-end
 function key_down(key)
     -- Lua input events export legacy mouse codes (337..344), but this IX-Ray
     -- build polls SDL scancodes (512+100..107). Keyboard codes stay unchanged.
@@ -489,6 +487,34 @@ local function finish_direct_drag(s)
     s.direct_key=nil
     s.direct_command=nil
     s.direct_cancelled=false
+end
+local function toggle_surface(s)
+    if s.state=="PREVIEW" then return end -- Mode 3 cannot change the held transform.
+    s.fixed_frame=nil -- An explicit alignment change starts a new editing plane.
+    if s.spec.orientation_mode=="local_minus_z_front" then show_status(s,"pf_rt_upright_only")
+    else
+        s.align_surface=not s.align_surface;default_surface=s.align_surface
+        if s.spec.orientation_mode=="wall_minus_z_front" then
+            -- A saved tilt/offset belongs to the old plane, including a previously horizontal board.
+            finish_direct_drag(s)
+            s.drag_frame=nil
+            s.offset=geometry.copy(s.spec.initial_offset)
+            s.rotation_offset,s.tilt_offset,s.roll_offset=0,0,0
+            if s.controller then
+                s.advanced_drag_key=nil
+                s.controller:Reset()
+                read_modifiers(s,s.controller)
+                s.controller.init=true
+            end
+        end
+    end
+end
+local function controller_access(s)
+    return {get_offset=function() return get_drag_offset(s) end,set_offset=function(v) set_drag_offset(s,v) end,
+        get_rotation=function() return get_active_rotation(s) end,set_rotation=function(v) set_active_rotation(s,v) end,
+        confirm=confirm,toggle_collision=function() toggle_collision(s) end,
+        toggle_surface=function() toggle_surface(s) end,
+        set_state=function(state) set_state(s,state) end,close=function() close_controls(s) end}
 end
 local function begin_direct_drag(s,key,command)
     s.direct_cursor={x=0,y=0}

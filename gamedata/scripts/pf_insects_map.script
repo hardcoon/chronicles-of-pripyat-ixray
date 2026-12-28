@@ -1,0 +1,163 @@
+-- PFI1: 44 byte header, two optional 32-bit samples per 12 x 12 m cell.
+-- Each sample packs slot+1, ground in decimetres, shoreline metres, two grass weights.
+local floor, min, max = math.floor, math.min, math.max
+local function u32(data,i)
+    local a,b,c,d=data:byte(i,i+3)
+    return a+256*b+65536*c+16777216*d
+end
+local function hash(data,i)
+    return string.format("%08x%08x",u32(data,i+4),u32(data,i))
+end
+
+function open(cfg)
+    local fs,file=getFS(),"pf_insects\\pripyat_full.bin"
+    local entry=fs:exist("$game_config$",file)
+    if not entry then return end
+    local r=r_file_as_string(entry.name)
+    if type(r)=="string" and #r==824244 and r:sub(1,4)=="PFI1" and u32(r,5)==1 and u32(r,9)==12 then
+        local x,z,w,h=u32(r,13)-4294967296,u32(r,17)-4294967296,u32(r,21),u32(r,25)
+        local a,b=hash(r,29),hash(r,37)
+        if x==-1728 and z==-1854 and w==317 and h==325 then
+            local shift=cfg.models==a and 16777216 or cfg.models==b and 268435456 or nil
+            if not shift then printf("! [pf_insects] Unknown grass models, vegetation bonus disabled") end
+            return {r=r,x=x,z=z,w=w,h=h,shift=shift}
+        end
+    end
+end
+
+local function chance(day, key, kind)
+    -- Only integer operations exact in a double. No modification of Lua's global RNG.
+    local seed=(key*457+day*7919+kind*104729)%2147483647
+    seed=(seed*48271)%2147483647
+    seed=((seed%1000003)^2+seed*16807)%2147483647
+    return seed/2147483647,((seed*48271)%2147483647)/2147483647
+end
+local function suitability(id,grass,water)
+    if id==7 then return .10+.26*grass end
+    if id==2 then return water and .58 or 0 end
+    if id==5 then return water and .26 or 0 end
+    if id==1 then return .055+.16*grass+(water and .21 or 0) end
+    if id==3 then return .009+.025*grass+(water and .017 or 0) end
+    return .025+.11*grass
+end
+
+local function push(s,queue,key,code,x,z,day,actor)
+    local slot=code%64-1
+    if slot<0 or slot>=36 then return end
+    local y=(floor(code/64)%4096)*.1-200
+    local shore=floor(code/262144)%64
+    local shift=s.map.shift
+    local grass=shift and (floor(code/shift)%16)/15 or 0
+    x,z=x+(slot%6)*2,z+floor(slot/6)*2
+    local d2=(x-actor.x)^2+(z-actor.z)^2
+    -- Kind 6 belongs to lit objects only. Bees (kind 7) use the land grid.
+    for i,k in ipairs(s.cfg.kinds) do
+        if i~=6 and k.amount>0 and d2<k.range^2 then
+            local weight=suitability(i,grass,shore<=s.cfg.shore)
+            local roll,b=chance(day,key,i)
+            if weight*k.amount>roll then
+                local height=k.low+(k.high-k.low)*b
+                local distance=math.sqrt(d2+(y+height-actor.y)^2)
+                if distance<k.range-min(.8,k.range*.1) then
+                    queue[#queue+1]={key=key,k=k,p=vector():set(x,y+height,z),ground=y,height=height,
+                        phase=b*6.283185,threshold=roll/weight,distance=distance,step=0,
+                        rank=distance*(.84+.32*b)*(i==2 and .85 or (i==7 and .90 or 1))}
+                end
+            end
+        end
+    end
+end
+function collect(s,actor,day,queue)
+    local m,radius=s.map,0
+    for i,k in ipairs(s.cfg.kinds) do
+        if i~=6 and k.amount>0 then radius=max(radius,k.range) end
+    end
+    if radius==0 then return end
+    local x,z=actor.x-m.x,actor.z-m.z
+    local start,finish=max(0,floor((x-radius)/12)),min(m.w-1,floor((x+radius)/12))
+    if start>finish then return end
+    for j=max(0,floor((z-radius)/12)),min(m.h-1,floor((z+radius)/12)) do
+        for i=start,finish do
+            local idx=45+(j*m.w+i)*8
+            local a,b=u32(m.r,idx),u32(m.r,idx+4)
+            local key=(j*m.w+i)*2+1
+            if a~=0 then push(s,queue,key,a,m.x+i*12,m.z+j*12,day,actor) end
+            if b~=0 then push(s,queue,key+1,b,m.x+i*12,m.z+j*12,day,actor) end
+        end
+    end
+end
+
+local function lit(o)
+    if not o then return end
+    local light
+    if o:section()=="lights_hanging_lamp" then light=o:get_hanging_lamp()
+    else light=o:get_campfire() end
+    return light and light:is_on()
+end
+function lights(s,actor,day,queue)
+    local k=s.cfg.kinds[6]
+    if k.amount<=0 then return end
+    nearest.set(k.range,actor)
+    for i=0,nearest.size()-1 do
+        local obj=nearest.get(i)
+        if lit(obj) then
+            local id=obj:id()
+            local a,b=chance(day,id,6)
+            if a<k.amount then
+                local origin=obj:position()
+                local p=vector():set(origin)
+                local lamp=obj:section()=="lights_hanging_lamp"
+                local height=k.low+b*(k.high-k.low)
+                if lamp then
+                    p.y=p.y-height
+                else
+                    -- Keep the whole orbit, including the scatter animation, outside the fire.
+                    local turn=6.283185*((b*31.7)%1)
+                    local side=k.gap+.60
+                    p.x,p.z=p.x+side*math.cos(turn),p.z+side*math.sin(turn)
+                    p.y=p.y+k.lift+height
+                end
+                local d=p:distance_to(actor)
+                if d<k.range then
+                    queue[#queue+1]={key=-id-1,k=k,p=p,phase=b*6.283185,threshold=a,source=id,
+                        source_name=obj:name(),fire=not lamp and origin or nil,distance=d,rank=d*.72,step=2}
+                end
+            end
+        end
+    end
+end
+function still_lit(g)
+    local o=level.object_by_id(g.source)
+    return o and o:name()==g.source_name and lit(o)
+end
+function order(a,b)
+    if a.rank==b.rank then return a.key<b.key end
+    return a.rank<b.rank
+end
+function eligible(s,g,actor,now)
+    local distance=g.p:distance_to(actor)
+    if g.k.amount<=g.threshold or (s.cool[g.key] or 0)>now or distance>=g.k.range then return false end
+    local n,near=0,0
+    local same,far
+    local close=distance<=(g.k.id==3 and 25 or 12)
+    for _,other in ipairs(s.groups) do
+        if other.key==g.key then return false end
+        if not g.source and not other.source and g.p:distance_to(other.p)<s.cfg.spacing then return false end
+        -- On a walk a distant site may otherwise monopolise its slot for 100 m.
+        -- Require a substantial distance advantage. Never interrupt a sound or light source.
+        if close and not other.leave and not other.source and not other.voice
+            and other.distance>math.max(15,distance*1.7+4) then
+            if other.k==g.k and (not same or other.distance>same.distance) then same=other end
+            if other.k.id~=3 and (not far or other.distance>far.distance) then far=other end
+        end
+        if other.k==g.k then
+            n=n+1
+            if g.k.id==3 and other.distance<g.k.far then near=near+1 end
+        end
+    end
+    -- Reserve some slots for distant glints only if the scan actually found distant sites.
+    if g.k.id==3 and g.k.limit>1 and s.far and distance<g.k.far and near>=math.ceil(g.k.limit*.66) then return false end
+    if n>=g.k.limit then return same~=nil,same end
+    if #s.groups>=s.cfg.limit then return far~=nil,far end
+    return true
+end

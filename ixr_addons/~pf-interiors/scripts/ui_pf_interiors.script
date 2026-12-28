@@ -5,11 +5,92 @@ local files=pf_interiors_files
 local world=pf_interiors_world
 local codec=pf_interiors_codec
 class "pf_interiors_dialog" (CUIScriptWnd)
-function pf_interiors_dialog:__init() super()
+local function container(xml,owner)
+    local root=CUIWindow()
+    xml:InitWindow("main",0,root)
+    root:SetAutoDelete(true);owner:AttachChild(root)
+    return root
+end
+function pf_interiors_dialog:add_icon(button,key)
+    local icon=self.xml:InitStatic("main:action_icon",button)
+    local trash=key=="delete"
+    icon:InitTexture(trash and "pf_interiors_trash_icon" or "pf_int_ico_"..key)
+    icon:SetWndPos(vector2():set(9,(button:GetHeight()-16)/2))
+    if not trash then icon:SetTextureColor(GetARGB(255,195,186,164)) end
+    icon:Enable(false)
+    return self.keep(icon,{child=true})
+end
+-- IX-Ray positions scroll_v once, at InitListBox. Keep that width and anchor
+-- its right edge to the scaled frame, which also bounds mouse input.
+function pf_interiors_dialog:make_list(path,parent)
+    local frame=self.keep(self.xml:InitFrame(path..":list_frame",parent))
+    local list=self.xml:InitListBox(path..":list",frame)
+    self.list_frames[list]=frame
+    return list
+end
+function pf_interiors_dialog:list_bounds(list,count)
+    local left=list:GetWidth()-self.list_frames[list]:GetWidth()
+    return left,list:GetWidth()-(count>6 and 6 or 0)
+end
+function pf_interiors_dialog:select_row(list,index,count)
+    list:SetSelectedIndex(index)
+    -- SetSelectedIndex alone does not scroll to the item.
+    list:SetScrollPos(math.max(0,math.min(index-2,count-6))*52)
+end
+function pf_interiors_dialog:build_tabs()
+    local xml=self.xml
+    for _,key in ipairs({"shade","top","bottom","left","right"}) do
+        local rule=self.keep(xml:InitStatic("main:nav_"..key,self))
+        rule:Enable(false)
+        rule:SetTextureColor(key=="shade" and GetARGB(55,0,0,0) or GetARGB(255,87,79,64))
+    end
+    self.nav=self.keep(xml:InitTab("main:navigation",self))
+    self.tabs={}
+    for _,key in ipairs({"files","nearby","light"}) do
+        local button=self.keep(self.nav:GetButtonById(key),{child=true})
+        local label=xml:InitTextWnd("main:tab_label",button)
+        local icon=xml:InitStatic("main:tab_icon",button)
+        local line=xml:InitStatic("main:tab_line",button)
+        label:SetText(tr("pf_int_tab_"..key))
+        icon:InitTexture("pf_int_ico_"..key)
+        line:SetTextureColor(GetARGB(255,236,170,54))
+        label:Enable(false);icon:Enable(false);line:Enable(false)
+        self.tabs[key]={button=button,label=label,icon=icon,line=line}
+    end
+    self:Register(self.nav,"navigation")
+    self:AddCallback("navigation",ui_events.TAB_CHANGED,function()
+        self:guard(function() self:switch_tab(self.nav:GetActiveId()) end)
+    end,self)
+end
+function pf_interiors_dialog:fit_tabs(kx)
+    for _,tab in pairs(self.tabs) do
+        local width=tab.button:GetWidth()
+        tab.line:SetWidth(width)
+        tab.label:AdjustWidthToText()
+        local x=(width-tab.label:GetWidth()-28*kx)/2
+        tab.icon:SetWidth(20*kx)
+        tab.icon:SetWndPos(vector2():set(x,8))
+        tab.label:SetWndPos(vector2():set(x+28*kx,0))
+    end
+end
+function pf_interiors_dialog:paint_tabs()
+    local enabled=self.nav:IsEnabled()
+    for key,tab in pairs(self.tabs) do
+        local selected=key==self.tab
+        local state=selected and "active" or enabled and tab.button:IsCursorOverWindow() and "hover" or "idle"
+        if state~=tab.state then
+            tab.state=state
+            local color=selected and GetARGB(255,239,175,59) or state=="hover" and GetARGB(255,233,213,167) or GetARGB(255,205,197,178)
+            tab.icon:SetTextureColor(color);tab.label:SetTextColor(color)
+            tab.line:Show(selected)
+        end
+    end
+end
+function pf_interiors_dialog:__init(tab,focus) super()
     pf_interiors.report("UI: constructor")
     self.actor_id=db.actor:id();self.level_name=level.name()
     self:SetWindowName("pf_interiors")
-    self.buttons={};self.rects={};self.popup_windows={};self.collision_windows={}
+    self.buttons={};self.rects={};self.popup_windows={};self.collision_windows={};self.list_frames={}
     self.popup_mode=nil;self.layouts={};self.rows={};self.selected=nil
     pf_interiors.report("UI: XML")
     local xml=CScriptXmlInit();xml:ParseFile("ui_pf_interiors.xml");xml:InitWindow("main",0,self)
@@ -22,20 +103,22 @@ function pf_interiors_dialog:__init() super()
         return window
     end
     self.keep=keep
-    self.panel=keep(xml:InitFrame("main:background",self),{main=true,grow=true})
-    keep(xml:InitFrame("main:list_frame",self),{main=true,grow=true}):Enable(false)
-    for _,name in ipairs({"header_rule","footer_rule"}) do
-        keep(xml:InitStatic("main:"..name,self),{main=true,footer=name=="footer_rule"}):Enable(false)
-    end
-    keep(xml:InitTextWnd("main:title",self),{main=true})
-    self.hint=keep(xml:InitTextWnd("main:close_hint",self),{main=true})
-    self.empty=keep(xml:InitTextWnd("main:empty",self),{main=true})
+    keep(xml:InitFrame("main:background",self)):Enable(false)
+    keep(xml:InitTextWnd("main:title",self))
+    self.hint=keep(xml:InitTextWnd("main:close_hint",self))
+    self.hint:SetText(tr("pf_interiors_key_hint",pf_interiors.key_label()))
     self.row_font=xml:InitTextWnd("main:row_font",self);self.row_font:Show(false)
-    self.status=keep(xml:InitTextWnd("main:status",self),{main=true,footer=true})
-    self.storage_path=keep(xml:InitTextWnd("main:storage_path",self),{main=true,footer=true})
+    self.pages={files=container(xml,self),nearby=container(xml,self),light=container(xml,self)}
+    local layouts=self.pages.files
+    self.list=self:make_list("main",layouts)
+    for _,root in ipairs({layouts,self.pages.nearby}) do
+        keep(xml:InitStatic("main:footer_rule",root)):Enable(false)
+    end
+    self.empty=keep(xml:InitTextWnd("main:empty",layouts))
+    self.status=keep(xml:InitTextWnd("main:status",layouts))
+    self.storage_path=keep(xml:InitTextWnd("main:storage_path",layouts))
     self.storage_path:SetEllipsis(true)
     self.storage_path:SetText(files.display_directory() or "")
-    self.list=keep(xml:InitListBox("main:list",self),{main=true,grow=true})
     pf_interiors.report("UI: main controls")
     self:Register(self.list,"layouts")
     self:AddCallback("layouts",ui_events.LIST_ITEM_CLICKED,self.select,self)
@@ -45,7 +128,8 @@ function pf_interiors_dialog:__init() super()
         import=function() self:start_file_dialog("import") end,
         export=function() self:start_file_dialog("export") end}
     for name,fn in pairs(callbacks) do
-        local button=keep(xml:Init3tButton("main:"..name,self),{main=true,footer=name~="close"})
+        local button=keep(xml:Init3tButton("main:"..name,name=="close" and self or layouts))
+        if name~="close" then self:add_icon(button,name=="save_current" and "save" or name) end
         self.buttons[name]=button;self:Register(button,name)
         self:AddCallback(name,ui_events.BUTTON_CLICKED,function() self:guard(fn) end,self)
     end
@@ -56,6 +140,12 @@ function pf_interiors_dialog:__init() super()
         self:AddCallback("row_"..name,ui_events.BUTTON_CLICKED,function() self:guard(fn) end,self)
     end
     keep(xml:InitStatic("main:close_icon",self.buttons.close),{child=true}):Enable(false)
+    self.nearby=ui_pf_interior_nearby.create(self,self.pages.nearby)
+    self.light=ui_pf_light_control.create_page(self,self.pages.light)
+    for key,button in pairs(self.light.buttons) do
+        self:add_icon(button,(key:gsub("^lights_","")))
+    end
+    self:build_tabs()
     local function group(prefix,names,target)
         for _,name in ipairs(names) do
             local wnd=keep(xml:InitTextWnd(prefix..":"..name,self),{popup=prefix=="popup",popup_footer=name=="hint"})
@@ -69,13 +159,21 @@ function pf_interiors_dialog:__init() super()
         local rule=keep(xml:InitStatic("popup:"..name,self),{popup=true,popup_footer=name=="footer_rule"});rule:Enable(false)
         self.popup_windows[#self.popup_windows+1]=rule
     end
-    group("popup",{"title","name_caption","radius_caption","meters","hint","message"},self.popup_windows)
+    group("popup",{"title","name_caption","radius_caption","meters","count","minimum","maximum","hint","message"},self.popup_windows)
     self.name_background=keep(xml:InitFrame("popup:name_background",self),{popup=true});self.name_background:Enable(false)
     self.radius_background=keep(xml:InitFrame("popup:radius_background",self),{popup=true});self.radius_background:Enable(false)
     self.popup_windows[#self.popup_windows+1]=self.name_background;self.popup_windows[#self.popup_windows+1]=self.radius_background
     self.name_edit=keep(xml:InitEditBox("popup:name",self),{popup=true});self.popup_windows[#self.popup_windows+1]=self.name_edit
     self.radius_edit=keep(xml:InitEditBox("popup:radius",self),{popup=true});self.popup_windows[#self.popup_windows+1]=self.radius_edit
     self:Register(self.name_edit,"interior_name");self:Register(self.radius_edit,"interior_radius")
+    self.radius_track=keep(xml:InitTrackBar("popup:radius_track",self),{popup=true,track=true})
+    self.popup_windows[#self.popup_windows+1]=self.radius_track
+    self.radius_limit=pf_interiors.settings.maximum_radius
+    self.radius_track:SetOptIBounds(0,math.ceil(self.radius_limit))
+    self.popup_minimum:SetText(tr("pf_int_meters","0"))
+    self.popup_maximum:SetText(tr("pf_int_meters",string.format("%.9g",self.radius_limit)))
+    self:Register(self.radius_track,"interior_radius_track")
+    self:AddCallback("interior_radius_track",ui_events.BUTTON_CLICKED,self.on_radius_changed,self)
     pf_interiors.report("UI: edit boxes ready")
     for _,name in ipairs({"confirm","cancel"}) do
         local button=keep(xml:Init3tButton("popup:"..name,self),{popup=true,popup_footer=true});self.popup_windows[#self.popup_windows+1]=button
@@ -101,49 +199,90 @@ function pf_interiors_dialog:__init() super()
         end,self)
     end
     pf_interiors.report("UI: populate")
-    self:hide_popup();self:fit_aspect();self:reload()
+    self:hide_popup()
+    self:switch_tab(tab or "files",focus)
     pf_interiors.report("UI: ready")
+end
+function pf_interiors_dialog:switch_tab(key,focus)
+    if not self.pages[key] or self.tab==key or self.popup_mode or files.busy() then return end
+    self.tab=key
+    self.nav:SetActiveTab(key)
+    for name,page in pairs(self.pages) do
+        local visible=name==key
+        page:Show(visible);page:Enable(visible)
+    end
+    self:paint_tabs()
+    if key=="files" and not self.loaded_files then
+        self:reload();self.loaded_files=true
+    elseif key=="nearby" then self.nearby:refresh(focus)
+    elseif key=="light" and not self.light.draft then self.light:Open() end
+    self:enable_main()
 end
 function pf_interiors_dialog:guard(fn)
     local ok,err=pcall(fn)
     if not ok then
-        if SemiLog then SemiLog("[pf_interiors] UI action failed: "..tostring(err)) end
+        pf_interiors.report("UI action failed: "..tostring(err))
         self:hide_popup();self:set_status("pf_interiors_world_error")
     end
 end
 function pf_interiors_dialog:set_status(id,argument)
-    self.status:SetText(tr(id,argument))
+    local status=self.tab=="nearby" and self.nearby.status or self.tab=="light" and self.light.status or self.status
+    status:SetText(tr(id,argument))
 end
 function pf_interiors_dialog:fit_aspect()
     local screen=device()
     local width=math.max(1,tonumber(screen.width) or 1024)
     local height=math.max(1,tonumber(screen.height) or 768)
     local kx=(4/3)/(width/height)
-    local visible=math.max(1,math.min(6,#self.layouts))
-    local mode=self.popup_mode or "save"
-    local popup_delta=mode=="rename" and -42 or (mode=="delete" or mode=="remove") and -26 or 0
-    if kx==self.kx and visible==self.visible_rows and popup_delta==self.popup_delta then return end
+    local mode=self.popup_mode
+    if mode=="nearby_delete" then mode="delete" end
+    local popup_delta=mode=="save" and 58 or mode=="rename" and -42 or (mode=="delete" or mode=="remove") and -26 or 0
+    if kx==self.kx and popup_delta==self.popup_delta then return end
     local resized=kx~=self.kx
-    local delta=(visible-2)*52
     for _,rect in ipairs(self.rects) do
         local x=rect.child and rect.x*kx or 512+(rect.x-512)*kx
         local y,h=rect.y,rect.h
-        if rect.main then y=y-delta/2+(rect.footer and delta or 0);h=h+(rect.grow and delta or 0) end
+        local w=rect.w
+        -- The settings dialog has a 536-unit content area. Fit it to 672 here.
+        if rect.light then
+            x=512+(rect.x-512)*kx*672/536
+            w=w*672/536
+            if rect.y>=546 then y=y+6 end
+        end
         if rect.popup then y=y-popup_delta/2+(rect.popup_footer and popup_delta or 0);h=h+(rect.popup_grow and popup_delta or 0) end
         rect.window:SetWndPos(vector2():set(x,y))
-        rect.window:SetWidth(rect.w*kx);rect.window:SetHeight(h)
+        rect.window:SetWidth(w*kx);rect.window:SetHeight(h)
+        -- CUITrackBar::SetWidth only resizes the background states. Set the
+        -- input area too, then update the thumb if a draft is already open.
+        if rect.track and resized then
+            rect.window:SetWndSize(vector2():set(w*kx,h))
+            if (rect.light and self.light.draft) or (rect.popup and mode=="save") then
+                rect.window:SetIValue(rect.window:GetIValue())
+            end
+        end
     end
-    self.kx=kx;self.visible_rows=visible;self.popup_delta=popup_delta
+    self.kx=kx;self.popup_delta=popup_delta
+    if resized then
+        self:fit_tabs(kx)
+        for list,frame in pairs(self.list_frames) do
+            list:SetWndPos(vector2():set(frame:GetWidth()-list:GetWidth(),0))
+        end
+    end
+    self.light:Fit()
+    if resized and #self.nearby.items>0 then self.nearby:draw_list(self.nearby.selected and self.nearby.selected.id) end
     if resized and #self.rows>0 then self:reload(self.selected and self.selected.file_id) end
 end
 function pf_interiors_dialog:reload(prefer)
+    local ready,err=files.init()
+    self.file_error=err
+    if not ready then self.empty:SetText(tr(err));self:enable_main();return end
     self.layouts,self.invalid=files.list();self.rows={};self.list:RemoveAll();self.selected=nil
     self:fit_aspect()
     local selected=0
     -- Match our six-unit scrollbar profile only when the six-row viewport
     -- overflows. Set every row explicitly: native insertion uses a pad size
     -- which is not recalculated until Update and can give mixed row widths.
-    local row_width=self.list:GetWidth()-(#self.layouts>6 and 6 or 0)
+    local left,row_width=self:list_bounds(self.list,#self.layouts)
     for index,layout in ipairs(self.layouts) do
         -- MsgChain lets a row select itself and then forwards the click to its
         -- child buttons; a plain list item consumes the click before children.
@@ -160,7 +299,8 @@ function pf_interiors_dialog:reload(prefer)
         title:SetAutoDelete(false)
         item:DetachChild(title)
         local highlight=self.xml:InitFrame("row:selection",item)
-        highlight:SetWidth(item:GetWidth());highlight:Enable(false);highlight:Show(false)
+        highlight:SetWndPos(vector2():set(left,0));highlight:SetWidth(row_width-left)
+        highlight:Enable(false);highlight:Show(false)
         item:AttachChild(title)
         title:SetAutoDelete(true)
         local controls={};local right=item:GetWidth()-8*self.kx
@@ -177,16 +317,16 @@ function pf_interiors_dialog:reload(prefer)
             right=right-gap*self.kx
         end
         local padding=10*self.kx
-        local width=math.max(40,right-2*padding)
-        title:SetWndPos(vector2():set(padding,3));title:SetWidth(width);title:SetHeight(22)
+        local width=math.max(40,right-left-2*padding)
+        title:SetWndPos(vector2():set(left+padding,3));title:SetWidth(width);title:SetHeight(22)
         title:SetEllipsis(true)
         local count=item:AddTextField(tr("pf_interiors_item_count",#layout.objects),width)
-        count:SetWndPos(vector2():set(padding,28));count:SetHeight(18)
+        count:SetWndPos(vector2():set(left+padding,28));count:SetHeight(18)
         count:SetFont(self.status:GetFont());count:SetTextColor(GetARGB(255,150,145,133))
         self.rows[index]={item=item,highlight=highlight,title=title,count=count,buttons=controls}
         if layout.file_id==prefer then selected=index-1 end
     end
-    if #self.layouts>0 then self.list:SetSelectedIndex(selected) end
+    if #self.layouts>0 then self:select_row(self.list,selected,#self.layouts) end
     self:select()
     if self.invalid>0 then self:set_status("pf_interiors_invalid_local",self.invalid) end
 end
@@ -201,11 +341,13 @@ function pf_interiors_dialog:select()
         row.count:SetTextColor(selected and GetARGB(255,177,169,146) or GetARGB(255,150,145,133))
     end
     self.empty:Show(#self.layouts==0)
-    self.hint:SetText(string.format(tr("pf_interiors_key_hint"),pf_interiors.key_label()))
     self:enable_main()
 end
 function pf_interiors_dialog:enable_main()
     local enabled=not self.popup_mode and not files.busy()
+    self.nav:Enable(enabled)
+    self.nearby:set_enabled(enabled)
+    enabled=enabled and self.tab=="files" and self.file_error==nil
     self.list:Enable(enabled)
     for _,row in ipairs(self.rows) do for _,button in pairs(row.buttons) do button:Enable(enabled) end end
     for name,button in pairs(self.buttons) do
@@ -214,46 +356,97 @@ function pf_interiors_dialog:enable_main()
     end
 end
 function pf_interiors_dialog:hide_popup()
-    self.popup_mode=nil
+    self.popup_mode=nil;self.delete_target=nil
+    self.capture_preview=nil
     self.shade:Show(false)
     for _,wnd in ipairs(self.popup_windows) do wnd:Show(false) end
     for _,wnd in ipairs(self.collision_windows) do wnd:Show(false) end
     self:fit_aspect()
     self:enable_main()
 end
+function pf_interiors_dialog:on_radius_changed()
+    if self.popup_mode~="save" then return end
+    local value=math.min(self.radius_limit,self.radius_track:GetIValue())
+    self.radius_edit:SetText(string.format("%.9g",value))
+    self:update_radius()
+end
+function pf_interiors_dialog:update_radius()
+    local preview=self.capture_preview
+    local text=self.radius_edit:GetText() or ""
+    if text==preview.text then return preview.valid_radius end
+    preview.text=text
+    local radius=tonumber((text:gsub(",",".")))
+    local valid=codec.finite(radius,self.radius_limit) and radius>=0
+    local count,problem
+    if valid then
+        -- Keep decimal input exact for counting and saving. Only the thumb
+        -- snaps to a whole metre, with a final stop for a fractional limit.
+        local tick=radius==self.radius_limit and math.ceil(radius) or math.floor(radius+.5)
+        if self.radius_track:GetIValue()~=tick then self.radius_track:SetIValue(tick) end
+        count=world.capture_count(preview.distances,radius)
+    end
+    if not valid or radius<1 then
+        problem=tr("pf_int_radius_range",string.format("%.9g",self.radius_limit))
+    elseif count==0 then
+        problem=tr("pf_interiors_empty_radius")
+    elseif count>pf_interiors.settings.maximum_objects then
+        problem=tr("pf_interiors_too_many")
+    end
+    self.popup_count:SetText(count and tr("pf_int_capture_count",count) or "-")
+    self.popup_hint:SetText(problem or tr("pf_interiors_remember_radius"))
+    self.popup_hint:SetTextColor(problem and GetARGB(255,230,174,70) or GetARGB(255,150,147,135))
+    self.popup_confirm:Enable(not problem)
+    preview.valid_radius=not problem and radius or nil
+    return preview.valid_radius
+end
 function pf_interiors_dialog:open_popup(mode,message)
-    if mode~="save" and not self.selected then return end
+    local nearby=mode=="nearby_delete"
+    if nearby then
+        if not self.nearby.selected or self.tab~="nearby" then return end
+    elseif mode~="save" and not self.selected then return end
     self:hide_popup();self.popup_mode=mode;self.shade:Show(true)
     for _,wnd in ipairs(self.popup_windows) do wnd:Show(true) end
-    self.popup_title:SetText(tr("pf_interiors_popup_"..mode))
+    if nearby then self.delete_target=self.nearby.selected end
+    self.popup_title:SetText(tr(nearby and "pf_int_popup_delete" or "pf_interiors_popup_"..mode))
     self.popup_message:SetText(message or (mode=="delete" and tr("pf_interiors_delete_confirm") or ""))
-    self.popup_hint:SetText(mode=="save" and tr("pf_interiors_remember_radius") or "")
-    self.popup_confirm:SetText(tr(mode=="save" and "ui_mm_save" or mode=="rename" and "pf_interiors_rename" or mode=="delete" and "ui_mm_delete" or "pf_interiors_remove"))
+    self.popup_hint:SetText("")
+    self.popup_hint:SetTextColor(GetARGB(255,150,147,135))
+    self.popup_confirm:Enable(true)
+    self.popup_confirm:SetText(tr(mode=="save" and "ui_mm_save" or mode=="rename" and "pf_interiors_rename" or (mode=="delete" or nearby) and "ui_mm_delete" or "pf_interiors_remove"))
     self.popup_cancel:SetText(tr("ui_mm_cancel"))
     local edit=mode=="save" or mode=="rename"
     self.name_edit:Show(edit);self.popup_name_caption:Show(edit)
     self.name_background:Show(edit);self.radius_background:Show(mode=="save")
     self.radius_edit:Show(mode=="save");self.popup_radius_caption:Show(mode=="save");self.popup_meters:Show(mode=="save")
+    self.radius_track:Show(mode=="save");self.popup_count:Show(mode=="save")
+    self.popup_minimum:Show(mode=="save");self.popup_maximum:Show(mode=="save")
     if edit then self.name_edit:SetText(mode=="rename" and self.selected.name or tr("pf_interiors_default_name")) end
     if mode=="save" then
-        local radius=math.min(pf_interiors.settings.maximum_radius,files.radius(pf_interiors.settings.default_radius))
+        local distances,err=world.capture_distances()
+        if not distances then self:hide_popup();self:set_status(err);return end
+        self.capture_preview={distances=distances}
+        local radius=math.min(self.radius_limit,files.radius(pf_interiors.settings.default_radius))
         self.radius_edit:SetText(string.format("%.9g",radius))
+        self:update_radius()
     end
     self:fit_aspect()
     self:enable_main()
 end
 function pf_interiors_dialog:confirm_popup()
     local mode=self.popup_mode
-    if mode=="save" then
+    if mode=="nearby_delete" then
+        local target=self.delete_target
+        self:hide_popup();self.nearby:act("delete",target)
+    elseif mode=="save" then
         local name=codec.name(self.name_edit:GetText())
-        local radius_text=(self.radius_edit:GetText() or ""):gsub(",",".")
-        local radius=tonumber(radius_text)
-        if not name or not codec.finite(radius,pf_interiors.settings.maximum_radius) or radius<1 then self.popup_hint:SetText(tr("pf_interiors_bad_input"));return end
-        files.save_radius(radius)
+        local radius=self:update_radius()
+        if not radius then return end
+        if not name then self.popup_hint:SetText(tr("pf_interiors_bad_name"));return end
         local layout,err=world.capture(name,radius)
         if not layout then self:hide_popup();self:set_status(err);return end
         local id,problem=files.store(layout)
         if not id then self:hide_popup();self:set_status(problem);return end
+        files.save_radius(radius)
         self:hide_popup();self:reload(id);self:set_status("pf_interiors_saved",#layout.objects)
     elseif mode=="rename" then
         local name=codec.name(self.name_edit:GetText())
@@ -312,6 +505,9 @@ function pf_interiors_dialog:Update()
     CUIScriptWnd.Update(self)
     if not db.actor or not db.actor:alive() or db.actor:id()~=self.actor_id or level.name()~=self.level_name then self:Close();return end
     self:fit_aspect()
+    self:paint_tabs()
+    if self.popup_mode=="save" then self:update_radius() end
+    if self.tab=="light" then self.light:RefreshAvailability() end
     local result=files.poll()
     if result then
         if result.status=="error" then self:set_status(result.error)
@@ -357,16 +553,15 @@ function pf_interiors_dialog:Close()
 end
 function force_close() if active then active:Close() end end
 function is_active() return active~=nil end
-function open(from_key)
+function open(from_key,tab)
     if active then return true end
     if level.main_input_receiver() then return false end
-    local ok,err=files.init()
-    if not ok then
-        db.actor:give_game_news(game.translate_string("st_tip"),tr(err),"pf_news_item_received",0,4000)
-        return false
-    end
-    active=pf_interiors_dialog();active.opening_key_pending=from_key==true
-    pf_interiors.report("UI: ShowDialog");active:ShowDialog(true)
+    -- Home during a highlight returns directly to that piece, even in a long list.
+    local focus=pf_interiors_marker.reset()
+    if from_key and focus and not tab then tab="nearby" else focus=nil end
+    local dialog=pf_interiors_dialog(tab,focus);dialog.opening_key_pending=from_key==true
+    pf_interiors.report("UI: ShowDialog");dialog:ShowDialog(true)
+    active=dialog
     pf_interiors.report("UI: shown")
     return true
 end

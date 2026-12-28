@@ -4156,6 +4156,7 @@ function impl.deplete_slot(slot)
 end
 
 function impl.retire_empty_slot(slot)
+	if impl.pending_paq_item(slot) then return false end
 	if impl.story_document_pending_in_slot(slot) then return false end
 	-- A failed supplemental spawn remains owed to this searched cache.
 	if slot and slot.state and slot.state.ordinary_detector_pending then return false end
@@ -4191,6 +4192,7 @@ function impl.reconcile_legacy_box_state(slot, box)
 	-- An undelivered story document is still owed even when ordinary loot
 	-- has already left this box. Other supplemental rewards above keep working.
 	if impl.story_document_pending_in_slot(slot) then return box end
+	if slot.state.paq_token and not impl.has_items(box) and impl.pending_paq_item(slot) then return box end
 	if slot.state.depleted then
 		if impl.has_items(box) then
 			-- Repair saves made by a broken detector version which committed the
@@ -4921,6 +4923,109 @@ function grant_hint(tier, message, silent)
 	if #eligible == 0 then return false end
 	local slot = eligible[math.random(1, #eligible)]
 	return impl.reveal_hint_slot(slot, message, silent)
+end
+
+-- An accepted A-Life job reveals an ordinary stash. The pending item is
+-- outside the loot manifest: only an actual opening can fulfil the request.
+-- Keep the receipt until the quest acknowledges it, even if Take All already
+-- retired the box and its slot has rotated before the next quest update.
+function impl.paq_request(ref)
+	if type(ref) ~= "table" then return end
+	local hints = impl.get_persistent_state().paq_hints
+	local entry = hints and hints[ref.token]
+	if entry and ref.slot_index == entry.slot_index and ref.point_id == entry.point_id then
+		return entry
+	end
+end
+
+function paq_hint_info(ref)
+	local entry = impl.paq_request(ref)
+	if not entry then return nil end
+	local slot = slots[entry.slot_index]
+	local same = slot and slot.point and slot.point.id == entry.point_id and
+		not slot.state.depleted and slot.state.paq_token == ref.token
+	-- The fixed point is known even before the box gets a physical ALife ID.
+	local p = same and slot.point.position
+	local item = entry.item
+	return {token=ref.token, slot_index=entry.slot_index, point_id=entry.point_id,
+		tier=entry.tier, box_id=same and slot.id or nil,
+		position=p and {x=p[1], y=p[2], z=p[3]} or nil,
+		item=item and {id=item.id, name=item.name, section=item.section} or nil}
+end
+
+function release_paq_hint(ref)
+	local entry = impl.paq_request(ref)
+	if not entry then return false end
+	local saved = impl.get_persistent_state()
+	local state = saved.slots[entry.slot_index]
+	if state and state.paq_token == ref.token then state.paq_token = nil end
+	saved.paq_hints[ref.token] = nil
+	return true
+end
+
+function grant_paq_hint(token, owner_id, owner_name, section)
+	if not SYSTEM_ENABLED or not db.actor or level.name() ~= LEVEL_NAME then return nil end
+	if type(token) ~= "string" or not token:match("^pf_paq_%d+_%d+$") then return nil end
+	if section ~= "pf_paq_stash_pda" and section ~= "pf_paq_stash_usb_flash" and
+		section ~= "pf_paq_stash_docs" and section ~= "pf_paq_stash_case" then return nil end
+	local owner = owner_id and alife():object(owner_id, true)
+	if not owner or owner:name() ~= owner_name or not owner:alive() or
+		not system_ini():section_exist(section) then return nil end
+	if #slots == 0 then impl.initialize_slots() end
+	local saved = impl.get_persistent_state()
+	local entry = saved.paq_hints and saved.paq_hints[token]
+	if entry then
+		if entry.owner_id ~= owner_id or entry.owner_name ~= owner_name or
+			entry.section ~= section then return nil end
+		return paq_hint_info(entry)
+	end
+	local roll = impl.deterministic_pda_roll(saved.loot_seed, token, "pf_paq_tier_v1")
+	local tier = roll % 100 < 3 and "cyan" or "green"
+	local point_roll = impl.deterministic_pda_roll(saved.loot_seed, token, "pf_paq_point_v1")
+	local eligible = impl.collect_or_allocate_hint_slots(tier, nil, point_roll)
+	local slot = impl.deterministic_slot(eligible, point_roll)
+	if not slot or not slot.point then return nil end
+	entry = {token=token, slot_index=slot.index, point_id=slot.point.id, tier=tier,
+		owner_id=owner_id, owner_name=owner_name, owner_section=owner:section_name(), section=section}
+	saved.paq_hints = saved.paq_hints or {}
+	saved.paq_hints[token] = entry
+	slot.state.paq_token = token
+	local ok, revealed = pcall(impl.reveal_hint_slot, slot, nil, true)
+	if not ok then printf("[PF STASH] delayed A-Life hint %s: %s", token, tostring(revealed)) end
+	if not (slot.state.hinted and slot.state.discovered) then
+		release_paq_hint(entry)
+		return nil
+	end
+	return paq_hint_info(entry)
+end
+
+function impl.pending_paq_item(slot)
+	local token = slot and slot.state and slot.state.paq_token
+	if not token then return end
+	local hints = impl.get_persistent_state().paq_hints
+	local entry = hints and hints[token]
+	if entry and entry.slot_index == slot.index and entry.point_id == slot.point.id and not entry.item then
+		local owner = alife():object(entry.owner_id, true)
+		if owner and owner:name() == entry.owner_name and owner:section_name() == entry.owner_section
+			and owner:alive() then return entry end
+	end
+	slot.state.paq_token = nil
+end
+
+function impl.open_paq_stash(slot, box)
+	local entry = impl.pending_paq_item(slot)
+	if not entry then return end
+	local ids = {}
+	local ok, spawned = pcall(impl.spawn_item, entry, box.id, ids)
+	local item = ok and spawned and ids[1] and alife():object(ids[1], true)
+	if not item then
+		impl.rollback_spawned_items(ids)
+		printf("[PF STASH] A-Life item pending on next opening: %s", entry.token)
+		return
+	end
+	entry.item = {id=item.id, name=item:name(), section=entry.section}
+	slot.state.paq_token = nil
+	slot.spawned_at = time_global()
 end
 
 -- A wounded NPC promises a concrete existing coordinate before receiving a kit.
@@ -5702,7 +5807,10 @@ function on_inventory_box_open(box)
 	if not slot then return false end
 	local server_box = alife():object(box:id(), true)
 	local prepared = server_box and impl.prepare_stash_search(slot, server_box) or false
-	if prepared then impl.queue_empty_slot_check(slot) end
+	if prepared then
+		if slot.state.paq_token then impl.open_paq_stash(slot, server_box) end
+		impl.queue_empty_slot_check(slot)
+	end
 	return prepared
 end
 

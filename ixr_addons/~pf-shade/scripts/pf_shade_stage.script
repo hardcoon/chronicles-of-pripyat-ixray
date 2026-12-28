@@ -1,0 +1,521 @@
+-- Client resources belong to one level only. Never put them into the save.
+local r={sounds={}}
+local camera_id,dark_id,rise_id=105361,105364,105365
+-- Positional one-shots use X-Ray's min/max radius. Only the two close
+-- player reactions and the synchronised capture play in camera space.
+local sounds={
+    heel={"heela","heelb","heelc",gain=.88,near=11,far=50},
+    palm={"palma","palmb","palmc",gain=.82,near=9,far=45},
+    turn={"turn",gain=.71,near=5,far=33},
+    first={"breatha",gain=.76,near=1.8,far=9},
+    second={"breathb",gain=.56,near=1.8,far=9},
+    cry={"cry",gain=.84,near=14,far=60},
+    last={"lasta","lastb",gain=1,near=10,far=28},
+    chuff={"chuffa","chuffb",gain=.48,near=4,far=27},
+    stall={"stall",gain=.62,near=3,far=18},
+    scratch={"scratch",gain=.80,near=3,far=18},
+    claw={"car_claw",gain=.76,near=3,far=18},
+    cabin_first={"breatha",gain=1,near=2.2,far=9},
+    cabin_second={"breathb",gain=.94,near=2.2,far=9},
+    pull={"pull",gain=.75,near=3,far=18},
+    grab={"grab",gain=.76},
+    hit={"head_blow",gain=.47,base="pf_skad"},
+    stun={"stun",gain=.46}
+}
+
+function sound(key,pos)
+    local cue=sounds[key]
+    if not cue then return end
+    r.round=r.round or {}
+    local index=key=="last" and math.random(1,#cue) or (r.round[key] or 0)%#cue+1
+    r.round[key]=index
+    local name=cue[index]
+    local snd=r.sounds[name]
+    if snd==nil then
+        local path=(cue.base or "pf_shade").."\\"..name
+        snd=getFS():exist("$game_sounds$",path..".ogg") and sound_object(path) or false
+        r.sounds[name]=snd
+    end
+    if not snd then return end
+    if key=="last" and r.voice and r.voice:playing() then r.voice:stop() end
+    if snd:playing() then snd:stop() end
+    if pos then
+        snd:play_at_pos(db.actor,pos,0,sound_object.s3d)
+        if not snd:playing() then return end
+        -- Apply after play_at_pos, which reloads distances from the OGG.
+        snd.min_distance=cue.near
+        snd.max_distance=cue.far
+    else
+        snd:play(nil,0,sound_object.s2d)
+    end
+    snd.volume=cue.gain
+    if key=="cry" or key=="chuff" then r.voice=snd end
+    -- Let the last fraction of the close scream carry across contact.
+    if key=="last" then r.shriek=snd end
+    if key=="pull" then r.pull=snd end
+end
+
+local function adjust_breath(snd,p)
+    if not snd or not snd:playing() then return end
+    snd:set_position(p)
+end
+
+function breath_position(p)
+    adjust_breath(r.sounds.breatha,p)
+    adjust_breath(r.sounds.breathb,p)
+end
+
+function quiet()
+    for _,name in ipairs({"breatha","breathb"}) do
+        local snd=r.sounds[name]
+        if snd and snd:playing() then snd:stop() end
+    end
+end
+
+local function cut_camera()
+    if r.camera=="grab" then
+        level.remove_cam_effector_at(camera_id)
+    elseif r.camera=="rise" then
+        level.remove_cam_effector(rise_id)
+    end
+    r.camera=nil
+end
+
+function effects(dt)
+    if r.pull and r.clip~="pull" then
+        if r.pull:playing() then r.pull:stop() end
+        r.pull=nil
+    end
+end
+
+function reset(live)
+    if live then
+        cut_camera()
+        if r.dark then
+            level.set_pp_effector_factor(dark_id,0)
+            level.remove_pp_effector(dark_id)
+        end
+        for _,snd in pairs(r.sounds) do
+            if snd and snd:playing() then snd:stop() end
+        end
+    end
+    if r.legs then player_hud.show_legs(true) end
+    if r.indicators then level.show_indicators() end
+    if r.blocked then
+        if r.weapon_hidden then level.show_weapon(true) end
+        for _,id in ipairs(r.blocked) do
+            if level.is_block_action(id) then level.unblock_action(id) end
+        end
+    end
+    r={sounds={}}
+end
+
+function point(p,h)
+    return vector():set(p.x,p.y+(h or 0),p.z)
+end
+
+function pack(p)
+    return {x=p.x,y=p.y,z=p.z}
+end
+
+-- IX-Ray get_movement_speed() exposes NET_SavedAccel. Measure horizontal
+-- displacement over a few physics ticks instead of treating input as m/s.
+function actor_motion(c)
+    local v=r.velocity
+    if not v then
+        v=vector():set(0,0,0)
+        r.velocity,r.sample_x,r.sample_z,r.sample_dt=v,c.pos.x,c.pos.z,0
+    end
+    r.sample_dt=r.sample_dt+c.dt
+    if r.sample_dt>=.055 or c.car then
+        local dx,dz=c.pos.x-r.sample_x,c.pos.z-r.sample_z
+        local dt=r.sample_dt
+        if not c.car and dt>0 and dx*dx+dz*dz<(dt*c.sprint*1.65)^2 then
+            v:set(dx/dt,0,dz/dt)
+        else v:set(0,0,0) end
+        r.sample_x,r.sample_z,r.sample_dt=c.pos.x,c.pos.z,0
+    end
+    c.vel,c.speed=v,v:magnitude()
+end
+
+function face(s,p,target)
+    local dx,dz=target.x-p.x,target.z-p.z
+    if dx*dx+dz*dz>.0001 then s.yaw=-math.atan2(dx,dz) end
+end
+
+local function restrain(seated)
+    if r.blocked then return end
+    if not seated then
+        level.show_weapon(false)
+        r.weapon_hidden=true
+    end
+    r.blocked={}
+    for _,key in ipairs({"kFWD","kBACK","kL_STRAFE","kR_STRAFE","kJUMP","kUSE","kWPN_FIRE","kWPN_ZOOM"}) do
+        local id=key_bindings[key]
+        if id and not (seated and key=="kUSE") and not level.is_block_action(id) then
+            level.block_action(id)
+            r.blocked[#r.blocked+1]=id
+        end
+    end
+end
+
+function camera(s)
+    if r.camera then return end
+    local dir=vector():set(-math.sin(s.yaw),0,math.cos(s.yaw))
+    local path=s.grab and [[pf_shade\death.anm]] or [[pf_shade\grab.anm]]
+    level.add_cam_effector_at(path,camera_id,false,"",point(s.p),dir)
+    r.camera="grab"
+    restrain()
+    if r.voice and r.voice:playing() then r.voice:stop() end
+    sound("grab")
+end
+
+-- Camera, grip and final strike share a 30 Hz timeline. Conceal the change
+-- from the player's view until the new cycle and camera anchor have settled.
+function death(s)
+    if not r.dark then
+        quiet()
+        if level.is_ui_shown() then
+            r.indicators=true
+            level.hide_indicators_safe()
+        end
+        camera(s)
+        r.dark=true
+        level.add_pp_effector([[pf_shade\dark.ppe]],dark_id,true)
+    end
+    local t=s.grab
+    local x=math.max(0,math.min(1,math.max((.24-t)/.16,(t-4.42)/.12)))
+    level.set_pp_effector_factor(dark_id,.001+.999*x*x*(3-2*x))
+    if t>=5.10 then
+        -- Let Stop fade back to the normal death camera. Cancellation still
+        -- goes through reset(true), which removes the effect immediately.
+        level.remove_pp_effector(dark_id)
+        r.dark=nil
+        return "kill"
+    end
+    return "death"
+end
+
+-- The original view is restored under black. Let the normal eye height
+-- settle before selecting a relative motion. Its last ten frames are
+-- neutral, so releasing it puts the camera back on the live actor.
+local function rise(c,t)
+    if t<.30 then return false end
+    if not r.rise_start or t-r.rise_start<3.96 then
+        c.a:set_actor_direction(r.heading)
+    end
+    if not r.rise_start and t>=1.12 then
+        local height=c.dev.cam_pos.y-c.pos.y
+        local path=height>=1.48 and [[pf_shade\rise.anm]]
+            or height>=1.08 and [[pf_shade\rise_mid.anm]] or [[pf_shade\rise_low.anm]]
+        r.rise_start=t
+        if getFS():exist("$game_anims$",path) then
+            r.rise_time=level.add_cam_effector(path,rise_id,false,"")
+            r.camera="rise"
+        end
+    end
+    return r.rise_start and t>=math.max(2.50,r.rise_start+(r.rise_time or 0))
+end
+
+-- Only the second encounter can stun the actor.
+function scare(s,c)
+    if not r.dark then
+        quiet()
+        restrain(s.cabin)
+        if level.is_ui_shown() then
+            r.indicators=true
+            level.hide_indicators_safe()
+        end
+        -- No foot grab or camera path through a closed car. Keep this
+        -- choice for the entire fade even if the actor exits during it.
+        if not s.cabin then
+            r.heading=-c.dev.cam_dir:getH()
+            camera(s)
+        end
+        r.dark=true
+        level.add_pp_effector([[pf_shade\dark.ppe]],dark_id,true)
+    end
+    s.scare=s.scare+c.dt
+    local t=s.scare-(s.cabin and 0 or 1.15)
+    if t>=0 and not r.impact then
+        r.impact=true
+        sound("hit")
+        sound("stun")
+    end
+    local u=math.max(0,math.min(1,(t+.13)/.31,(2.50-t)/.91))
+    level.set_pp_effector_factor(dark_id,.001+.999*u*u*(3-2*u))
+    if t>=.30 and not r.hidden then
+        r.hidden=true
+        c.o:set_render_visible(false)
+        cut_camera()
+        if not s.cabin then
+            -- The standing first-person body would intersect the low camera.
+            player_hud.show_legs(false)
+            r.legs=true
+            for _,key in ipairs({"kCROUCH","kACCEL","kL_LOOKOUT","kR_LOOKOUT","kCAM_2","kCAM_3"}) do
+                local id=key_bindings[key]
+                if id and not level.is_block_action(id) then
+                    level.block_action(id)
+                    r.blocked[#r.blocked+1]=id
+                end
+            end
+        end
+        if r.sounds.grab and r.sounds.grab:playing() then r.sounds.grab:stop() end
+    end
+    if s.cabin then
+        if t>=2.50 then return "end" end
+    elseif rise(c,t) then return "end" end
+    return s.cabin and "idle" or "grab_close"
+end
+
+local function server(s)
+    local se=s.id and alife():object(s.id,true)
+    if se and se:section_name()=="pf_shade" and se:name()==s.name then return se end
+end
+
+function create(s,actor,p,lv,target)
+    local sim=alife()
+    local se=sim:create("pf_shade",p,lv,actor:game_vertex_id())
+    if not se then return false end
+    s.id,s.name,s.p,s.lv=se.id,se:name(),pack(p),lv
+    s.yaw=0
+    face(s,p,target)
+    se:use_ai_locations(false)
+    se.position=point(p)
+    se.angle=vector():set(0,s.yaw,0)
+    sim:set_switch_online(s.id,true)
+    sim:set_switch_offline(s.id,false)
+    return true
+end
+
+function remove(s)
+    local se=server(s)
+    if se then
+        local obj=level.object_by_id(s.id)
+        if obj and obj:section()=="pf_shade" then obj:set_render_visible(false) end
+        alife():release(se,true)
+    end
+    s.id=nil
+    reset(true)
+end
+
+function client(s)
+    if not server(s) then return nil,true end
+    local o=level.object_by_id(s.id)
+    if not o or o:section()~="pf_shade" then
+        r.bound,r.clip=nil,nil
+        return nil,false
+    end
+    if r.bound~=s.id then
+        assert(o:set_furniture_render_tag(),"pf_shade: render tag")
+        r.bound=s.id
+        r.clip,r.motion,r.yaw,r.pos,r.gap,r.concealed=nil,nil,nil,nil,nil,nil
+    end
+    return o,false
+end
+
+local function arc(x)
+    return math.atan2(math.sin(x),math.cos(x))
+end
+
+local function direction(s,clip)
+    if clip~="rush" and clip~="run" and clip~="sneak" then
+        r.turn_until,r.last_heading,r.offset,r.variant=nil,nil,0,nil
+        return clip,s.yaw
+    end
+    local travel=s.yaw
+    local bend=arc(travel-(r.last_heading or r.yaw or travel))
+    r.last_heading=travel
+    local angle=arc(travel-(r.facing or travel))
+    local mag=math.abs(angle)
+    local sign=angle>0 and 1 or -1
+    if math.abs(bend)>1.21 and s.age>=(r.turn_until or 0) then
+        r.turn_until,r.turn_sign=s.age+.29,bend>0 and 1 or -1
+    end
+    local key,offset=nil,0
+    if s.age<(r.turn_until or 0) then
+        key,sign="turn",r.turn_sign
+    elseif mag>(r.variant=="side" and .85 or 1.07) then
+        key,offset="side",sign*math.rad(68)
+    elseif mag>(r.variant=="diag" and .26 or .41) then
+        key,offset="diag",sign*math.rad(36)
+    end
+    local motion=key and clip.."_"..key..(sign>0 and "_l" or "_r") or clip
+    -- Let the previous transition settle, even on jagged navigation.
+    if r.clip==clip and r.motion and s.age<(r.changed or 0)+.22 then
+        return r.motion,travel-(r.offset or 0)
+    end
+    r.variant,r.offset=key,offset
+    return motion,travel-offset
+end
+
+-- Roll once per encounter or fresh hunt. Both speeds use the same stance.
+function gait(s,slow)
+    if not s.gait then s.gait=math.random(2)==1 and "run" or "rush" end
+    if slow then return s.gait=="run" and "walk" or "sneak" end
+    return s.gait
+end
+
+local function searching(s,clip)
+    return s.kind==3 and (clip=="run" or clip=="rush") and s.age>=(s.fast_until or 0)
+end
+
+function draw(s,o,clip,dt,c)
+    if s.gap_at then
+        if not r.gap then o:set_render_visible(false) end
+        r.gap=true
+        return
+    end
+    if r.gap or (s.kind==1 and s.arrived==s.age) then r.yaw=nil end
+    local motion,yaw=direction(s,clip)
+    if not s.grab and r.yaw and yaw~=r.yaw then
+        -- Turn along the short arc across +/-pi. Keep navigation instantaneous.
+        local angle=arc(yaw-r.yaw)
+        if math.abs(angle)>.0005 then
+            local rate=(s.grab or s.scare or s.dash) and 14 or 8
+            local step=math.min(rate*dt,math.abs(angle)*(1-math.exp(-17*dt)))
+            yaw=r.yaw+(angle<0 and -step or step)
+        end
+    end
+    if yaw~=r.yaw or s.p~=r.pos then
+        assert(o:set_editor_transform(point(s.p),vector():set(0,yaw,0)),"pf_shade: transform")
+        r.yaw,r.pos=yaw,s.p
+    end
+    local slow=searching(s,clip)
+    if motion~=r.motion or slow~=r.slow then
+        -- Direction blending keeps the unprefixed motion name.
+        o:play_cycle(slow and "slow_"..motion or motion,true)
+        r.clip,r.motion,r.changed,r.slow=clip,motion,s.age,slow
+        if r.gait~=clip then r.gait=nil end
+    end
+    if r.gap then o:set_render_visible(true); r.gap=nil end
+    if s.kind==2 and not r.hidden then
+        -- Backpedalling, slopes and a wide FOV can expose even an outstretched
+        -- fingertip. Keep moving and blending while the ambush is concealed.
+        -- A distant frontal lunge stays visible. A close ambush opens on grab.
+        local dev=device()
+        local eye,dir=dev.cam_pos,dev.cam_dir
+        local x,z=s.p.x-eye.x,s.p.z-eye.z
+        local d2=x*x+z*z
+        local rear=x*dir.x+z*dir.z<=0 or dir.y<-.65
+        if s.cabin then r.from_car=true
+        elseif s.scare or not c or not c.view then r.from_car=nil end
+        local hide=r.from_car or (not s.scare and ((r.concealed and d2<5.6^2) or (not s.dash and rear and d2<5^2)))
+        if hide~=(r.concealed==true) then
+            o:set_render_visible(not hide)
+            r.concealed=hide
+        end
+    elseif s.kind==3 then
+        -- Outside, never let a camera orbit through the face at the door.
+        -- Keep the physical actor moving and the door clock running.
+        local hide=false
+        if c and c.car and not s.grab then
+            local outside=not c.car:get_car():is_first_person_camera()
+            hide=outside and (c.d<=10 or c.dev.cam_pos:distance_to_sqr(c.p)<=10^2)
+            if s.pull and s.pull<.12 then hide=true end
+        end
+        if hide~=(r.concealed==true) then
+            o:set_render_visible(not hide)
+            r.concealed=hide
+        end
+    end
+end
+
+-- Measured ground contacts in shade.omf, including the unequal finger
+-- strikes in the four-limb gait. A dropped frame never queues a burst.
+local contacts={
+    walk={period=2.5,{.633,"heel"},{1.867,"heel"}},
+    sneak={period=2.5,{.633,"heel"},{.933,"palm"},{1.867,"heel"},{2.2,"palm"}},
+    run={period=1.25,{.395,"heel"},{1.020,"heel"}},
+    rush={period=1.041667,{.034,"heel"},{.134,"palm"},{.336,"palm"},{.538,"heel"}}
+}
+
+-- The slow_* search cycles use the original measured contact times.
+local quick={}
+for clip,stride in pairs(contacts) do
+    local beats={period=stride.period/1.5}
+    for i,beat in ipairs(stride) do beats[i]={beat[1]/1.5,beat[2]} end
+    quick[clip]=beats
+end
+
+local function footfalls(s,c,clip,p)
+    local beats=searching(s,clip) and contacts[clip] or quick[clip]
+    if s.kind==2 or not beats then return end
+    -- Keep the stride through turns and blends between movement speeds.
+    if r.gait~=clip or beats~=r.stride then
+        local prev=r.gait and r.stride
+        local phase=prev and ((s.age-c.dt-r.cycle)/prev.period)%1 or 0
+        local offset=phase*beats.period
+        r.gait,r.stride,r.cycle,r.beat=clip,beats,s.age-offset-(prev and c.dt or 0),1
+        while beats[r.beat] and beats[r.beat][1]<=offset do
+            r.beat=r.beat+1
+        end
+    end
+    local elapsed=s.age-r.cycle
+    if elapsed>=beats.period then
+        elapsed=elapsed%beats.period
+        r.cycle,r.beat=s.age-elapsed,1
+    end
+    local cue
+    while r.beat<=#beats and beats[r.beat][1]<=elapsed do
+        cue=beats[r.beat][2]
+        r.beat=r.beat+1
+    end
+    if cue and c.d<=sounds[cue].far then sound(cue,point(p,.28)) end
+    if s.kind~=3 then return end
+    local high=clip=="rush" and 1.03 or 1.61
+    if r.shriek and r.shriek:playing() then
+        r.shriek:set_position(point(p,high))
+    elseif r.voice and r.voice:playing() then
+        r.voice:set_position(point(p,high))
+    elseif c.sees and c.d>2.9 and c.d<20 and s.alert and s.age-s.alert>1.42
+       and s.age>=(r.next_voice or 0) then
+        sound("chuff",point(p,high))
+        r.next_voice=s.age+2.35
+    end
+end
+
+-- A cached steering destination belongs to the old part of the city.
+function relocate(s,p,lv,target)
+    r.q,r.next,r.blocked_until,r.last_move=nil,nil,nil,nil
+    r.last_heading,r.facing,r.yaw,r.turn_until=nil,nil,nil,nil
+    s.p,s.lv=pack(p),lv
+    face(s,p,target)
+end
+
+-- Sweep and choose turns at a bounded rate. Advance the model every frame.
+function move(s,c,target,speed,away,clip)
+    local p=c.p
+    local nav=pf_shade_nav
+    local closing=(s.kind==3 or s.dash) and c.sees and not c.car and not away and c.d<4
+    if r.away~=away or r.clip~=clip or (r.next or 0)<=s.age then
+        local blocked=r.blocked_until and s.age<r.blocked_until and r.away==away
+        r.q=nav.steer(p,s.lv,target,away,c.o,blocked,closing)
+        local interval=(s.kind==2 and c.d<5) and .06 or .13
+        if closing or s.dash or s.pass then interval=.02 end
+        r.next,r.away=s.age+interval,away
+    end
+    -- Hold a moving cycle across brief gaps between valid path samples.
+    local stopped=(r.clip==clip and r.last_move and s.age-r.last_move<.14)
+        and clip or (clip=="sneak" and "crouch" or "idle")
+    local q=r.q
+    if not q then return stopped end
+    local dist=p:distance_to(q)
+    if dist<.001 then return stopped end
+    local t=math.min(1,c.dt*speed/dist)
+    local dest=vector():set(p.x+(q.x-p.x)*t,p.y+(q.y-p.y)*t,p.z+(q.z-p.z)*t)
+    local floor,lv=nav.feet(dest,s.lv)
+    if not floor then
+        r.q=nil
+        r.blocked_until=s.age+.22
+        r.next=s.age+.04
+        return stopped
+    end
+    r.last_move=s.age
+    face(s,p,q)
+    r.facing=c.sees and not c.car and not away and -math.atan2(c.pos.x-p.x,c.pos.z-p.z) or s.yaw
+    s.p,s.lv=pack(floor),lv
+    if t>=1 then r.q,r.next=nil,s.age end
+    footfalls(s,c,clip,floor)
+    return clip
+end

@@ -1,0 +1,10 @@
+-- Atlas in texture slot zero: the UI renderer uses it to normalise the source rect.
+function normal(shader, t_base, t_second, t_detail)
+    shader:begin("stub_notransform_t", "pf_insects_wings")
+        :fog(false)
+        :zb(false, false)
+        :blend(true, blend.srcalpha, blend.invsrcalpha)
+    shader:dx10texture("s_base", t_base)
+    shader:dx10texture("s_position", "$user$position")
+    shader:dx10sampler("smp_base")
+end

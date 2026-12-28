@@ -1,0 +1,492 @@
+-- Navigation for a single scripted figure on Pripyat Full. The owner advances
+-- it only along the checked segment, clamping the last step to the waypoint.
+-- No ALife scans, callbacks, saved userdata or calls to CRestrictedObject.
+local I = {}
+local rt = {}
+local C = {
+    -- level.ai v13, 0.7 m cells. vertex_id asserts outside the graph bounds.
+    xmin=-1635.90, xmax=2041.90, zmin=-1787.10, zmax=1899.10,
+    catalog="pf_pa_campfires.ltx",
+    rear={0,.35,-.35,.70,-.70,1.02,-1.02},
+    rings={20,21,18.75,24},
+    offsets={0,.7854,-.7854,1.5708,-1.5708,2.3562,-2.3562,3.14159},
+    approach={2.8,6.3,10.5},
+    turns={.40,.79,1.18,1.57,1.96,2.36,2.75,2.94,math.pi},
+    distant={26,24,23},
+    closer={19,18},
+    stride=3.5,
+}
+
+function reset()
+    rt={}
+end
+
+-- set_ignore_object must be refreshed even if the previous owner disappeared.
+function I.cast(x,y,z,dx,dy,dz,range,ignore,flags)
+    if not rt.ray then
+        rt.ray,rt.from,rt.direction=ray_pick(),vector(),vector()
+    end
+    local ray=rt.ray
+    ray:set_flags(flags or 3)
+    ray:set_ignore_object(ignore or db.actor)
+    ray:set_position(rt.from:set(x,y,z))
+    ray:set_direction(rt.direction:set(dx,dy,dz))
+    ray:set_range(range)
+    if ray:query() then return ray:get_distance(),ray end
+end
+
+function visible(origin,target,ignore,allowed)
+    local dx,dy,dz=target.x-origin.x,target.y-origin.y,target.z-origin.z
+    local d=math.sqrt(dx*dx+dy*dy+dz*dz)
+    if d<.001 then return true end
+    local hit,ray=I.cast(origin.x,origin.y,origin.z,dx/d,dy/d,dz/d,d,ignore)
+    if not hit then return true end
+    if not allowed then return false end
+    local other=ray:get_object()
+    return other~=nil and other:id()==allowed:id()
+end
+
+function outdoors(pos,ignore)
+    return not I.cast(pos.x,pos.y+1.65,pos.z,0,1,0,110,ignore)
+end
+
+-- A doorway needs a continuous low ceiling. The sky test used at spawn
+-- also catches single branches, cables, vehicles and distant overhangs.
+function roof(pos,ignore)
+    local x,y,z=pos.x,pos.y+1.65,pos.z
+    local d=I.cast(x,y,z,0,1,0,4.35,ignore,2)
+    if not d or d>4.35 then return false end
+    for sign=-1,1,2 do
+        local a=I.cast(x+.48*sign,y,z,0,1,0,4.35,ignore,2)
+        local b=I.cast(x,y,z+.48*sign,0,1,0,4.35,ignore,2)
+        if not a or not b or math.abs(d-a)>.5 or math.abs(d-b)>.5 then return false end
+    end
+    return true
+end
+
+-- The static camp catalogue is available even when a fire has switched offline.
+-- Neither portable Hideout fires nor the Raketa barrel are part of it.
+function I.camps()
+    if rt.fires then return rt.fires end
+    local fires={}
+    rt.fires=fires
+    if not getFS():exist("$game_config$",C.catalog) then return fires end
+    local ini=ini_file(C.catalog)
+    if ini:r_string("catalog","level_name")~=level.name() then return fires end
+    for id in string.gmatch(ini:r_string("catalog","ids"),"[^,%s]+") do
+        if ini:r_string(id,"section")=="campfire" then
+            local x,y,z=ini:r_string(id,"position"):match("([^,]+),([^,]+),([^,]+)")
+            fires[#fires+1]=vector():set(tonumber(x),tonumber(y),tonumber(z))
+        end
+    end
+    return fires
+end
+
+function safe(pos)
+    for _,fire in ipairs(I.camps()) do
+        if pos:distance_to_sqr(fire)<=100 then return true,"camp" end
+    end
+    -- Nearest tests collision spheres, not foot positions. Use a little slack
+    -- for the broad phase and measure an exact 3D radius before accepting.
+    nearest.set(11,pos)
+    local actor_id=db.actor:id()
+    local sheltered=false
+    for i=0,nearest.size()-1 do
+        local o=nearest.get(i)
+        if o and o:id()~=actor_id then
+            -- A base fire wins regardless of the order of nearby NPCs.
+            if o:section()=="campfire" then
+                if pos:distance_to_sqr(o:position())<=100 then return true,"camp" end
+            elseif not sheltered and IsStalker(o) and o:alive() and pos:distance_to_sqr(o:position())<=100 then
+                sheltered=true
+            end
+        end
+    end
+    if sheltered then return true,"npc" end
+    return false
+end
+
+function I.valid(id)
+    return id and level.valid_vertex_id(id) and level.is_accessible_vertex_id(id)
+end
+
+function I.cell(x,y,z)
+    if not (x>=C.xmin and x<=C.xmax and z>=C.zmin and z<=C.zmax) then return end
+    rt.sample=rt.sample or vector()
+    -- The lookup prefers the floor below the sample in a multi-storey column.
+    local id=level.vertex_id(rt.sample:set(x,y+.55,z))
+    if I.valid(id) then
+        local p=level.vertex_position(id)
+        if math.abs(p.y-y)<=.72 then return id,p end
+    end
+end
+
+function I.ground(x,y,z)
+    -- Static support only. Never climb the creature's own bones or a car roof.
+    local d=I.cast(x,y+.66,z,0,-1,0,1.34,nil,2)
+    if d and math.abs(d-.66)<=.55 then return y+.66-d end
+end
+
+function feet(position,lv)
+    local x,y,z=position.x,position.y,position.z
+    local node=I.valid(lv) and level.vertex_position(lv)
+    if not node or math.abs(node.x-x)>.349 or math.abs(node.z-z)>.349 then
+        lv,node=I.cell(x,y,z)
+    end
+    if not node or math.abs(node.y-y)>.72 then return end
+    local ground=I.ground(x,node.y,z)
+    if ground and math.abs(ground-y)<=.72 then
+        return vector():set(x,ground,z),lv
+    end
+end
+
+function I.out_of_frame(p,cam)
+    -- Use a padded cone containing all four screen corners, including ultrawide.
+    local dx,dy,dz=p.x-cam.x,p.y+1-cam.y,p.z-cam.z
+    local d=math.sqrt(dx*dx+dy*dy+dz*dz)
+    return dx*cam.dx+dy*cam.dy+dz*cam.dz<cam.cos*d-1.6
+end
+
+-- Test the whole crouching silhouette against the five camera planes.
+-- A diagonal cone misses the lower edge when the player looks straight
+-- down from a branch. Occlusion by the trunk alone is not a camera turn.
+function I.beyond(x,y,z,nx,ny,nz)
+    local extent=1.65*math.sqrt(nx*nx+nz*nz)+.94*math.abs(ny)
+    return x*nx+y*ny+z*nz>extent
+end
+
+function I.outside_pair(x,y,z,dir,axis,tan)
+    local a,b,c=dir.x*tan,dir.y*tan,dir.z*tan
+    return I.beyond(x,y,z,axis.x-a,axis.y-b,axis.z-c)
+        or I.beyond(x,y,z,-axis.x-a,-axis.y-b,-axis.z-c)
+end
+
+function offscreen(p,dev)
+    local eye,dir=dev.cam_pos,dev.cam_dir
+    local x,y,z=p.x-eye.x,p.y+.88-eye.y,p.z-eye.z
+    local ty=math.tan(math.rad(dev.fov)*.5)
+    local tx=ty/(dev.aspect_ratio>0 and dev.aspect_ratio or 1)
+    return I.beyond(x,y,z,-dir.x,-dir.y,-dir.z)
+        or I.outside_pair(x,y,z,dir,dev.cam_top,ty)
+        or I.outside_pair(x,y,z,dir,dev.cam_right,tx)
+end
+
+function I.space(p,ignore)
+    local x,y,z=p.x,p.y+.13,p.z
+    if I.cast(x,y,z,0,1,0,1.98,ignore) then return false end
+    for side=-1,1,2 do
+        if I.cast(x,y+.75,z,side,0,0,.42,ignore)
+            or I.cast(x,y+.75,z,0,0,side,.42,ignore) then return false end
+    end
+    return true
+end
+
+function I.spawn_at(id,actor_pos,cam,trail)
+    if not I.valid(id) then return end
+    local p=level.vertex_position(id)
+    local d2=actor_pos:distance_to_sqr(p)
+    if d2<18^2 or not I.out_of_frame(p,cam) then return end
+    if not trail and (d2>25^2 or math.abs(p.y-actor_pos.y)>3) then return end
+    local y=I.ground(p.x,p.y,p.z)
+    if not y then return end
+    p.y=y
+    d2=actor_pos:distance_to_sqr(p)
+    if d2<18^2 or (not trail and d2>25^2) then return end
+    if outdoors(p) and I.space(p) and not safe(p) then return p,id end
+end
+
+function I.anchor(p)
+    local id=I.cell(p.x,p.y,p.z)
+    if id then return id end
+    -- A car's centre may sit over a gap in the human mesh.
+    id=I.cell(p.x,p.y-.65,p.z)
+    if id then return id end
+    for i=1,3 do
+        for _,a in ipairs(C.offsets) do
+            id=I.cell(p.x+.7*i*math.cos(a),p.y,p.z+.7*i*math.sin(a))
+            if id then return id end
+        end
+    end
+end
+
+-- Always check the snapped vertex, not just the requested ray. The camera
+-- can be looking almost vertically or can be orbiting the vehicle.
+function I.behind(pos,p,cam)
+    local x,z=p.x-pos.x,p.z-pos.z
+    return x*cam.forward_x+z*cam.forward_z < -.40*math.sqrt(x*x+z*z)
+end
+
+-- Roads can lack a walkable cell directly under the chassis. Probe nearby
+-- cells independently when a connected ray from the driver's seat fails.
+function I.road(pos,holder,cam,watch,closer,old)
+    local heading=math.atan2(-(cam.forward_x or cam.dx),-(cam.forward_z or cam.dz))
+    local eye=watch and device().cam_pos
+    local fallback,vertex
+    local probe=vector()
+    local rings=closer and C.closer or watch and C.distant or C.rings
+    for pass=1,2 do
+        local radius=watch and not closer and rings[pass+1] or rings[pass]
+        for i=0,15 do
+            local a=heading+i*math.pi/8+(pass-1)*math.pi/16
+            local x,z=pos.x+math.sin(a)*radius,pos.z+math.cos(a)*radius
+            if x>=C.xmin and x<=C.xmax and z>=C.zmin and z<=C.zmax then
+                local id=level.vertex_id(probe:set(x,pos.y+1,z))
+                local p,lv=I.spawn_at(id,pos,cam,false)
+                if p and (not old or (p.x-old.x)^2+(p.z-old.z)^2>100) then
+                    if not watch then return p,lv end
+                    local d=p:distance_to(pos)
+                    if I.behind(pos,p,cam) and eye:distance_to_sqr(p)>16^2 and ((closer and d<=20) or (not closer and d>=22)) then
+                        if visible(eye,probe:set(p.x,p.y+2.06,p.z),holder) then return p,lv end
+                        if not fallback then fallback,vertex=p,lv end
+                    end
+                end
+            end
+        end
+    end
+    return fallback,vertex
+end
+
+-- Footsteps lead the player to turn around. The very first placement
+-- and the later changes of position must all stay in the rear arc.
+function sighting(pos,dev,again,old,closer,holder)
+    local start=I.anchor(pos)
+    local dir=dev.cam_dir
+    local length=math.sqrt(dir.x^2+dir.z^2)
+    local dx,dz=dir.x,dir.z
+    if length<.1 then
+        local right=dev.cam_right
+        dx,dz=-right.z,right.x
+        length=math.sqrt(dx^2+dz^2)
+        if length<.1 then return end
+    end
+    dx,dz=dx/length,dz/length
+    local diagonal=math.atan(math.tan(math.rad(dev.fov)*.5)*math.sqrt(1+(dev.width/math.max(1,dev.height))^2))
+    local eye=dev.cam_pos
+    -- Check the street beyond the cabin. Actual sightings still require
+    -- an unobstructed view through a window in encounter.gaze.
+    local ignore=holder and holder:get_car():is_first_person_camera() and holder or db.actor
+    local cam={x=eye.x,y=eye.y,z=eye.z,dx=dir.x,dy=dir.y,dz=dir.z,cos=math.cos(diagonal+.13)}
+    cam.forward_x,cam.forward_z=dx,dz
+    if not start then return I.road(pos,holder,cam,true,closer,old) end
+    local side=again or (math.random(2)==1 and 1 or -1)
+    for _,angle in ipairs(C.rear) do
+        local a=math.pi+angle*side
+        local ray=vector():set(dx*math.cos(a)+dz*math.sin(a),0,dz*math.cos(a)-dx*math.sin(a))
+        for _,distance in ipairs(closer and C.closer or C.distant) do
+            local id=level.vertex_in_direction(start,ray,distance)
+            if I.valid(id) then
+                local p=level.vertex_position(id)
+                local d=p:distance_to(pos)
+                if d>=(closer and 17.5 or 22) and d<=(closer and 20 or 28) and math.abs(p.y-pos.y)<3
+                    and I.behind(pos,p,cam) and I.out_of_frame(p,cam)
+                    and (not holder or eye:distance_to_sqr(p)>16^2)
+                    and (not old or (p.x-old.x)^2+(p.z-old.z)^2>100) then
+                    local y=I.ground(p.x,p.y,p.z)
+                    if y then
+                        p.y=y
+                        if visible(eye,vector():set(p.x,y+2.06,p.z),ignore)
+                            and visible(eye,vector():set(p.x,y+1.3,p.z),ignore)
+                            and outdoors(p) and I.space(p) and not safe(p) then return p,id end
+                    end
+                end
+            end
+        end
+    end
+    return I.road(pos,holder,cam,true,closer,old)
+end
+
+function I.camera()
+    local dev=device()
+    local eye,dir=dev.cam_pos,dev.cam_dir
+    local aspect=dev.width/math.max(1,dev.height)
+    local diagonal=math.atan(math.tan(math.rad(dev.fov)*.5)*math.sqrt(1+aspect*aspect))
+    return {x=eye.x,y=eye.y,z=eye.z,dx=dir.x,dy=dir.y,dz=dir.z,cos=math.cos(diagonal+.04)}
+end
+
+-- Prefer a straight, connected walk back. In a courtyard the graph ray
+-- can stop at the very first wall, so also try individual cells on the ring.
+function reserve(pos,avoid,cam,radius)
+    cam=cam or I.camera()
+    local start=I.anchor(pos)
+    local heading=radius and math.random()*2*math.pi or math.atan2(-cam.dx,-cam.dz)
+    local lo,hi=radius and radius-1 or 95,radius and radius+1 or 105
+    local ray=vector()
+    for pass=start and 1 or 2,3 do
+        for i=0,15 do
+            local angle=heading+i*math.pi/8+(pass==3 and math.pi/16 or 0)
+            local x,z=math.sin(angle),math.cos(angle)
+            local range=radius or (pass<3 and 100 or (i%2==0 and 96 or 104))
+            local id
+            if pass==1 then
+                id=level.vertex_in_direction(start,ray:set(x,0,z),range)
+            else
+                local px,pz=pos.x+x*range,pos.z+z*range
+                if px>=C.xmin and px<=C.xmax and pz>=C.zmin and pz<=C.zmax then
+                    id=level.vertex_id(ray:set(px,pos.y+1,pz))
+                end
+            end
+            if I.valid(id) then
+                local v=level.vertex_position(id)
+                local d2=(v.x-pos.x)^2+(v.z-pos.z)^2
+                if d2>=lo^2 and d2<=hi^2 and math.abs(v.y-pos.y)<6 and
+                    (not avoid or (v.x-avoid.x)^2+(v.z-avoid.z)^2>24^2) then
+                    local p,lv=I.spawn_at(id,pos,cam,true)
+                    if p then return p,lv,true end
+                end
+            end
+        end
+    end
+end
+
+function I.normal_spawn(actor,pos,trailPos,holder,cam)
+    if trailPos and (pos.x-trailPos.x)^2+(pos.y-trailPos.y)^2+(pos.z-trailPos.z)^2>8^2 then
+        local start=I.anchor(trailPos)
+        if not start then return end
+        local point,id=I.spawn_at(start,pos,cam,true)
+        if point then return point,id end
+        for _,r in ipairs(C.approach) do
+            for _,a in ipairs(C.offsets) do
+                local v=level.vertex_in_direction(start,vector():set(math.cos(a),0,math.sin(a)),r)
+                if v~=start then
+                    point,id=I.spawn_at(v,pos,cam,true)
+                    if point then return point,id end
+                end
+            end
+        end
+        return
+    end
+    local start=not holder and actor:level_vertex_id()
+    if not I.valid(start) or pos:distance_to_sqr(level.vertex_position(start))>4 then
+        start=I.anchor(pos)
+    end
+    if not start then return end
+    local dir=device().cam_dir
+    if dir.x^2+dir.z^2<.001 then dir=actor:direction() end
+    if dir.x^2+dir.z^2<.001 then return end
+    for _,r in ipairs(C.rings) do
+        for _,a in ipairs(C.rear) do
+            local c,s=math.cos(a),math.sin(a)
+            local d=vector():set(-dir.x*c+dir.z*s,0,-dir.z*c-dir.x*s)
+            local v=level.vertex_in_direction(start,d,r)
+            local point,id=I.spawn_at(v,pos,cam,false)
+            if point then return point,id end
+        end
+    end
+end
+
+function spawn(actor,pos,trailPos,holder,kind)
+    if kind==1 then return sighting(pos,device(),nil,nil,nil,holder) end
+    local cam=I.camera()
+    local p,lv=I.normal_spawn(actor,pos,trailPos,holder,cam)
+    if p then return p,lv end
+    if kind==3 then return reserve(pos,nil,cam) end
+    if holder then return I.road(pos,holder,cam,false) end
+end
+
+-- Sweep a narrow corridor along the actual continuous segment, not between
+-- the centres of two nav cells. Include movable doors and parked vehicles.
+function I.corridor(p,q,horizontal,object)
+    local x,y,z=q.x-p.x,q.y-p.y,q.z-p.z
+    local length=math.sqrt(horizontal*horizontal+y*y)
+    local sx,sz=z*.24/horizontal,-x*.24/horizontal
+    local a,b,c=x/length,y/length,z/length
+    for side=-1,1 do
+        local hit,ray=I.cast(p.x+side*sx,p.y+.83,p.z+side*sz,a,b,c,length,object)
+        if hit then
+            local other=ray:get_object()
+            if not other or other:id()~=db.actor:id() or hit<length-.55 then return false end
+        end
+    end
+    for n=1,2 do
+        local hit,ray=I.cast(p.x,p.y+(n==1 and .39 or 1.65),p.z,a,b,c,length,object)
+        if hit then
+            local other=ray:get_object()
+            if not other or other:id()~=db.actor:id() or hit<length-.55 then return false end
+        end
+    end
+    return true
+end
+
+function I.segment(pos,lv,node,dx,dz,range,object)
+    local x,z=pos.x+dx*range,pos.z+dz*range
+    local vx,vz=x-node.x,z-node.z
+    local d=math.sqrt(vx*vx+vz*vz)
+    local id=lv
+    if d>.001 then
+        rt.heading=rt.heading or vector()
+        id=level.vertex_in_direction(lv,rt.heading:set(vx/d,0,vz/d),d)
+    end
+    if not I.valid(id) then return end
+    local dest=level.vertex_position(id)
+    if math.abs(dest.x-x)>.351 or math.abs(dest.z-z)>.351
+        or math.abs(dest.y-pos.y)>range*.85+.37 then return end
+    local ground=I.ground(x,dest.y,z)
+    if not ground then return end
+    local q=vector():set(x,ground,z)
+    if not I.corridor(pos,q,range,object) then return end
+    -- vertex_in_direction follows graph links but ignores temporary masks.
+    -- Sample inside the segment too, before committing to a future waypoint.
+    local count=math.ceil(range/.55)
+    for i=1,count-1 do
+        local t=i/count
+        local px,pz=pos.x+dx*range*t,pos.z+dz*range*t
+        local _,p=I.cell(px,pos.y+(ground-pos.y)*t,pz)
+        if not p or not I.ground(px,p.y,pz) then return end
+    end
+    return q,id
+end
+
+function steer(pos,lv,target,away,object,blocked,closing)
+    local node=I.valid(lv) and level.vertex_position(lv)
+    if not node or math.abs(node.x-pos.x)>.351 or math.abs(node.z-pos.z)>.351
+        or math.abs(node.y-pos.y)>.72 then
+        lv,node=I.cell(pos.x,pos.y,pos.z)
+        if not lv then return end
+    end
+    local dx,dz=target.x-pos.x,target.z-pos.z
+    local d=math.sqrt(dx*dx+dz*dz)
+    if d<.025 then
+        if not away then return end
+        dx,dz,d=0,1,1
+    end
+    local scale=(away and -1 or 1)/d
+    dx,dz=dx*scale,dz*scale
+    local reach=away and C.stride or math.min(d,C.stride)
+    local q,id
+    if not blocked then
+        q,id=I.segment(pos,lv,node,dx,dz,reach,object)
+        if not q and closing and reach>.48 then
+            q,id=I.segment(pos,lv,node,dx,dz,.42,object)
+        end
+    end
+    if q then
+        rt.turn=nil
+        return q,id
+    end
+    -- Prefer the same side of an obstruction until the direct leg opens up.
+    -- A short second fan gets around elbows in hallways and narrow entrances.
+    local turn=rt.turn or 1
+    -- On first contact compare both sides at equal deflections. Once a side is
+    -- chosen keep it even if the obstacle requires moving briefly away from
+    -- the goal, otherwise a long wall causes repeated left/right reversals.
+    local passes=rt.turn and 2 or 1
+    for pass=1,passes do
+        for attempt=1,2 do
+            local range=attempt==1 and C.stride or .84
+            if blocked or (closing and d<1.6) then range=attempt==1 and .84 or .4 end
+            for idx=blocked and 4 or 1,#C.turns do
+                local a=C.turns[idx]
+                local c,s=math.cos(a),math.sin(a)
+                for sign=1,3-passes do
+                    local side=(pass==1 and sign==1) and turn or -turn
+                    local x,z=dx*c-dz*s*side,dz*c+dx*s*side
+                    q,id=I.segment(pos,lv,node,x,z,range,object)
+                    if q then
+                        rt.turn=side
+                        return q,id
+                    end
+                end
+            end
+        end
+    end
+end

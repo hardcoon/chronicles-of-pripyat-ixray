@@ -1,0 +1,242 @@
+-- PF Insects. Only this facade installs callbacks. No saved state.
+local started,reason,cfg,s=false,"idle"
+local config,map,world,fx
+
+local function clear()
+    for _,g in ipairs(s.groups) do fx.silent(g) end
+    fx.hide(s)
+    s.groups,s.queue,s.cool,s.ammo,s.audible={},{},{},{},{}
+    s.index,s.cursor,s.refresh,s.check,s.next_people,s.light_check=1,0,0,0,0,0
+    s.last,s.origin,s.minute=nil,nil,nil
+end
+local function reset()
+    local old=s
+    if not old then return end
+    s=nil
+    -- Unregister the native window before freeing its children or touching audio.
+    fx.close(old)
+    for _,g in ipairs(old.groups) do fx.silent(g) end
+end
+local function watch_actor()
+    -- Same-level quickload keeps the dialog holder across Lua states. The stock
+    -- actor binder does not broadcast net_destroy, so chain the real teardown.
+    local binder=bind_stalker.actor_binder
+    if binder.pf_insects_cleanup then return end
+    local previous=binder.net_destroy
+    binder.net_destroy=function(self,...)
+        local ok,err=pcall(reset)
+        if not ok then printf("! [pf_insects] teardown failed: %s",tostring(err)) end
+        return previous(self,...)
+    end
+    binder.pf_insects_cleanup=true
+end
+local function remove(i)
+    fx.silent(s.groups[i])
+    table.remove(s.groups,i)
+end
+local function scan(pos,now,day)
+    s.refresh=now+cfg.refresh
+    s.origin=(s.origin or vector()):set(pos)
+    for key,until_time in pairs(s.cool) do if until_time<=now then s.cool[key]=nil end end
+    local q={}
+    map.collect(s,pos,day,q)
+    map.lights(s,pos,day,q)
+    table.sort(q,map.order)
+    s.queue,s.index,s.far=q,1,false
+    for _,g in ipairs(q) do
+        if g.k.id==3 and g.distance>=g.k.far then s.far=true break end
+    end
+end
+local function conditions(pos,now)
+    local minute=level.get_time_hours()*60+level.get_time_minutes()
+    local day=level.get_time_days()
+    if s.minute then
+        local delta=minute-s.minute
+        if day~=s.day then delta=delta+1440 end
+        if math.abs(delta)>10 then clear() end
+    end
+    s.minute,s.day,s.check=minute,day,now+250
+    local strength,rain=world.weather(cfg)
+    local active=false
+    for _,k in ipairs(cfg.kinds) do
+        local dry=k.id==3 or k.id==4 or k.id==5 or k.id==7
+        local amount=(rain>0 and dry) and 0 or config.activity(k,minute)*strength*cfg.density*(k.spawn or 0)
+        if (k.amount==0)~=(amount==0) then s.refresh=0 end
+        k.amount=amount
+        active=active or amount>0
+    end
+    if not active then
+        if #s.groups>0 or #s.queue>0 then clear() end
+        s.check=now+250
+        return
+    end
+    if now>=s.refresh or not s.origin or s.origin:distance_to(pos)>12 then scan(pos,now,day) end
+end
+local function maintain(actor,pos,now)
+    local lights=now>=s.light_check
+    if lights then s.light_check=now+200 end
+    for i=#s.groups,1,-1 do
+        local g=s.groups[i]
+        g.distance=g.p:distance_to(pos)
+        if g.distance>=g.k.range or g.k.amount<=0 or (g.hidden and now-g.hidden>1200)
+            or (g.source and lights and not map.still_lit(g)) then
+            remove(i)
+        else
+            if g.k.amount<=g.threshold and not g.leave then g.leave=now end
+            local alpha=math.min(1,(now-g.birth)/750)
+            if g.k.fade>0 then alpha=math.min(alpha,(g.k.range-g.distance)/g.k.fade) end
+            if g.leave then alpha=math.min(alpha,1-(now-g.leave)/400) end
+            g.alpha=alpha
+            if g.leave and alpha<=0 then remove(i) end
+        end
+    end
+    world.reactions(s,actor,pos,now)
+end
+local function start_groups(pos,now)
+    local tested=0
+    while s.rays<cfg.rays and s.starts<cfg.starts and tested<32 do
+        local g=s.queue[s.index]
+        if not g or (g.wait and now<g.wait) then return end
+        tested=tested+1
+        local eligible,old=map.eligible(s,g,pos,now)
+        if not eligible or (g.source and not map.still_lit(g)) then
+            s.index=s.index+1
+        else
+            local pass=world.probe(s,g)
+            if pass and old then
+                -- Only retire the distant group once the new site passes all probes.
+                -- Recheck sight after the outgoing fade without exceeding either cap.
+                old.leave,g.wait=now,now+400
+                return
+            end
+            if pass~=nil then
+                s.index=s.index+1
+                if pass then
+                    g.birth,g.alpha,g.distance=now,0,g.p:distance_to(pos)
+                    s.groups[#s.groups+1]=g
+                    s.starts=s.starts+1
+                end
+            end
+        end
+    end
+end
+local function tick()
+    if not s then return end
+    local actor,d=db.actor,device()
+    if d.frame==s.frame then return end
+    s.frame,s.rays,s.starts=d.frame,0,0
+    if not actor or not actor:alive() or d.precache_frame>0 or d:is_paused() or level.main_input_receiver() then
+        if s.used>0 then fx.hide(s) end
+        for _,g in ipairs(s.groups) do fx.silent(g) end
+        return
+    end
+    local now,pos,cam=time_global(),actor:position(),d.cam_pos
+    if s.last and (now<s.last or s.previous:distance_to(pos)>20) then clear() end
+    s.last=now
+    s.previous:set(pos)
+    if now>=s.check then conditions(pos,now) end
+    maintain(actor,pos,now)
+    local pending=s.queue[s.index]
+    local budget=cfg.rays
+    if pending and (#s.groups==0 or cfg.rays>1 or d.frame%2==0) then budget=budget-1 end
+    world.sight(s,cam,now,budget)
+    start_groups(pos,now)
+    if #s.groups>0 then
+        world.shade(s,now)
+        fx.audio(s,now)
+        fx.frame(s,cam,now)
+    elseif s.used>0 then fx.hide(s) end
+end
+-- Only armed while an enabled level is waiting for its actor and HUD.
+local function update()
+    if not cfg or not cfg.waiting or not db.actor or device().precache_frame>0 or not get_hud() then return end
+    cfg.waiting=nil
+    UnregisterScriptCallback("update",update)
+    if level.name()~="pripyat_full" then reason="level" return end
+    local grid=map.open(cfg)
+    if not grid then
+        printf("! [pf_insects] Missing or incompatible habitat file")
+        reason="map"
+        return
+    end
+    watch_actor()
+    s={cfg=cfg,map=grid,previous=vector(),weapon={},groups={}}
+    world.prepare(s)
+    fx.create(s,tick)
+    clear()
+end
+
+-- Read-only counters for local QA. Never expose actor, reader, UI or audio handles.
+function status()
+    local r={reason=reason,active=s~=nil,groups=0,voices=0,visible=0,far=0,by_kind={}}
+    if s then
+        r.frame,r.rays,r.starts,r.visible=s.frame,s.rays,s.starts,s.used
+        r.groups,r.queue,r.grass=#s.groups,math.max(0,#s.queue-s.index+1),s.map.shift
+        for _,g in ipairs(s.groups) do
+            local name=g.k.name
+            r.by_kind[name]=(r.by_kind[name] or 0)+1
+            if g.voice then r.voices=r.voices+1 end
+            if g.k.id==3 and g.distance>=g.k.far then r.far=r.far+1 end
+        end
+    end
+    return r
+end
+-- A profile without an opt-in never opens the grid, loads simulation
+-- modules, registers actor callbacks or creates the render window.
+local function load_settings()
+    local fs=getFS()
+    config=pf_insects_config
+    local settings=config.read()
+    if not settings then reason="disabled" return end
+    if not fs:exist("$game_textures$","ui\\pf_insects\\wings.dds") then reason="texture" return end
+    for _,k in ipairs(settings.kinds) do
+        if k.id==7 and k.enabled and not fs:exist("$game_textures$","ui\\pf_insects\\bees.dds") then
+            k.enabled=false
+            printf("! [pf_insects] Missing bee texture")
+        end
+        if k.enabled and k.sound>0 and (k.id==1 or k.id==2 or k.id==5 or k.id==7) then
+            if not fs:exist("$game_sounds$","pf_insects\\"..k.name..".ogg")
+                or (k.id==1 and not fs:exist("$game_sounds$","pf_insects\\gnats_b.ogg")) then
+                k.sound=0
+                printf("! [pf_insects] Missing sound for %s",k.name)
+            end
+        end
+    end
+    map,world,fx=pf_insects_map,pf_insects_world,pf_insects_effects
+    return settings
+end
+
+function on_game_start()
+    if started then return end
+    started=true
+    local function prepare()
+        reset()
+        if not cfg or cfg.waiting then return end
+        cfg.waiting=true
+        reason="ready"
+        RegisterScriptTimedCallback(update,200)
+    end
+    local function apply(value)
+        if reason=="winter" then return end
+        if not value then
+            if cfg then
+                if cfg.waiting then UnregisterScriptCallback("update",update) end
+                UnregisterScriptCallback("load",prepare)
+                UnregisterScriptCallback("net_destroy",prepare)
+                reset()
+                cfg=nil
+            end
+            reason="user"
+        elseif not cfg then
+            cfg=load_settings()
+            if not cfg then return end
+            RegisterScriptCallback("load",prepare)
+            RegisterScriptCallback("net_destroy",prepare)
+            prepare()
+        end
+    end
+    pf_insects_options.install(apply)
+    if getFS():exist("$game_scripts$","pf_winter.script") then reason="winter" return end
+    apply(pf_insects_options.is_enabled())
+end
+on_game_start()

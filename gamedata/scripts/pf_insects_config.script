@@ -1,0 +1,147 @@
+-- A private, deliberately small LTX subset. Never feed bad sections to CInifile.
+local names = {"gnats","mosquitoes","fireflies","butterflies","dragonflies","moths","bees"}
+local function warn(section, key, why)
+    printf("! [pf_insects] [%s] %s: %s", section, key, why)
+end
+
+local function read_text(path, file)
+    local entry = getFS():exist(path, file)
+    if not entry then return end
+    local data = r_file_as_string(entry.name)
+    if type(data)=="string" and #data<65536 then
+        return data:gsub("^\239\187\191","")
+    end
+end
+
+local function parse(text)
+    local tab, section = {}
+    for raw in text:gmatch("[^\r\n]+") do
+        local line = raw:match("^%s*([^;]-)%s*;") or raw:match("^%s*(.-)%s*$")
+        if line ~= "" then
+            local name = line:match("^%[([%w_]+)%]$")
+            if name then
+                if tab[name] then return warn(name,"section","duplicate, disabled") end
+                tab[name], section = {}, name
+            else
+                local key, value = line:match("^([%w_]+)%s*=%s*(.*)$")
+                if not section or not key or tab[section][key] then
+                    return warn(section or "file",key or "line","invalid or duplicate, disabled")
+                end
+                tab[section][key] = value
+            end
+        end
+    end
+    return tab
+end
+
+local function curve(value)
+    local t = {}
+    for pair in ((value or "")..","):gmatch("([^,]*),") do
+        local h,m,v = pair:match("^%s*(%d%d):(%d%d)@([%d%.]+)%s*$")
+        h,m,v = tonumber(h),tonumber(m),tonumber(v)
+        if not v or h > 23 or m > 59 or v > 1 then return end
+        local tm = h*60+m
+        if #t > 0 and tm <= t[#t].time then return end
+        t[#t+1] = {time=tm, value=v}
+    end
+    if #t == 0 then return end
+    t[#t+1] = {time=t[1].time+1440,value=t[1].value}
+    return t
+end
+
+function activity(kind, minute)
+    if not kind.enabled then return 0 end
+    local t = kind.curve
+    if minute < t[1].time then minute = minute+1440 end
+    for i=2,#t do
+        local a,b = t[i-1], t[i]
+        if minute <= b.time then
+            return a.value+(b.value-a.value)*(minute-a.time)/(b.time-a.time)
+        end
+    end
+    return 0
+end
+
+function read()
+    local raw = read_text("$game_config$","plugins\\pf_insects.ltx")
+    if not raw or #raw==0 then return warn("file","pf_insects.ltx","missing or empty") end
+    local tab = parse(raw)
+    if not tab then return end
+    local section = "pf_insects"
+    local function get(k) return tab[section] and tab[section][k] end
+    local function num(k, fallback, lo, hi, integer)
+        local v = tonumber(get(k))
+        if v and v>=lo and v<=hi and (not integer or v==math.floor(v)) then return v end
+        warn(section,k,"using "..fallback)
+        return fallback
+    end
+    local function enabled()
+        local v = (get("enabled") or ""):lower()
+        if v=="true" or v=="1" or v=="on" then return true end
+        if v~="false" and v~="0" and v~="off" then warn(section,"enabled","disabled") end
+        return false
+    end
+    if not enabled() then return end
+    local cfg = {kinds={}, density=num("density",1,0,2), limit=num("max_groups",7,0,24,true),
+        volume=num("volume",.25,0,1), voices=num("max_sound_groups",1,0,4,true)}
+    cfg.trigger=get("buzz_start_m") and num("buzz_start_m",4.5,.5,60) or 4.5
+    cfg.buzz_in=get("buzz_fade_in_ms") and num("buzz_fade_in_ms",500,50,3000) or 500
+    cfg.buzz_fade=get("buzz_fade_m") and num("buzz_fade_m",4,.1,60) or 4
+    if cfg.density==0 or cfg.limit==0 then return end
+    section="lighting"
+    cfg.wing=get("wing_brightness") and num("wing_brightness",1,.25,1.5) or 1
+    cfg.shade=get("shade_scale") and num("shade_scale",.80,.3,1) or .80
+    cfg.glow=get("firefly_brightness") and num("firefly_brightness",.90,.1,1) or .90
+    section="habitat"
+    cfg.shore=num("shore_m",18,0,62)
+    cfg.spacing=num("spacing_m",7,0,60)
+    cfg.rain=num("rain_stop",0.15,0,1)
+    cfg.quiet=num("quiet_before_surge_min",20,0,180)*60
+    section="reactions"
+    cfg.pass=num("pass_m",1.2,0,8)
+    cfg.shot=num("shot_m",20,0,50)
+    cfg.delay=num("return_delay_s",20,0,600)*1000
+    section="performance"
+    cfg.refresh=num("refresh_ms",2500,500,30000,true)
+    cfg.near=num("near_m",20,0,50)
+    cfg.fade=num("fade_m",5,0,50)
+    cfg.rays=num("max_rays_per_frame",6,1,16,true)
+    cfg.starts=num("max_starts_per_frame",1,1,4,true)
+    local grass=read_text("$game_levels$","pripyat_full\\level.grass.ltx") or ""
+    cfg.models=grass:match("models_hash%s*=%s*(%x+)") or ""
+    local defaults={{2,35,9,.9,1.9,.58},{1,25,7,1,2,.32},{1,100,0,.45,1.4,.04},
+        {2,50,0,.35,1.3,.80},{1,45,7,.65,1.9,.62},{1,30,0,.15,.9,.58},
+        {2,32,7,.7,1.45,.86}}
+    local count=0
+    for id,name in ipairs(names) do
+        section=name
+        local d=defaults[id]
+        local k={name=name,id=id,enabled=enabled(),amount=0}
+        cfg.kinds[id]=k
+        if k.enabled then
+            k.limit=num("max_groups",d[1],0,24,true)
+            k.spawn=get("spawn_scale") and num("spawn_scale",d[6],0,2) or d[6]
+            if id==6 then
+                k.gap=get("fire_gap_m") and num("fire_gap_m",1.2,1,3) or 1.2
+                k.lift=get("fire_lift_m") and num("fire_lift_m",1,.8,3) or 1
+            end
+            k.range=num("visible_m",d[2],1,id==3 and 150 or 75)
+            k.sound=math.min(k.range,num("sound_m",d[3],0,60))
+            k.fade=math.min(cfg.fade,k.range)
+            k.scale=get("size_scale") and num("size_scale",1,.5,2) or 1
+            k.curve=curve(get("activity"))
+            if not k.curve then warn(name,"activity","species disabled") end
+            k.enabled=k.curve~=nil and k.limit>0 and k.spawn>0
+            local a,b=(get("height_m") or ""):match("^([%d%.]+)%s*,%s*([%d%.]+)$")
+            a,b=tonumber(a),tonumber(b)
+            if not a or not b or a<0.05 or b<a or b>6 then
+                warn(name,"height_m","using defaults")
+                a,b=d[4],d[5]
+            end
+            k.low,k.high=a,b
+            if id==3 then k.far=num("far_from_m",50,0,150) end
+            if k.enabled then count=count+1 end
+        end
+    end
+    if count>0 then return cfg end
+end

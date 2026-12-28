@@ -1,0 +1,377 @@
+-- One owner for story progress, the active ALife ID, and level callbacks.
+-- Save only plain tables. The trail is bounded and exists only on hunt nights.
+local I,R,S={},{},nil
+local cfg
+
+function I.settings()
+    local ini,section=system_ini(),"pf_shade_settings"
+    cfg={test=ini:r_float(section,"test_delay_sec"),force=ini:r_u32(section,"test_scenario"),
+        sprint=ini:r_float(section,"sprint_speed")}
+end
+
+function I.load_state(data)
+    R.saved=data.pf_shade
+end
+
+function I.save_state(data)
+    data.pf_shade=S or R.saved
+end
+
+-- Music belongs to the whole encounter, not to a particular ALife ID.
+-- Refresh a short lease on the location track only. Other scores and
+-- radios retain their own keys and the player's mixer settings stay intact.
+function I.music(active)
+    if active then
+        local now=time_global()
+        if R.music and now>=R.music and now-R.music<300 then return end
+        local mixer=pf_copyright_music
+        if mixer and mixer.set_level_duck and mixer.clear_level_duck then
+            mixer.set_level_duck("pf_shade",0,1500)
+            R.music=now
+        end
+    elseif R.music then
+        R.music=nil
+        pf_copyright_music.clear_level_duck("pf_shade")
+    end
+end
+
+function I.unload()
+    I.music(false)
+    if R.live then
+        pf_shade_stage.reset(false)
+        pf_shade_car.reset()
+        pf_shade_nav.reset()
+    end
+    R,S={},nil
+end
+
+function I.load()
+    local saved=R.saved
+    I.unload()
+    R.saved=saved
+end
+
+local function arrival_delay(saved)
+    if saved and saved>=15*60 and saved<=30*60 then return saved end
+    return math.random(15,30)*60
+end
+
+-- Roll once and keep the result even across a skipped night or a reload
+-- during the encounter. "due" is a midnight index, never a YYYYMMDD sum.
+function I.plan(intro,due,kind,delay)
+    return {kind=kind or (intro<3 and intro+1 or math.random(3)),
+        due=due,delay=arrival_delay(delay),
+        following=intro<2 and intro+2 or math.random(3),gap=math.random(2,3)}
+end
+
+function I.calendar(clock)
+    local start=level.get_start_time()
+    local age=clock:diffSec(start)
+    local _,_,_,h,m,s=start:get()
+    return math.floor((age+h*3600+m*60+s)/86400),age>=3*86400
+end
+
+function I.restore()
+    if not cfg then I.settings() end
+    S=R.saved or alife_storage_manager.get_state().pf_shade or {intro=0}
+    R.saved,R.live=nil,true
+    -- Older local saves can contain a live object or a partially elapsed night.
+    if not S.plan then S.plan=I.plan(S.intro,nil,S.kind,S.delay) end
+    -- Reroll old plans outside the current range. Preserve
+    -- accrued outdoor time and the pending natural scene during a test.
+    S.plan.delay=arrival_delay(S.plan.delay)
+    local pending=S.manual and S.pending or S
+    if pending.kind and not pending.id and not pending.withdrawn then pending.delay=S.plan.delay end
+    if S.id and not S.day then S.day=I.calendar(game.get_game_time()) end
+    if S.grab then S.grab=0 end
+    -- Never resume a half faded screen or replay a nonlethal hit on load.
+    if S.scare then I.finish() end
+    if S.leave and not S.abort then S.leave,S.departure=nil,nil end
+    if S.rest and not S.breaks then S.breaks,S.tracked,S.lost=1,nil,0 end
+end
+
+function I.clear()
+    if S.id then pf_shade_stage.remove(S) end
+    pf_shade_car.reset()
+    pf_shade_nav.reset()
+    R.next,R.roof,R.safety,R.missing,R.check=0,0,0,0,0
+    R.outside=nil
+end
+
+function I.finish()
+    I.clear()
+    if S.manual then
+        -- Restore the interrupted night without consuming a story slot.
+        -- A hunt needs a fresh trail after time spent in a console scene.
+        local pending=S.pending or {}
+        pending.intro,pending.plan,pending.last_test=S.intro,S.plan,S.last_test
+        if pending.kind then pending.clock,pending.seq,pending.path,pending.age=0,0,{},0 end
+        S=pending
+        return
+    end
+    local intro,plan=S.intro,S.plan
+    if S.seen and cfg.force==0 then
+        intro=math.min(3,intro+1)
+        plan=I.plan(intro,S.day+plan.gap,plan.following)
+    end
+    S={intro=intro,plan=plan,date=S.date,done=true,last_test=S.last_test}
+end
+
+function I.scene(date,day,kind)
+    return {intro=S.intro,plan=S.plan,date=date,day=day,kind=kind,last_test=S.last_test,
+        delay=S.plan.delay,elapsed=0,seconds=0,clock=0,seq=0,path={},age=0}
+end
+
+function I.night(date,clock)
+    local day,eligible=I.calendar(clock)
+    if not eligible or (cfg.test<=0 and S.plan.due and day<S.plan.due) then return false end
+    local kind=cfg.force
+    if kind<1 or kind>3 then kind=S.plan.kind end
+    S=I.scene(date,day,kind)
+    R.next,R.roof,R.safety=0,0,0
+    return true
+end
+
+-- Console: run_string pf_shade.test() cycles 1,2,3. An explicit number
+-- selects a scene, 0 stops the test. Only update may touch ALife and effects.
+function test(kind)
+    if not db.actor or not db.actor:alive() or level.name()~="pripyat_full" then
+        printf("[pf_shade] Load a game in Pripyat first")
+        return
+    end
+    if not pf_city_horrors_settings.is_enabled() then
+        printf("[pf_shade] Enable city horrors")
+        return
+    end
+    if kind~=nil and kind~=0 and kind~=1 and kind~=2 and kind~=3 then
+        printf("[pf_shade] Use test(), test(1..3) or test(0)")
+        return
+    end
+    R.request=kind or ((S and S.last_test or 0)%3+1)
+    R.check=0
+    printf("[pf_shade] Test %d queued",R.request)
+end
+
+function I.manual(c,date,clock)
+    local kind=R.request
+    R.request=nil
+    if kind==0 then
+        if S.manual then I.finish() end
+        S.last_test=nil
+        printf("[pf_shade] Test stopped, next: 1")
+        return
+    end
+    local nav=pf_shade_nav
+    if nav.safe(c.pos) or not nav.outdoors(c.pos,c.car or c.a) then
+        printf("[pf_shade] Go outside, over 10 m from NPCs and campfires")
+        return
+    end
+    local p,lv,homing=nav.spawn(c.a,c.pos,kind==3 and c.pos or nil,c.car,kind)
+    if not p then
+        printf("[pf_shade] No clear spawn point. Face an open area and retry")
+        return
+    end
+    -- Settle a real encounter only after validating the test spawn. Chained
+    -- commands share one snapshot, never a stack of previous test objects.
+    if not S.manual and (S.id or S.withdrawn) then I.finish() end
+    local scene=I.scene(date,I.calendar(clock),kind)
+    scene.homing=homing
+    if S.manual then
+        scene.pending=S.pending
+    else
+        scene.pending={date=S.date,day=S.day,done=S.done,kind=S.kind,
+            delay=S.delay,elapsed=S.elapsed,seconds=S.seconds}
+    end
+    if kind==3 then pf_shade_trail.sample(scene,c.pos,0) end
+    I.clear()
+    S=scene
+    S.manual,S.started_at_night=true,select(4,clock:get())<5
+    if not pf_shade_stage.create(S,c.a,p,lv,c.pos) then
+        I.finish()
+        printf("[pf_shade] Spawn failed. Retry test %d",kind)
+        return
+    end
+    S.last_test=kind
+    pf_shade_car.update(c.a,true)
+    printf("[pf_shade] Test %d active, next: %d",kind,kind%3+1)
+end
+
+function I.start(c,game_dt,now)
+    if now>=R.roof then
+        R.outside=pf_shade_nav.outdoors(c.pos,c.car or c.a) and not pf_shade_nav.safe(c.pos)
+        R.roof=now+160
+    end
+    if not R.outside then return end
+    S.seconds=S.seconds+c.dt
+    S.elapsed=S.elapsed+game_dt
+    if cfg.test>0 then
+        if S.seconds<cfg.test then return end
+    elseif S.elapsed<S.delay or (S.kind==3 and S.clock<60) then return end
+    if now<R.next then return end
+    R.next=now+450
+    if pf_shade_nav.safe(c.pos) or not pf_shade_nav.outdoors(c.pos,c.car or c.a) then return end
+    local old=S.kind==3 and pf_shade_trail.begin(S,cfg.test>0) or nil
+    if S.kind==3 and not old then return end
+    local p,lv,homing=pf_shade_nav.spawn(c.a,c.pos,old,c.car,S.kind)
+    if p and pf_shade_stage.create(S,c.a,p,lv,homing and c.pos or old or c.pos) then
+        S.homing=homing
+        pf_shade_car.update(c.a,true)
+    end
+end
+
+-- The encounter, music lease and vehicle lock outlive the hunter object.
+function I.withdraw()
+    if S.id then pf_shade_stage.remove(S) end
+    S.clip,S.withdrawn=nil,true
+    R.missing=0
+end
+
+function I.play(c,now)
+    local stage=pf_shade_stage
+    local gone
+    c.o,gone=stage.client(S)
+    if gone then I.finish() return end
+    if not c.o then
+        R.missing=(R.missing or 0)+c.dt
+        if R.missing>12 then I.finish() end
+        return
+    end
+    R.missing=0
+    S.age=S.age+c.dt
+    stage.effects(c.dt)
+    c.p=stage.point(S.p)
+    local clip=pf_shade_encounter.update(S,c)
+    if clip=="withdraw" then return I.withdraw() end
+    if clip=="end" or clip=="kill" then
+        I.finish()
+        if clip=="kill" and c.a:alive() then c.a:kill(c.a) end
+        return
+    end
+    stage.draw(S,c.o,clip,c.dt,c)
+    S.clip=clip
+end
+
+function I.tick()
+    local a,dev=db.actor,device()
+    if not a or dev.precache_frame>0 or not app_ready() or dev:is_paused() then
+        R.time,R.game=nil,nil
+        return
+    end
+    if not S then I.restore() end
+    local active=S.id or S.withdrawn
+    if not a:alive() or not pf_city_horrors_settings.is_enabled() then
+        if active then I.finish() end
+        R.request,R.time,R.game=nil,nil,nil
+        return
+    end
+    local now=time_global()
+    if R.check and now<R.check and not active then return end
+    local game_time=game.get_game_time()
+    local y,m,d,h=game_time:get()
+    local date=y*10000+m*100+d
+    local night=h<5 and level.name()=="pripyat_full"
+    -- Crossing dawn ends the encounter even during a time skip, a menu
+    -- or an emission. Let an actual grab or stun finish its camera first.
+    if active and not S.grab and not S.scare and
+        (S.date~=date or (not night and (not S.manual or S.started_at_night))) then
+        I.finish()
+        return
+    end
+    if active then
+        local view_vehicle=S.cabin and S.cabin.driver or (S.pull and S.vehicle)
+        pf_shade_car.update(a,true,view_vehicle)
+    end
+    if not active and not R.request then
+        -- An old fast-mode save may already be counting a night in the gap.
+        local early=cfg.test<=0 and S.day and S.plan.due and S.day<S.plan.due
+        if not night or (S.date==date and (S.done or early)) or
+            ((S.date~=date or not S.day) and not I.night(date,game_time)) then
+            R.check,R.time,R.game=now+450,nil,nil
+            return
+        end
+    end
+    -- The optional night raid already defers to an active Shade. Give
+    -- an ongoing raid priority too, without consuming a night or test.
+    if not active and R.request~=0 then
+        local raid=rawget(_G,"pf_echo_raid")
+        if raid and raid.locked and raid.locked() then
+            if R.request then printf("[pf_shade] Vehicle raid active. Retry after combat") end
+            R.request,R.check,R.time,R.game=nil,now+450,nil,nil
+            return
+        end
+    end
+    local dt=R.time and (now-R.time)/1000 or 0
+    local delta=R.game and game_time:diffSec(R.game) or 0
+    R.time,R.game=now,game_time
+    if dt<0 or dt>1 or delta<0 or delta>dt*level.get_time_factor()+2 then
+        if S.kind==3 then S.seq,S.path,S.cursor,S.last_seen=0,{},nil,nil end
+        return
+    end
+    if not S.grab and not S.scare and (a:is_talking() or level.main_input_receiver() or surge_manager.is_started()
+        or has_alife_info("actor_is_sleeping") or has_alife_info("sleep_active")) then return end
+    local car=pf_shade_car.current(a)
+    local pos=car and car:position() or a:position()
+    local c={a=a,dev=dev,car=car,pos=pos,dt=dt,sprint=cfg.sprint}
+    if R.request then
+        I.manual(c,date,game_time)
+        return
+    end
+    if S.kind==3 then
+        -- While waiting on the same branch, record its last reachable
+        -- ground point. A minute later the trail must not start in the air.
+        local trail=pos
+        if S.withdrawn and not car and pos.y-S.p.y>=.8 and
+            (pos.x-S.p.x)^2+(pos.z-S.p.z)^2<=4^2 then
+            trail=S.p
+        end
+        pf_shade_trail.sample(S,trail,dt)
+    end
+    if not active then
+        R.next,R.roof=R.next or 0,R.roof or 0
+        I.start(c,delta,now)
+        return
+    end
+    if S.abort then I.finish() return end
+    -- Check again on the exact return frame, even between safety polls.
+    if not S.grab and not S.scare and (now>=(R.safety or 0) or
+        (S.withdrawn and S.rest and S.rest<=dt)) then
+        R.safety=now+150
+        local safe,zone=pf_shade_nav.safe(pos)
+        if safe then
+            if S.kind~=3 or pf_shade_hunt.shelter(S,zone)=="end" then return I.finish() end
+            if not S.withdrawn then I.withdraw() end
+            return
+        elseif S.sheltered then
+            S.sheltered,S.rest=nil,math.random(30,60)
+            return
+        end
+    end
+    if S.withdrawn then return pf_shade_hunt.resume(S,c) end
+    I.play(c,now)
+end
+
+function I.frame()
+    I.tick()
+    if R.music or (S and (S.id or S.withdrawn)) then
+        I.music(S and (S.id or S.withdrawn))
+    end
+end
+
+function I.update()
+    if R.failed then return end
+    local ok,err=xpcall(I.frame,debug.traceback)
+    if not ok then
+        R.failed=true
+        pcall(I.music,false)
+        printf("! [pf_shade] %s",tostring(err))
+        if S and (S.id or S.withdrawn) then pcall(I.finish) end
+        pf_shade_car.reset()
+        pf_shade_stage.reset(true)
+    end
+end
+
+RegisterScriptCallback("save_state",I.save_state)
+RegisterScriptCallback("load_state",I.load_state)
+RegisterScriptCallback("net_destroy",I.unload)
+RegisterScriptCallback("load",I.load)
+RegisterScriptCallback("update",I.update)

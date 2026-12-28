@@ -1,0 +1,98 @@
+-- The form is part of the OGF. Each world-space strip prints four atlas cells.
+-- Atlas coordinates, paper tilt and dimensions match pf_hf_board\form.dds.
+local UNIT = 1.23/1440
+local C, S = math.cos(math.rad(.76)), math.sin(math.rad(.76))
+local STRIP = "pf_hf_board\\line.hfpm"
+local MAX_NICK = 32
+local function component(i,j,k,x,y,z)
+    return vector():set(i.x*x+j.x*y+k.x*z,i.y*x+j.y*y+k.y*z,i.z*x+j.z*y+k.z*z)
+end
+local function place(block, pos, m, x, y, w, h)
+    local i,j,k = m.i,m.j,m.k
+    local u,v = x-532,y-545
+    local a,b = (532-720 + C*u-S*v)*UNIT, .39071 + (480-545 - S*u-C*v)*UNIT
+    -- The writing surface is 5.88 mm from the centre along local +Z.
+    local origin = component(i,j,k,a,b,.00547)
+    origin:add(pos)
+    local transform = matrix():identity()
+    transform.i = component(i,j,k, C*w*UNIT,-S*w*UNIT,0)
+    transform.j = component(i,j,k,-S*h*UNIT,-C*h*UNIT,0)
+    transform.k = k
+    transform.c = origin
+    block.handle.matrix = transform
+end
+local function channel(byte)
+    -- Fcolor::get floors each channel after multiplication by 255.
+    return math.min(1,(byte+.25)/255)
+end
+local function append(out,text,x,y,w,h)
+    local padded = text.."   "
+    for n=1,#text,4 do
+        local a,b,c,d = padded:byte(n,n+3)
+        if a~=32 or b~=32 or c~=32 or d~=32 then
+            out[#out+1] = {x=x+(n-1)*w,y=y,w=w,h=h,
+                color=fcolor():set(channel(a),channel(b),channel(c),channel(d))}
+        end
+    end
+end
+local function date_cell(char)
+    return string.char(char=="." and 11 or tonumber(char)+1)
+end
+local function layout(snapshot)
+    local result = {}
+    local date = snapshot.date:gsub("[%d%.]",date_cell)
+    append(result,date,739,349,11.4,20)
+    for n,row in ipairs(snapshot.rows) do
+        local y = 441+30*(n-1)
+        local nick = row.nick
+        if #nick>MAX_NICK then nick=nick:sub(1,MAX_NICK-1).."\133" end
+        append(result,nick,288,y,math.min(16,399/#nick),28)
+        local rank = row.rank
+        if #rank>3 and #rank<=7 then
+            rank=rank:reverse():gsub("(%d%d%d)","%1 "):reverse():gsub("^ ","")
+        end
+        local width = math.min(16,143/#rank)
+        append(result,rank,856-width*#rank,y,width,28)
+        if row.own then append(result,"\12",177,y,23,26) end
+    end
+    return result
+end
+
+function dispose(s)
+    if s.pool then
+        debug_render.clear_owner(s.prefix)
+        s.pool,s.blocks,s.visible = nil,nil,false
+    end
+end
+function show(s,visible)
+    if not s.blocks or s.visible==visible then return end
+    for _,v in ipairs(s.blocks) do v.handle.visible=visible end
+    s.visible=visible
+end
+function move(s,pos,m)
+    if not s.blocks then return end
+    for _,v in ipairs(s.blocks) do place(v,pos,m,v.x,v.y,v.w,v.h) end
+end
+function prepare(s,snapshot,pos,m)
+    if not debug_render or not debug_render.available() then return false end
+    if s.pool and s.pool[1] and not s.pool[1]:valid() then dispose(s) end
+    local next_blocks=layout(snapshot)
+    s.pool=s.pool or {}
+    -- Keep space for the editor and simultaneous UI previews. Reuse the
+    -- high-water mark, bounded by 3 + 10*(8+4) + 1 handles per board.
+    if #next_blocks>#s.pool and debug_render.object_count()+#next_blocks-#s.pool>3800 then return false end
+    for i=#s.pool+1,#next_blocks do
+        local model=debug_render.add_model(s.prefix..i,STRIP)
+        if not model or not model:valid() then return false end
+        s.pool[i]=model
+    end
+    -- All allocations have succeeded. Swap the complete list in one update.
+    show(s,false)
+    for i,v in ipairs(next_blocks) do
+        v.handle=s.pool[i]
+        v.handle.color=v.color
+    end
+    s.blocks=next_blocks
+    move(s,pos,m)
+    return true
+end

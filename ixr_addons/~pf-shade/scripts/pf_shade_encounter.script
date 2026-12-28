@@ -1,0 +1,321 @@
+-- Story encounters have no damage path. Only the hunt can request a kill.
+local shift_seconds=8
+-- The longest four-limb turn reaches 2.28 m from the root. Leave room
+-- for the bottom of a wide, downward-looking view as well as the fingers.
+local rear_distance=3.85
+local function gaze(c,high,dot)
+    local cam=c.dev.cam_pos
+    local aim=pf_shade_stage.point(c.p,high)
+    local v=vector():sub(aim,cam)
+    if v:dotproduct(c.dev.cam_dir)<dot*v:magnitude() then return false end
+    local ignore=c.a
+    if c.car and c.car:get_car():is_first_person_camera() then
+        if not pf_shade_car.glass(c.car,cam,aim) then return false end
+        ignore=c.car
+    end
+    return pf_shade_nav.visible(cam,aim,ignore,c.o)
+end
+
+function observe(s,c)
+    local m=pf_shade_stage
+    local low=s.clip=="rush" or s.clip=="sneak" or s.clip=="crouch"
+    local high=low and 1.03 or 1.87
+    local eye=m.point(c.p,high)
+    local chest=m.point(c.pos,c.car and 1 or 1.2)
+    c.d=c.p:distance_to(c.pos)
+    c.sees=pf_shade_nav.visible(eye,chest,c.o,c.car or c.a)
+    local broad=math.cos(math.atan(math.tan(math.rad(c.dev.fov)*.5)
+        *math.sqrt(1+(c.dev.width/math.max(1,c.dev.height))^2))+.1)
+    c.look=s.kind==2 and not c.car and c.d<=10 and c.sees and c.dev.cam_dir.y>-.8 and
+        (gaze(c,high,.80) or gaze(c,1.34,.80))
+    c.view=c.look or gaze(c,high,broad) or gaze(c,.74,broad)
+    -- The larger cone prevents visible relocations even at the screen edges.
+    -- Credit only a sustained, unobstructed sighting or a distinct cue.
+    if s.kind==1 then
+        -- Each distance needs its own sustained look. Peripheral vision
+        -- protects the edges of the screen but does not advance the story.
+        local center=math.cos(math.rad(c.dev.fov)*.43)
+        local focused=c.view and (c.sees or c.car) and gaze(c,2.06,center)
+        s.exposure=focused and (s.exposure or 0)+c.dt or 0
+        if s.exposure>=.55 then s.noticed,s.seen=true,true end
+    elseif not s.seen then
+        local center=math.cos(math.rad(c.dev.fov)*.5)
+        local visible=c.view and (gaze(c,high,center) or gaze(c,.74,center))
+        s.exposure=visible and (s.exposure or 0)+c.dt or 0
+        if s.exposure>=(s.kind==2 and .45 or .25) then s.seen=true end
+    end
+end
+
+local function start_scare(s,c)
+    -- Recheck right at contact, between periodic safety samples.
+    if pf_shade_nav.safe(c.pos) then return "end" end
+    pf_shade_stage.face(s,c.p,c.pos)
+    s.scare,s.seen,s.dash=0,true,nil
+    return pf_shade_stage.scare(s,c)
+end
+
+local function aimed(c)
+    if not c.view or c.car or not c.a:active_item() then return false end
+    -- Scoped weapons can use a separate lens without changing Device.fov.
+    if c.dev.fov>=get_console():get_float("fov")*.96 and
+        (not level.is_ui_shown() or level.indicators_shown()) then return false end
+    return gaze(c,1.92,.981) or gaze(c,1.02,.981)
+end
+
+local function vanish(s,c,advance)
+    s.gap_at,s.gap_origin,s.exposure=s.age,pf_shade_stage.pack(c.pos),0
+    s.glimpses=(s.glimpses or 0)+(advance and 1 or 0)
+    s.noticed,s.rear_step,s.probe,s.settle=nil,nil,nil,nil
+    if not c.car then pf_shade_stage.sound("heel",pf_shade_stage.point(c.p,.28)) end
+    return "idle"
+end
+
+local function empty_air(s,c)
+    -- Only a sound remains. Its source stays behind the original heading,
+    -- so turning can never bring a stationary face into the frame.
+    local dir=c.dev.cam_dir
+    local len=math.sqrt(dir.x^2+dir.z^2)
+    if not s.whisper then
+        if len<.1 then
+            dir=c.a:direction()
+            len=math.sqrt(dir.x^2+dir.z^2)
+            if len<.1 then return "end" end
+        end
+        local x,z=dir.x/len,dir.z/len
+        local eye=c.dev.cam_pos
+        local source=vector():set(eye.x-x*.94+z*.17,eye.y-.08,eye.z-z*.94-x*.17)
+        if not pf_shade_nav.visible(eye,source,c.a) then
+            source:set(eye.x-x*.28,eye.y,eye.z-z*.28)
+        end
+        s.whisper,s.wh_x,s.wh_z=s.age,x,z
+        pf_shade_stage.sound("first",source)
+        s.seen=true
+    elseif s.age-s.whisper<=1.65 then
+        local eye=c.dev.cam_pos
+        local p=vector():set(eye.x-s.wh_x*.94,eye.y-.08,eye.z-s.wh_z*.94)
+        pf_shade_stage.breath_position(p)
+    end
+    if (len>.1 and (dir.x*s.wh_x+dir.z*s.wh_z)<.45*len) or s.age-s.whisper>3.5 then
+        return "end"
+    end
+    return "idle"
+end
+
+-- Unnoticed relocations stay in the same distance band. Never substitute
+-- the final whisper when the search for the next position fails.
+local function relocate(s,c)
+    if s.age<(s.probe or 0) then return end
+    s.probe=s.age+.75
+    local p,lv=pf_shade_nav.sighting(c.pos,c.dev,math.random(2)==1 and 1 or -1,s.p,s.glimpses==1,c.car)
+    if not p then return end
+    local m=pf_shade_stage
+    s.p,s.lv,s.gap_at,s.gap_origin=m.pack(p),lv,nil,nil
+    s.arrived,s.probe,s.exposure=s.age,nil,0
+    s.settle=s.age+1.18
+    m.face(s,p,c.pos)
+    m.sound("heel",m.point(p,.28))
+    m.sound("turn",m.point(p,1.72))
+end
+
+local function sighting(s,c)
+    local m=pf_shade_stage
+    if s.gap_at then
+        if s.whisper then return empty_air(s,c) end
+        local elapsed=s.age-s.gap_at
+        -- The last step closes in from behind before the breath. The
+        -- figure stays hidden throughout, even if the actor turns.
+        if s.glimpses>=2 and not s.rear_step and elapsed>=.38 and not c.car then
+            s.rear_step=true
+            local dir=c.dev.cam_dir
+            local len=math.sqrt(dir.x^2+dir.z^2)
+            if len>.1 then
+                local p=vector():set(c.pos.x-dir.x*3/len,c.pos.y+.28,c.pos.z-dir.z*3/len)
+                if pf_shade_nav.visible(c.dev.cam_pos,p,c.a) then m.sound("heel",p) end
+            end
+        end
+        if elapsed<.8 or (elapsed<3.8 and c.pos:distance_to_sqr(m.point(s.gap_origin))<3.5^2) then return "idle" end
+        if s.glimpses<2 then
+            relocate(s,c)
+            return "idle"
+        end
+        return empty_air(s,c)
+    end
+    local outside=c.car and not c.car:get_car():is_first_person_camera()
+    if aimed(c) then s.seen=true return vanish(s,c,true) end
+    -- Approaching the watcher leaves only the breath, even in a sprint.
+    -- No physical contact, hit, blackout or restriction on the player's view.
+    if c.d<=16 then
+        if not c.sees then return vanish(s,c) end
+        if pf_shade_nav.safe(c.pos) then return "end" end
+        s.gap_at=s.age
+        return empty_air(s,c)
+    end
+    -- In orbit mode the lens can get close while the car is still far away.
+    -- Suppress the silhouette as soon as the lens crosses the same boundary.
+    if outside and c.dev.cam_pos:distance_to_sqr(c.p)<=16^2 then
+        return vanish(s,c,c.view or s.noticed)
+    end
+    if not s.arrived then
+        m.gait(s)
+        s.arrived=s.age
+        m.sound("heel",m.point(c.p,.28))
+    end
+    local in_frame=c.view or (outside and not pf_shade_nav.offscreen(c.p,c.dev))
+    if s.noticed and (s.exposure>=3.25 or not in_frame or (not outside and not c.sees)) then
+        return vanish(s,c,true)
+    end
+    if not s.noticed and s.age-s.arrived>=shift_seconds and not in_frame then
+        relocate(s,c)
+        return "idle"
+    end
+    -- Only a short approach from a new spot. Stop when the camera turns
+    -- or before crossing the 16 m boundary, even if the actor stands still.
+    if s.settle then
+        if not in_frame and c.sees and s.age<s.settle and c.d>17.15 then
+            return m.move(s,c,c.pos,1.35,false,m.gait(s,true))
+        end
+        s.settle=nil
+    end
+    m.face(s,c.p,c.pos)
+    return "idle"
+end
+
+-- Use a horizontal basis even when the actor points the lamp at the floor.
+-- If caught in the open, take a tangent past the actor's shoulder. Never aim
+-- a segment from the front straight through the actor to the point behind.
+local function approach(s,c)
+    local dir=c.dev.cam_dir
+    local len=math.sqrt(dir.x^2+dir.z^2)
+    if len<.01 then
+        dir=c.a:direction()
+        len=math.max(.001,math.sqrt(dir.x^2+dir.z^2))
+    end
+    local dx,dz=dir.x/len,dir.z/len
+    local x,z=c.p.x-c.pos.x,c.p.z-c.pos.z
+    local front,side=x*dx+z*dz,x*dz-z*dx
+    local dist=math.sqrt(x*x+z*z)
+    local behind=front<-.54*dist
+    local ahead,across=-rear_distance,0
+    if not behind then
+        if not s.flank or (math.abs(side)>1.1 and s.flank*side<0) then
+            s.flank=side<0 and -1 or 1
+        end
+        local theta=math.min(math.pi,math.acos(math.min(1,math.max(-1,front/math.max(.01,dist))))+.95)
+        local radius=rear_distance+.08*math.min(6,c.speed)
+        ahead=radius*math.cos(theta)
+        across=s.flank*radius*math.sin(theta)
+        if dist>3.4 and front>1 then ahead=0 end
+    else
+        s.flank=nil
+    end
+    local dest=vector():set(c.pos.x+dx*ahead+dz*across,c.pos.y,c.pos.z+dz*ahead-dx*across)
+    local close=front<-.87*dist and c.sees and dist<=rear_distance+.65 and math.abs(c.p.y-c.pos.y)<.8
+    local settled=(front-ahead)^2+(side-across)^2<=(c.speed>.15 and .03 or .2)^2
+    return dest,close,settled,dx,dz
+end
+
+-- One clock for the whole cabin scene, including chase and free cameras.
+-- Keep only plain data in the save. Changing view never replays an impact.
+local cabin_cues={{1.45,"claw"},{3.19,"palm"},{3.98,"heel"},{4.91,"palm"}}
+local function cabin(s,c)
+    local m,car=pf_shade_stage,pf_shade_car
+    if not s.cabin then
+        m.quiet()
+        s.dash,s.breath,s.second=nil,nil,nil
+        s.cabin={at=s.age,next=1}
+    end
+    local q=s.cabin
+    local t=s.age-q.at
+    if t>=.85 then
+        q.driver=c.car:id()
+        car.driver_view(c.car)
+    end
+    if t>=9.65 then
+        if pf_shade_nav.safe(c.pos) then return "end" end
+        s.scare,s.seen=0,true
+        return m.scare(s,c)
+    end
+    local cue=cabin_cues[q.next]
+    if cue and t>=cue[1] then
+        m.sound(cue[2],car.cabin_point(c.car,q.next))
+        q.next,s.seen=q.next+1,true
+    end
+    if t>=5.85 then
+        local p=car.cabin_point(c.car)
+        if not q.breath then
+            q.breath=t
+            m.sound("cabin_first",p)
+        elseif not q.second and t-q.breath>=1.8 then
+            q.second=true
+            m.sound("cabin_second",p)
+        end
+        m.breath_position(p)
+    end
+    -- Keep following on walkable ground so leaving the car before the
+    -- impact continues the same encounter on foot without a second spawn.
+    if c.d>6.5 then return m.move(s,c,c.pos,2.4,false,m.gait(s,true)) end
+    m.face(s,c.p,c.pos)
+    return m.gait(s)=="rush" and "crouch" or "idle"
+end
+
+-- Once seen at short range, finish one short lunge even if the actor
+-- looks away. A wall, a car or a different floor still prevents contact.
+local function stalk(s,c)
+    local m=pf_shade_stage
+    if c.car then return cabin(s,c) end
+    if s.cabin then m.quiet(); s.cabin=nil end
+    if not c.sees or math.abs(c.p.y-c.pos.y)>=.8 or s.age>=(s.dash or 0) then s.dash=nil end
+    if c.look and not s.dash and math.abs(c.p.y-c.pos.y)<.8 then
+        s.dash=s.age+1.35
+        s.breath=nil
+        m.quiet()
+    end
+    if s.dash then
+        if c.d<=1.43 then return start_scare(s,c) end
+        local t=1.08/c.d
+        local stop=vector():set(c.pos.x+(c.p.x-c.pos.x)*t,c.pos.y,c.pos.z+(c.p.z-c.pos.z)*t)
+        return m.move(s,c,stop,math.min(12.5,(c.d-1.08)/math.max(c.dt,.001)),false,m.gait(s))
+    end
+    local rear,close,settled,dx,dz=approach(s,c)
+    if s.breath and (not c.sees or c.d>rear_distance+1.25 or math.abs(c.p.y-c.pos.y)>=.8) then
+        m.quiet()
+        s.breath=nil
+    end
+    if close or s.breath then
+        -- Put both breaths at ear level, independent of stance or camera pitch.
+        local eye=c.dev.cam_pos
+        local source=vector():set(eye.x-dx*.94,eye.y-.08,eye.z-dz*.94)
+        if close and (not s.breath or s.breath>=6.3) then
+            s.breath,s.second,s.seen=0,nil,true
+            m.sound("first",source)
+        end
+        s.breath=s.breath+c.dt
+        if s.breath>=1.78 and not s.second and close then
+            m.sound("second",source)
+            s.second=true
+        end
+        m.breath_position(source)
+    end
+    if not close or not settled then
+        local speed=math.min(c.sprint,2.4+c.speed)
+        return m.move(s,c,rear,speed,false,m.gait(s,speed<4.2))
+    end
+    m.face(s,c.p,c.pos)
+    return m.gait(s)=="rush" and "crouch" or "idle"
+end
+
+function update(s,c)
+    if c.car and not s.stalled then
+        s.stalled=true
+        if s.kind==3 then s.seen=true end
+        pf_shade_stage.sound("stall",c.pos)
+    end
+    if s.kind==2 and s.scare then return pf_shade_stage.scare(s,c) end
+    if s.kind==2 and c.car then
+        c.d=c.p:distance_to(c.pos)
+    elseif not s.gap_at then observe(s,c) end
+    pf_shade_stage.actor_motion(c)
+    if s.kind==3 then return pf_shade_hunt.update(s,c) end
+    if s.kind==1 then return sighting(s,c) end
+    return stalk(s,c)
+end

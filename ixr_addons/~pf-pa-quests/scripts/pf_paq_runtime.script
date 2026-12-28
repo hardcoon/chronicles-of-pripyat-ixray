@@ -5,7 +5,10 @@ local I={}
 local C=nil
 local S={data={version=3,serial=0,quests={},hostile={},cooldowns={}},native={},controls={},states={},rows={},next_tick=0}
 
-function configure(catalog) C=catalog end
+function configure(catalog,stashes)
+    C=catalog
+    I.stashes=stashes or I.stashes
+end
 function I.tr(key) return game.translate_string(key) end
 function I.title(n) return I.tr(string.format('pf_paq_%02d_title',n)) end
 function I.now() return math.max(0,game.get_game_time():diffSec(level.get_start_time())) end
@@ -173,6 +176,9 @@ function I.friendly(row)
 end
 function I.prepare(q)
     local spec=q.spec; q.targets={}; q.person=nil
+    if spec.kind=='stash' then
+        return I.stashes and I.stashes.grant_paq_hint and system_ini():section_exist(spec.section)
+    end
     if spec.kind=='fetch' or spec.kind=='repair' then return not spec.invalid end
     local reserved=I.reserved(q)
     local giver=I.position(q.giver)
@@ -325,6 +331,10 @@ end
 function I.budget(q)
     local value=C.cash[q.index]
     local s=q.spec
+    if s.kind=='stash' then
+        if not q.stash_distance then return end
+        return math.min(C.stash_reward_max,value+100*math.floor(q.stash_distance/C.stash_distance_step))
+    end
     if s.kind=='fetch' then
         local price=I.price(s.section,false,s.count,s.ammo)
         local count=s.count
@@ -375,8 +385,9 @@ function I.reward_pair(q)
     -- A useful item can always accompany money in the audited first-wave pool.
     if #q.rewards<2 then q.rewards[2]={kind='cash',cash=math.max(50,q.budget-50)} end
 end
-function I.reward_text(r)
+function I.reward_text(r,kind)
     if not r then return I.tr('pf_paq_unavailable') end
+    if r.kind=='cash' and kind=='stash' then return I.tr('pf_paq_stash_cash') end
     if r.kind=='cash' then return string.format(I.tr('pf_paq_reward_cash'),r.cash) end
     local item=I.highlight(I.item_label(r.section,r.count))
     return string.format(I.tr('pf_paq_reward_item'),item)
@@ -391,7 +402,60 @@ function I.closed_description(q,reason)
     end
     return I.tr('pf_paq_reason_'..reason)
 end
+-- The box may already be empty when the next quest tick runs. Get the exact
+-- spawned object from the hint, never a lookalike from another contract.
+function I.sync_stash(q)
+    if not q.hint then return end
+    local info=I.stashes.paq_hint_info(q.hint)
+    if not info then return end
+    q.hint.box_id=info.box_id
+    -- Freeze the trip at acceptance, even if the physical box streams in later.
+    if not q.stash_distance and info.position then
+        local distance=I.distance(I.position(q.giver),info.position)
+        if distance<math.huge then
+            q.stash_distance=distance
+            q.budget=I.budget(q)
+        end
+    end
+    if info.item and info.item.section==q.spec.section then
+        q.item=I.copy(info.item)
+        I.stashes.release_paq_hint(q.hint)
+        q.hint=nil
+    end
+end
+function I.stash_owner_alive(q)
+    -- Death can precede the next one-second population snapshot.
+    local owner=I.alive(q.giver)
+    return owner and owner:alive()
+end
+function I.unlock_stash_item(ref)
+    local client=level.object_by_id(ref.id)
+    if not I.same(client,ref) then return end
+    local item=client:cast_InventoryItem()
+    if item and item:IsQuestItem() then
+        local flags=item.m_flags
+        flags:set(CInventoryItem.FIsQuestItem,false)
+        item.m_flags=flags
+    end
+end
+function I.finish_stash(q)
+    I.sync_stash(q)
+    if q.hint then I.stashes.release_paq_hint(q.hint); q.hint=nil end
+    local item=I.object(q.item)
+    if item then
+        -- Unlock before requesting removal. If the server keeps the item,
+        -- reapply the override when it comes online again, including on load.
+        S.data.stash_cleanup=S.data.stash_cleanup or {}
+        S.data.stash_cleanup[item.id]=q.item
+        I.unlock_stash_item(q.item)
+        local ok,err=pcall(function() alife():release(item,true) end)
+        if not ok then I.log('stash item release: '..tostring(err)) end
+        S.inventory=nil
+    end
+    q.item=nil
+end
 function I.close(q,stage,reason)
+    if q.spec.kind=='stash' then I.finish_stash(q) end
     local native=db.actor:get_task(q.task_id,true)
     local description=native and reason and I.closed_description(q,reason)
     if native then
@@ -445,6 +509,17 @@ function I.group_done(q)
 end
 function I.active(q,starting)
     local spec=q.spec
+    if spec.kind=='stash' then
+        -- This is a personal errand. Nobody inherits the owner's belongings.
+        if not I.stash_owner_alive(q) then I.close(q,'failed','stash_owner_dead'); return end
+        if q.submitted then return end
+        I.sync_stash(q)
+        local item=I.object(q.item)
+        if q.item and not item then I.close(q,'failed','stash_item_lost'); return end
+        q.stage=item and item.parent_id==db.actor:id() and 'ready' or 'active'
+        if q.stage=='ready' then I.reward_pair(q) end
+        return
+    end
     -- Once the parcel changes hands only the recipient's group owes payment.
     if I.delivered(q) then
         I.handoff(q,'recipient',q.receiver_group)
@@ -517,6 +592,12 @@ function I.target(q)
         return I.alive(payer) and payer.id
     end
     local spec=q.spec
+    if spec.kind=='stash' then
+        if q.hint then return q.hint.box_id end
+        local item=I.object(q.item)
+        if item then return item.parent_id~=65535 and item.parent_id or item.id end
+        return
+    end
     if (spec.kind=='repair' or spec.kind=='courier') and q.item and not I.plan(q,true) then
         local o=I.object(q.item)
         if o then
@@ -545,6 +626,10 @@ function I.pda_text(q,recover_item,target)
     local kind=spec.kind
     if I.delivered(q) then return I.tr('pf_paq_pda_paid_at_recipient') end
     if q.submitted then return I.tr('pf_paq_pda_collect_reward') end
+    if kind=='stash' then
+        local step=q.stage=='ready' and 'return_' or 'find_'
+        return I.tr('pf_paq_pda_'..step..spec.key)
+    end
     if q.stage=='ready' then
         if kind=='repair' then return I.tr('pf_paq_pda_return_repaired') end
         if kind=='fetch' then
@@ -572,6 +657,7 @@ function I.dialog_text(q)
     local spec=q.spec
     if q.stage=='offer' then
         local text=I.tr('pf_paq_offer_'..I.variant_key(q))
+        if spec.kind=='stash' then return text end
         if spec.section then return string.format(text,I.request_label(spec,true)) end
         if spec.kind=='courier' then return string.format(text,I.highlight(I.tr('pf_paq_packet_in_speech'))) end
         return text
@@ -579,6 +665,9 @@ function I.dialog_text(q)
     if q.stage=='failed' and q.reason=='recipient_group_dead' then return I.tr('pf_paq_recipient_dead') end
     if not I.live(q) then return I.tr('pf_paq_no_work') end
     if q.submitted then return I.tr('pf_paq_submitted_prompt') end
+    if spec.kind=='stash' then
+        return I.tr(q.stage=='ready' and 'pf_paq_stash_prompt' or 'pf_paq_active_'..spec.key)
+    end
     if q.stage=='ready' then return I.tr('pf_paq_submit_prompt') end
     if spec.kind=='courier' and I.same_speaker(q.recipient) then
         return I.tr('pf_paq_recipient_waiting')
@@ -626,6 +715,12 @@ function roster(rows)
 end
 function update(_,states)
     S.states=states or {}; S.controls={}; S.inventory=nil
+    if S.data.stash_cleanup then
+        for id,ref in pairs(S.data.stash_cleanup) do
+            if I.object(ref) then I.unlock_stash_item(ref) else S.data.stash_cleanup[id]=nil end
+        end
+        if not next(S.data.stash_cleanup) then S.data.stash_cleanup=nil end
+    end
     if not I.enabled() then return end
     S.actor_position=db.actor:position()
     local now=I.now()
@@ -641,7 +736,8 @@ function update(_,states)
                     or (q.joined==true)~=joined or (q.rescued==true)~=rescued
                 I.task(q,advanced)
                 if not q.submitted and q.person and I.alive(q.person) then
-                    S.controls[#S.controls+1]={ref=q.person,follow=q.joined==true,anchor=q.anchor}
+                    S.controls[#S.controls+1]={ref=q.person,follow=q.joined==true,anchor=q.anchor,
+                        sprint=q.joined==true and q.spec.kind=='escort'}
                 end
                 local kind=q.spec.kind
                 if q.stage=='active' and (kind=='kill' or kind=='battle' or kind=='rescue' and not q.rescued) then
@@ -748,6 +844,7 @@ function submit_text()
     if q then
         if q.submitted then return I.tr('pf_paq_collect_reward') end
         local spec=q.spec
+        if spec.kind=='stash' then return I.tr('pf_paq_submit_'..spec.key) end
         if spec.kind=='fetch' or spec.kind=='repair' then
             return string.format(I.tr('pf_paq_submit_'..spec.kind),I.request_label(spec,true))
         end
@@ -778,7 +875,11 @@ function accept(a,b)
     if issued>=3 then I.message(I.tr('pf_paq_busy')); return false end
     if not I.prepare(q) then I.message(I.tr('pf_paq_wait_stage')); return false end
     q.giver_group=I.cohort(S.row_id[npc:id()])
-    if q.spec.kind=='repair' or q.spec.kind=='courier' then
+    if q.spec.kind=='stash' then
+        q.hint=I.stashes.grant_paq_hint(q.task_id,q.giver.id,q.giver.name,q.spec.section)
+        if not q.hint then I.message(I.tr('pf_paq_stash_unavailable')); return false end
+        q.budget=C.cash[q.index]
+    elseif q.spec.kind=='repair' or q.spec.kind=='courier' then
         local object=I.spawn(q.spec.kind=='courier' and 'pf_paq_packet' or q.spec.section)
         if not object then I.message(I.tr('pf_paq_spawn_failed')); return false end
         q.item=I.ref(object)
@@ -793,7 +894,8 @@ function accept(a,b)
     if not q.person then q.budget=q.budget or I.budget(q) end
     S.inventory=nil; S.actor_position=db.actor:position(); I.active(q,true)
     I.task(q)
-    local accepted=({fetch='pf_paq_accepted_fetch',courier='pf_paq_accepted_courier',repair='pf_paq_accepted_repair'})[q.spec.kind]
+    local accepted=({fetch='pf_paq_accepted_fetch',courier='pf_paq_accepted_courier',repair='pf_paq_accepted_repair',
+        stash='pf_paq_accepted_stash'})[q.spec.kind]
     I.message(I.tr(accepted or 'pf_paq_accepted_target'))
     return true
 end
@@ -806,7 +908,9 @@ function cancel(a,b)
         I.overdue(q); I.message(I.tr('pf_paq_too_late')); return false
     end
     local reply='pf_paq_canceled'
-    if q.item and not q.returned then
+    if q.spec.kind=='stash' then
+        if q.stage=='ready' then reply='pf_paq_returned' end
+    elseif q.item and not q.returned then
         local returned,already_held=I.transfer(q,npc,true)
         if not returned then
             local missing=q.spec.kind=='courier' and 'pf_paq_return_packet_first' or 'pf_paq_return_first'
@@ -829,7 +933,7 @@ function deliver(a,b)
     I.reward_pair(q); I.task(q,true)
     I.message(I.tr('pf_paq_ready_courier')); return true
 end
-function reward_text(n) local q=current(); return q and I.reward_text(q.rewards and q.rewards[n]) or '' end
+function reward_text(n) local q=current(); return q and I.reward_text(q.rewards and q.rewards[n],q.spec.kind) or '' end
 function submit(a,b)
     I.message(I.tr('pf_paq_wait_stage'))
     if not can_submit() or not I.enabled() then return false end
@@ -840,6 +944,11 @@ function submit(a,b)
         I.overdue(q); I.message(I.tr('pf_paq_too_late')); return false
     end
     local kind=q.spec.kind
+    if kind=='stash' then
+        local item=I.object(q.item)
+        if not I.stash_owner_alive(q) or not item or item.parent_id~=db.actor:id() then return false end
+        I.finish_stash(q)
+    end
     if (kind=='fetch' or kind=='repair') and not I.transfer(q,npc,false) then
         I.message(I.tr(kind=='repair' and 'pf_paq_missing_repair' or 'pf_paq_missing_items'))
         return false
@@ -857,6 +966,7 @@ function claim(n,a,b)
     local q=current(); local npc=I.speaker(a,b)
     local payer=I.payer(q)
     if not I.same(npc,payer) or not I.alive(payer) or q.paid then return false end
+    if q.spec.kind=='stash' and not I.stash_owner_alive(q) then return false end
     local reward=q.rewards[n]; if not reward then return false end
     local created={}
     if reward.kind=='items' then
@@ -915,6 +1025,12 @@ function reset()
     for _,q in pairs(data.quests) do
         -- Earlier saves could still require a report to the sender after delivery.
         if I.delivered(q) then q.submitted=true end
+        if C and q.spec.kind=='stash' and q.spec.cash then
+            -- Older local saves can already contain the item but no longer have a hint.
+            q.spec.cash=nil
+            q.spec.group=I.catalog(q.index).variants[q.variant].group
+            if q.stage=='offer' then q.budget=nil end
+        end
         if C and q.stage=='offer' and q.index==2 then
             local variant=I.catalog(2).variants[q.variant]
             if variant and variant.key==q.spec.key and variant.max then
@@ -987,7 +1103,11 @@ function I.fill_npc(row,limit)
                 e={[1]=true,[3]=true,[7]=true},a={[6]=true,[10]=true,[12]=true},
                 ['']={[2]=true,[8]=true,[9]=true}})[row.faction] or {}
             for n,spec in ipairs(C.scenarios) do
-                if spec.factions[row.faction] and not used[n] then candidates[#candidates+1]={index=n,weight=preferred[n] and 3 or 1} end
+                if spec.factions[row.faction] and not used[n] then
+                    -- Keep integer draws and the faction bonus, halve these two jobs.
+                    local weight=(spec.kind=='courier' or spec.kind=='escort') and 1 or 2
+                    candidates[#candidates+1]={index=n,weight=preferred[n] and weight*3 or weight}
+                end
             end
             local roll={seed=(row.life*97+S.data.serial*1297+slot*31)%2147483646+1}
             while #candidates>0 do

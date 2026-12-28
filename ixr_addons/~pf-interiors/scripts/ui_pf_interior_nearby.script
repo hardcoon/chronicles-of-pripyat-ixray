@@ -1,0 +1,195 @@
+-- The list holds snapshots only. All world changes revalidate the original object.
+local tr=pf_interiors.translate
+local world=pf_interiors_world
+local page={}
+page.__index=page
+
+local function meters(n)
+    return tr("pf_int_meters",string.format("%.1f",n):gsub("%.0$",""))
+end
+local function description(record)
+    local p,dir= db.actor:position(),device().cam_dir
+    local x,y,z=record.position[1]-p.x,record.position[2]-p.y,record.position[3]-p.z
+    local right,front=x*dir.z-z*dir.x,x*dir.x+z*dir.z
+    local key=math.abs(right)>math.abs(front) and (right>0 and "right" or "left") or (front>0 and "front" or "back")
+    local where=tr("pf_int_"..key)
+    if math.abs(y)>.5 then
+        where=where.." / "..tr(y>0 and "pf_int_above" or "pf_int_below",meters(math.abs(y)))
+    end
+    return meters(record.distance).."  -  "..where
+end
+
+-- Use the same inv_grid and inv_scale convention as the furniture workbench.
+local function draw_icon(control,record,x,y,w,h,kx)
+    local section=world.definition(record.section).item
+    local ini=system_ini()
+    if not ini:section_exist(section) then return end
+    local function read(k)
+        if ini:line_exist(section,k) then return ini:r_string(section,k) end
+        return nil
+    end
+    local scale=50*(tonumber(read("inv_scale")) or 1)
+    local u,v=(tonumber(read("inv_grid_x")) or 0)*scale,(tonumber(read("inv_grid_y")) or 0)*scale
+    local width,height=(tonumber(read("inv_grid_width")) or 1)*scale,(tonumber(read("inv_grid_height")) or 1)*scale
+    if width<=0 or height<=0 then return end
+    control:InitTexture(read("icons_texture") or "ui\\ui_icon_equipment")
+    control:SetTextureRect(Frect():set(u,v,u+width,v+height))
+    local fit=math.min(w/width,h/height)
+    local dw,dh=width*fit,height*fit
+    control:SetStretchTexture(true)
+    control:SetWndPos(vector2():set(x+(w-dw)*kx/2,y+(h-dh)/2))
+    control:SetWndSize(vector2():set(dw*kx,dh))
+    control:Show(true)
+end
+local function icon(control,...)
+    control:Show(false)
+    -- A missing inventory texture must not disable recovery of the object.
+    local ok,err=pcall(draw_icon,control,...)
+    if not ok then pf_interiors.report("item icon: "..tostring(err)) end
+end
+function create(host,parent)
+    local xml=host.xml
+    local self=setmetatable({host=host,rows={},items={},buttons={},
+        radius=pf_interiors.settings.default_radius},page)
+    local function init(kind,name)
+        return host.keep(xml[kind](xml,"nearby:"..name,parent))
+    end
+    self.list=host:make_list("nearby",parent)
+    init("InitFrame","detail_frame"):Enable(false)
+    init("InitStatic","rule"):Enable(false)
+    host:Register(self.list,"nearby_list")
+    local function select_item() if not self.loading then host:guard(function() self:select() end) end end
+    host:AddCallback("nearby_list",ui_events.LIST_ITEM_CLICKED,select_item,host)
+    host:AddCallback("nearby_list",ui_events.LIST_ITEM_SELECT,select_item,host)
+    self.preview=init("InitStatic","preview");self.preview:Enable(false)
+    for _,key in ipairs({"empty","name","info","total","radius","value","status"}) do
+        local field=init("InitTextWnd",key)
+        field:Enable(false);field:SetEllipsis(true)
+        if key~="radius" then self[key]=field end
+    end
+    for _,key in ipairs({"mark","move","pickup","delete","minus","plus","refresh"}) do
+        local action=key
+        local button=init("Init3tButton",key)
+        self.buttons[key]=button
+        host:Register(button,"nearby_"..key)
+        if key~="minus" and key~="plus" then host:add_icon(button,key) end
+        host:AddCallback("nearby_"..key,ui_events.BUTTON_CLICKED,function()
+            if host.tab=="nearby" and not host.popup_mode then
+                host:guard(function() self:click(action) end)
+            end
+        end,host)
+    end
+    return self
+end
+
+function page:set_enabled(enabled)
+    self.list:Enable(enabled)
+    for _,key in ipairs({"mark","move","pickup","delete"}) do
+        self.buttons[key]:Enable(enabled and self.selected~=nil)
+    end
+    self.buttons.refresh:Enable(enabled)
+    self.buttons.minus:Enable(enabled and self.radius>1)
+    self.buttons.plus:Enable(enabled and self.radius<pf_interiors.settings.maximum_radius)
+end
+
+function page:select()
+    local index=(tonumber(self.list:GetSelectedIndex()) or -1)+1
+    local record=self.items[index]
+    if record==self.selected then return end
+    if self.highlight then self.highlight:Show(false) end
+    self.selected=record
+    self.highlight=self.rows[index]
+    if self.highlight then self.highlight:Show(true) end
+    self.preview:Show(false)
+    self.name:SetText(record and record.title or "")
+    self.info:SetText("")
+    self.status:SetText(record and tr("pf_int_tip") or "")
+    self:set_enabled(not self.host.popup_mode)
+    if not record then return end
+    local kx=self.host.kx
+    icon(self.preview,record,512+66*kx,272,252,174,kx)
+    local ok,hidden=pcall(pf_interiors_marker.obstructed,record)
+    self.info:SetText((ok and hidden and tr("pf_int_blocked").."  -  " or "")..meters(record.distance))
+end
+
+function page:draw_list(prefer)
+    self.loading=true
+    self.highlight=nil;self.selected=nil;self.rows={}
+    self.list:RemoveAll()
+    local kx,xml=self.host.kx,self.host.xml
+    local left,width=self.host:list_bounds(self.list,#self.items)
+    local selected=0
+    for i,record in ipairs(self.items) do
+        local row=CUIListBoxItemMsgChain(52)
+        self.list:AddExistingItem(row)
+        row:SetWidth(width);row:SetColor(GetARGB(0,255,255,255))
+        local title=row:GetTextItem()
+        title:SetAutoDelete(false);row:DetachChild(title)
+        local bg=xml:InitFrame("row:selection",row)
+        self.rows[i]=bg
+        bg:SetWndPos(vector2():set(left,0));bg:SetWidth(width-left);bg:Enable(false);bg:Show(false)
+        row:AttachChild(title);title:SetAutoDelete(true)
+        local image=xml:InitStatic("nearby:icon",row);image:Enable(false)
+        icon(image,record,left+8*kx,5,42,40,kx)
+        local text_width=width-left-68*kx
+        title:SetWndPos(vector2():set(left+58*kx,3));title:SetWidth(text_width);title:SetHeight(22)
+        title:SetFont(self.host.row_font:GetFont());title:SetEllipsis(true)
+        title:SetTextColor(GetARGB(255,215,205,183));title:SetText(record.title)
+        local detail=row:AddTextField(description(record),text_width)
+        detail:SetWndPos(vector2():set(left+58*kx,27));detail:SetHeight(18)
+        detail:SetFont(self.status:GetFont());detail:SetTextColor(GetARGB(255,167,160,143))
+        if record.id==prefer then selected=i-1 end
+    end
+    self.value:SetText(meters(self.radius))
+    self.total:SetText(tr("pf_int_total",#self.items))
+    self.empty:Show(#self.items==0)
+    self.preview:Show(false);self.name:SetText("");self.info:SetText("");self.status:SetText("")
+    if #self.items>0 then
+        self.host:select_row(self.list,selected,#self.items)
+    end
+    self.loading=false
+    self:select();self:set_enabled(not self.host.popup_mode)
+end
+function page:refresh(focus)
+    if focus then self.radius=focus.radius end
+    local items,err=world.nearby(self.radius)
+    self.items=items or {}
+    local prefer=self.selected and self.selected.id
+    if focus then
+        for _,record in ipairs(self.items) do
+            if record.id==focus.id and record.name==focus.name and record.section==focus.section then
+                prefer=record.id;break
+            end
+        end
+    end
+    self:draw_list(prefer)
+    if err then self.status:SetText(tr(err)) end
+end
+function page:click(action)
+    if action=="minus" or action=="plus" then
+        local delta=action=="plus" and 1 or -1
+        self.radius=math.max(1,math.min(pf_interiors.settings.maximum_radius,self.radius+delta))
+        self:refresh()
+    elseif action=="refresh" then self:refresh()
+    elseif self.selected then
+        if action=="delete" then
+            self.host:open_popup("nearby_delete",tr("pf_int_confirm_delete",lz_nm_core.text_for_utf8(self.selected.title)))
+        else self:act(action,self.selected) end
+    end
+end
+function page:act(action,record)
+    if not record or self.host.tab~="nearby" then return end
+    local ok,err=world.nearby_action(action=="mark" and "check" or action,record,self.radius)
+    if not ok then
+        if err=="pf_interiors_world_changed" then self:refresh() end
+        self.status:SetText(tr(err));return
+    end
+    if action=="mark" then
+        if not pf_interiors_marker.show(record,self.radius) then self.status:SetText(tr("pf_interiors_world_error"));return end
+        self.host:Close()
+    elseif action=="move" then self.host:Close()
+    else
+        self:refresh()
+        self.status:SetText(tr(action=="delete" and "pf_int_deleted" or "pf_int_returned"))
+    end
+end

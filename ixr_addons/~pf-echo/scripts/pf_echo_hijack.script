@@ -9,7 +9,9 @@ local recovery, context = {}, {}
 local cfg, update, schedule
 
 function context.enabled()
-    return cfg.available and pf_city_horrors_settings.is_enabled()
+    local shade=rawget(_G,"pf_shade_car")
+    return cfg.available and pf_city_horrors_settings.is_enabled() and not (shade and shade.active())
+        and not cfg.raid.locked()
 end
 
 function context.panels()
@@ -82,6 +84,7 @@ end
 local function on_exit(object)
     finish("new_exit")
     context.reset_panels()
+    cfg.raid.disarm()
     if not context.enabled() or not context.game_ready() or not context.is_car(object) then return end
     local actor = context.free_actor()
     local night = actor and context.night_id()
@@ -91,6 +94,7 @@ local function on_exit(object)
     if not car or car:GetfHealth() <= 0 then return end
     local departure = {id=object:id(), name=object:name(), section=object:section(),
         level=level.name(), night=night, park=point, last_position=position}
+    cfg.raid.arm(departure)
     local panels = context.panels()
     if panels then panels.arm(departure) end
     if cfg.chance==0 then return end
@@ -115,9 +119,10 @@ local function detach(object)
     schedule()
 end
 
-local function attach()
+local function attach(object)
     finish("entered_vehicle")
     context.reset_panels()
+    cfg.raid.entered(object)
     schedule()
 end
 
@@ -692,9 +697,10 @@ function on_game_start()
         cfg.panels = chance>0
         if cfg.panels then context.panels().configure(chance) end
     end
-    if cfg.chance==0 and not cfg.panels then return end
     cfg.start_hour = ini:r_u32("pf_echo_lights","start_hour")
     cfg.end_hour = ini:r_u32("pf_echo_lights","end_hour")
+    cfg.raid = pf_echo_raid
+    cfg.raid.initialize(ini,context.night_id,context.vehicle,reset)
     local binder = bind_stalker.actor_binder
     local reinit = binder.reinit
     binder.reinit = function(self,...)
@@ -704,6 +710,7 @@ function on_game_start()
     end
     local destroy = binder.net_destroy
     binder.net_destroy = function(self,...)
+        cfg.raid.unload()
         reset()
         s.used_night = nil
         return destroy(self,...)
