@@ -31,6 +31,8 @@ IC void CALifeObjectRegistry::remove(const ALife::_OBJECT_ID& id, bool no_assert
 		return;
 	}
 
+	// COP_ENGINE_PATCH: COP-ENG-339 - before a server ID can be reused.
+	m_pending_online.cancel(id);
 	m_objects.erase(I);
 	auto to_delete = std::find_if(m_objects_as_vec.begin(), m_objects_as_vec.end(), [id](const CSE_ALifeDynamicObject* pObject) {
 		return pObject->ID == id;

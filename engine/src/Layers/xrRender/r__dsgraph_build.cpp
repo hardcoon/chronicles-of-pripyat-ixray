@@ -11,6 +11,11 @@
 #include "InteriorWeatherRange.h"
 #include "ParticleGroup.h"
 #include "FTreeVisual.h"
+#if RENDER==R_R4
+#include "../xrRenderPC_R4/PFStaticScene.h"
+namespace PFStaticScene { static xr_vector<dxRender_Visual*>* forwardQueue = nullptr; }
+#endif
+
 
 using	namespace R_dsgraph;
 
@@ -299,6 +304,11 @@ void R_dsgraph_structure::r_dsgraph_insert_static	(dxRender_Visual *pVisual)
 
 	// Select shader
 	ShaderElement*		sh		= RImplementation.rimp_select_sh_static(pVisual,distSQ);
+#if RENDER==R_R4
+    if (PFStaticScene::forwardQueue && ((sh && sh->flags.iPriority / 2 == 1) ||
+        (sh_d && sh_d->flags.bDistort && sh_d->flags.iPriority / 2 == 1)))
+        PFStaticScene::forwardQueue->push_back(pVisual);
+#endif
 	if (0==sh)								return;
 	if (!pmask[sh->flags.iPriority/2])		return;
 
@@ -764,3 +774,7 @@ void CRender::add_Static(dxRender_Visual *pVisual, u32 planes)
 		break;
 	}
 }
+
+#if RENDER==R_R4
+#include "../xrRenderPC_R4/PFStaticScene.inl"
+#endif

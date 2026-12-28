@@ -1,5 +1,6 @@
 // COP_ENGINE_PATCH: COP-ENG-234 - persistent native surface-track buffer.
 #include "stdafx.h"
+#include "PFHiZ.h" // COP_ENGINE_PATCH: COP-ENG-336
 #include "r4.h"
 #include "PFSkybox.h"
 #include "../xrRenderDX10/PFOnlineTv.h"
@@ -251,6 +252,7 @@ void CRender::create()
 
 void CRender::destroy() 
 {
+    PFHiZ::Reset(true); // COP_ENGINE_PATCH: COP-ENG-336
     PFSkyboxUnload(); // COP_ENGINE_PATCH: COP-ENG-244 - release before renderer resources.
     PFMiniOS::Shutdown(); // COP_ENGINE_PATCH: COP-ENG-315 - save and retire the VM only on renderer shutdown.
     PFOnlineTv::Shutdown(); // COP_ENGINE_PATCH: COP-ENG-194
@@ -268,6 +270,7 @@ void CRender::destroy()
 }
 
 void CRender::reset_begin() {
+    PFHiZ::Reset(false); // COP_ENGINE_PATCH: COP-ENG-336
     PFSkyboxResetGPU(); // COP_ENGINE_PATCH: COP-ENG-244: recreate lazily after device/size reset.
 	// Update incremental shadowmap-visibility solver
 	// BUG-ID: 10646

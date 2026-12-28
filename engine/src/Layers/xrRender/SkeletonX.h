@@ -69,6 +69,10 @@ protected:
 
 	virtual BOOL			_PickBone			(IKinematics::pick_result &r, float range, const Fvector& S, const Fvector& D, Fvisual* V, u16 bone_id, u32 iBase, u32 iCount)						=0;
 public:
+#if defined(USE_DX11) && defined(R_R4) && RENDER == R_R4 && !defined(_EDITOR)
+	// COP_ENGINE_PATCH: COP-ENG-342
+	bool SupportsPoseLod() const { return RenderMode != RM_SKINNING_SOFT; }
+#endif
 	BOOL					has_visible_bones	();
 							CSkeletonX		()	{ Parent = 0; ChildIDX = u16(-1); }
 

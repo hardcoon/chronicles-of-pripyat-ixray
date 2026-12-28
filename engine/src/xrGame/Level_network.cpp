@@ -11,6 +11,7 @@
 #include "MainMenu.h"
 #include "space_restriction_manager.h"
 #include "ai_space.h"
+#include "alife_simulator.h"
 #include "../xrScripts/script_engine.h"
 #include "stalker_animation_data_storage.h"
 #include "client_spawn_manager.h"
@@ -323,6 +324,10 @@ void CLevel::net_Update	()
 	// If server - perform server-update
 	if (Server && OnServer())	{
 		Device.Statistic->netServer.Begin();
+		// COP_ENGINE_PATCH: COP-ENG-339 - drain once per game frame, including frames without an ALife tick.
+		if (game_configured && bReady && !g_dedicated_server && IsGameTypeSingle())
+			if (auto* simulator = ai().get_alife())
+				simulator->process_pending_online();
 		Server->Update					();
 		Device.Statistic->netServer.End	();
 	}

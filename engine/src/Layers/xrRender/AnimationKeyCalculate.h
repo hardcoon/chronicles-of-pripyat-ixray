@@ -87,11 +87,11 @@ IC void QuatL(const CKeyQR32& K, Fquaternion& Q)
 	Q.w = K.w;
 }
 
-IC void Dequantize(CKey& K, const CBlend& BD, const CMotion& M)
+// COP_ENGINE_PATCH: COP-ENG-341
+IC void DequantizeAt(CKey& K, float timeCurrent, const CMotion& M)
 {
 	CKey* D = &K;
-	const CBlend* B = &BD;
-	float time = B->timeCurrent * float(SAMPLE_FPS);
+	float time = timeCurrent * float(SAMPLE_FPS);
 	VERIFY(time >= 0.f);
 
 	u32 frame = iFloor(time);
@@ -173,7 +173,10 @@ IC void Dequantize(CKey& K, const CBlend& BD, const CMotion& M)
 	}
 }
 
-
+IC void Dequantize(CKey& K, const CBlend& BD, const CMotion& M)
+{
+	DequantizeAt(K, BD.timeCurrent, M);
+}
 
 IC void MixInterlerp( CKey &Result, const CKey	*R, const CBlend* const BA[MAX_BLENDED], int b_count )
 {

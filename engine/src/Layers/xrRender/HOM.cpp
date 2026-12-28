@@ -8,6 +8,12 @@
 #include "../../xrEngine/GameFont.h"
 
 #include "dxRenderDeviceRender.h"
+#if RENDER==R_R4
+#include "../xrRenderPC_R4/PFStaticScene.h"
+#include "../xrRenderPC_R4/PFSunDepth.h"
+#include "../../xrCore/Collision/StaticMask.h"
+#include "../../xrEngine/IGame_Level.h"
+#endif
  
 float	psOSSR		= .001f;
 
@@ -54,6 +60,84 @@ struct HOM_poly
 };
 #pragma pack(pop)
 
+#if RENDER==R_R4
+// COP_ENGINE_PATCH: COP-ENG-338
+// The companion file contains the cleaned base followed by local occluders.
+// The source map stays intact for other renderers, custom levels and fallback.
+namespace PFLocalHOM
+{
+    static u32 first = ~0u;
+    static float rangeSq = 0.f;
+    static u32 lastRaster = 0;
+    static Fmatrix projection;
+
+    // File format uses IEEE CRC-32. The xrCore cache checksum is CPU-dependent.
+    static u32 FileCRC(IReader* file)
+    {
+        const auto* data = static_cast<const u8*>(file->pointer());
+        u32 value = ~0u;
+        for (size_t i = 0; i < file->length(); ++i)
+        {
+            value ^= data[i];
+            for (int bit = 0; bit < 8; ++bit)
+                value = (value >> 1) ^ ((value & 1u) ? 0xedb88320u : 0u);
+        }
+        return ~value;
+    }
+
+    static void Select(IReader*& source)
+    {
+        first = ~0u;
+        lastRaster = 0;
+        if (!source || strstr(Core.Params, "-pf_no_hom_extra") || !g_pGameLevel ||
+            !StaticMask::revision(g_pGameLevel->ObjectSpace.GetStaticModel()) ||
+            !FS.exist("$level$", "level.pfhom") || source->length() != 2381500 ||
+            FileCRC(source) != 0x57181993u)
+            return;
+
+        IReader* companion = FS.r_open("$level$", "level.pfhom");
+        IReader* mask = FS.r_open("$level$", "level.pfmask");
+        bool valid = false;
+        if (companion && mask)
+        {
+            const size_t bytes = companion->find_chunk(1);
+            if (companion->find_chunk(2) == 20 && companion->r_u32() == 0x31484650u) // PFH1
+            {
+                const u32 base = companion->r_u32();
+                const u32 extra = companion->r_u32();
+                const u32 radius = companion->r_u32();
+                valid = base > 0 && extra > 0 && radius && radius <= 120 &&
+                    (size_t(base) + extra) * sizeof(HOM_poly) == bytes &&
+                    companion->r_u32() == FileCRC(mask);
+                if (valid)
+                {
+                    first = base;
+                    rangeSq = float(radius * radius);
+                    Msg("* R4 local HOM: %u base, %u local, %u m", base, extra, radius);
+                }
+            }
+        }
+        if (mask)
+            FS.r_close(mask);
+        if (valid)
+        {
+            FS.r_close(source);
+            source = companion;
+            source->seek(0);
+        }
+        else
+        {
+            if (companion)
+                FS.r_close(companion);
+            Msg("! R4 local HOM mismatch, using level.hom");
+        }
+    }
+}
+// COP_ENGINE_PATCH: COP-ENG-343
+// COP_ENGINE_PATCH: COP-ENG-344
+#include "../xrRenderPC_R4/PFCameraVisibility.inl"
+#endif
+
 IC float	Area		(Fvector& v0, Fvector& v1, Fvector& v2)
 {
 	float	e1 = v0.distance_to(v1);
@@ -66,6 +150,9 @@ IC float	Area		(Fvector& v0, Fvector& v1, Fvector& v2)
 
 void CHOM::Load()
 {
+#if RENDER==R_R4
+    PFCameraVisibility::Reset();
+#endif
 	// Find and open file
 	string_path		fName;
 	FS.update_path(fName, "$level$", "level.hom");
@@ -77,10 +164,25 @@ void CHOM::Load()
 	Msg("* Loading HOM: %s", fName);
 
 	IReader* fs = FS.r_open(fName);
-	IReader* S = fs->open_chunk(1);
+	// Compute the cache key while the reader still points to byte zero.
+#if RENDER==R_R4
+    PFLocalHOM::Select(fs);
+#endif
+    if (!fs)
+        return;
+    const u32 crc = crc32(fs->pointer(), fs->length());
+    IReader* S = fs->open_chunk(1);
+    if (!S || !S->length() || S->length() % sizeof(HOM_poly))
+    {
+        Msg("! Invalid HOM data in %s, occlusion disabled", fName);
+        if (S) S->close();
+        FS.r_close(fs);
+        return;
+    }
 
-	u32 crc = crc32(fs->pointer(), fs->length());
-
+#if RENDER==R_R4
+    PFCameraVisibility::Load(fs, S);
+#endif
 	// Load tris and merge them
 	CDB::Collector CL;
 	while (!S->eof())
@@ -146,7 +248,13 @@ void CHOM::Load()
 	S->close();
 	FS.r_close(fs);
 
-	if (ps_r2_ls_flags.test(R2FLAG_EXP_MT_CALC))
+	// COP_ENGINE_PATCH: COP-ENG-334 - PreRender can run before FrameMove has
+    // published the current camera. Finish one fresh raster before parallel queries.
+#if RENDER==R_R4
+    if (PFStaticScene::Enabled())
+        return;
+#endif
+    if (ps_r2_ls_flags.test(R2FLAG_EXP_MT_CALC))
 	{
 		// MT-details (@front)
 		//Device.seqParallelRender.push_back(fastdelegate::FastDelegate0<>(Details, &CDetailManager::MT_CALC));
@@ -158,6 +266,11 @@ void CHOM::Load()
 
 void CHOM::Unload()
 {
+#if RENDER==R_R4
+    PFStaticScene::Reset();
+    PFSunDepth::Reset();
+    PFCameraVisibility::Reset();
+#endif
 	xr_delete(m_pModel);
 	xr_free(m_pTris);
 	bEnabled = FALSE;
@@ -215,7 +328,16 @@ void CHOM::Render_DB			(CFrustum& base)
 	CDB::RESULT*	end			= xrc.r_end		();
 	
 	Fvector			COP			= Device.vCameraPosition;
-	end				= std::remove_if	(it,end,pred_fb(m_pTris));
+#if RENDER==R_R4
+    end = std::remove_if(it, end, [&](const CDB::RESULT& hit)
+    {
+        const auto& tri = m_pTris[hit.id];
+        return tri.skip > Device.dwFrame || (u32(hit.id) >= PFLocalHOM::first &&
+            COP.distance_to_sqr(tri.center) > PFLocalHOM::rangeSq);
+    });
+#else
+    end = std::remove_if(it, end, pred_fb(m_pTris));
+#endif
 	std::sort		(it,end,pred_fb(m_pTris,COP));
 
 	// Build frustum with near plane only
@@ -269,8 +391,23 @@ void CHOM::Render		(CFrustum& base)
 {
 	if (!bEnabled)		return;
 	
-	Device.Statistic->RenderCALC_HOM.Begin	();
-	Raster.clear		();
+	#if RENDER==R_R4
+    if (PFStaticScene::Enabled())
+    {
+        // A static raster has no moving occluders. Reuse it for an identical
+        // camera only, periodically refreshing the rasterizer's skip schedule.
+        if (PFLocalHOM::lastRaster && Device.dwFrame - PFLocalHOM::lastRaster < 8 &&
+            !memcmp(&PFLocalHOM::projection, &Device.mFullTransform, sizeof(Fmatrix)))
+        {
+            MT_frame_rendered = Device.dwFrame;
+            return;
+        }
+        PFLocalHOM::lastRaster = Device.dwFrame;
+        PFLocalHOM::projection = Device.mFullTransform;
+    }
+#endif
+    Device.Statistic->RenderCALC_HOM.Begin();
+    Raster.clear		();
 	Render_DB			(base);
 	Raster.propagade	();
 	MT_frame_rendered	= Device.dwFrame;

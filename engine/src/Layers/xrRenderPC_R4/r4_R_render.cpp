@@ -1,6 +1,8 @@
 #include "stdafx.h"
+#include "PFHiZ.h" // COP_ENGINE_PATCH: COP-ENG-336
 #include "../xrRender/SSSSettings.h"
 #include "../xrRender/InteriorWeatherRange.h"
+#include "PFStaticScene.h"
 
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../xrRender/FBasicVisual.h"
@@ -16,6 +18,7 @@
 #include "../../xrEngine/GameFont.h"
 #include "../../xrEngine/x_ray.h"
 #include "../xrRender/SkeletonCustom.h"
+#include "PFBones.h" // COP_ENGINE_PATCH: COP-ENG-341
 static	float	CalcSSADynamic				(const Fvector& C, float R)
 {
     Fvector4 v_res1, v_res2;
@@ -122,7 +125,8 @@ void CRender::render_main	(bool deffered, bool zfill)
 			{
 				CSector*	sector		= (CSector*)Sectors[0];
 				set_Frustum			(&ViewBase);
-				add_Geometry		(sector->root());
+				if (zfill || !PFStaticScene::Submit(sector->root(), ViewBase, deffered))
+					add_Geometry(sector->root());
 			}
 			else
 			{
@@ -217,13 +221,7 @@ void CRender::render_main	(bool deffered, bool zfill)
 							{
 								if (deffered)
 								{
-									CKinematics* pKin = (CKinematics*)renderable->renderable.visual;
-									if (pKin)
-									{
-										pKin->CalculateBones(TRUE);
-										pKin->CalculateWallmarks();
-										//dbg_text_renderer(spatial->spatial.sphere.P);
-									}
+									PFBones::CalculateVisible(spatial, renderable, zfill);
 								}
 								if (spatial->spatial.sphere.R > 1.f)
 								{
@@ -275,13 +273,7 @@ void CRender::render_main	(bool deffered, bool zfill)
 								{
 									if(deffered)
 									{
-										CKinematics* pKin = (CKinematics*)renderable->renderable.visual;
-										if(pKin)
-										{
-											pKin->CalculateBones(TRUE);
-											pKin->CalculateWallmarks();
-											//dbg_text_renderer(spatial->spatial.sphere.P);
-										}
+										PFBones::CalculateVisible(spatial, renderable, zfill);
 									}
 									if(spatial->spatial.sphere.R>1.f)
 									{
@@ -548,7 +540,7 @@ void CRender::Render()
 	ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
 	View = 0;
 
-	if(!ps_r2_ls_flags.test(R2FLAG_EXP_MT_CALC)) {
+	if (PFStaticScene::Enabled() || !ps_r2_ls_flags.test(R2FLAG_EXP_MT_CALC)) {
 		HOM.Enable();
 		HOM.Render(ViewBase);
 	}
@@ -617,6 +609,7 @@ void CRender::Render()
 		GPU_EVENT(DEFER_PART0_SPLIT);
 		// level, SPLIT
 		Target->phase_scene_begin				();
+		PFHiZ::Filter(); // COP_ENGINE_PATCH: COP-ENG-336
 		r_dsgraph_render_graph					(0);
 		Target->disable_aniso					();
 	}

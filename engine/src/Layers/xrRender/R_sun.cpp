@@ -5,6 +5,9 @@
 #include "FBasicVisual.h"
 #include "SSSSettings.h"
 #include "R_sun_support.h"
+#if RENDER==R_R4
+#include "../xrRenderPC_R4/PFSunDepth.h"
+#endif
 
 #include <DirectXMath.h>
 
@@ -312,6 +315,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			RCache.set_xform_world(Fidentity);
 			RCache.set_xform_view(Fidentity);
 			RCache.set_xform_project(fuckingsun->X.D.combine);
+#if RENDER==R_R4
+            PFSunDepth::Apply(cascade_ind, cull_xform);
+#endif
 			r_dsgraph_render_graph(0);
 
 			if (Details && Details->dtFS &&

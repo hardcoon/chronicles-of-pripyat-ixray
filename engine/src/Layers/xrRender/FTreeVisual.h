@@ -24,6 +24,10 @@ public:
 	virtual void Copy			(dxRender_Visual *pFrom	);
 	virtual void Release		();
 
+#if RENDER == R_R4
+	// COP_ENGINE_PATCH: COP-ENG-335. Only non-virtual helpers, no mesh layout changes.
+	void WriteInstance(Fvector4* rows, const Fmatrix& view) const;
+#endif
 	FTreeVisual(void);
 	virtual ~FTreeVisual(void);
 };
@@ -51,6 +55,10 @@ private:
 	FSlideWindowItem*	pSWI;
 	u32					last_lod;
 public:
+#if RENDER == R_R4
+	// COP_ENGINE_PATCH: COP-ENG-335. A batched PM must update last_lod just like a single draw.
+	const FSlideWindow& SelectWindow(float lod);
+#endif
 					FTreeVisual_PM	(void);
 	virtual			~FTreeVisual_PM	(void);
 

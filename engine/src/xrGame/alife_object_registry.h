@@ -9,6 +9,7 @@
 #pragma once
 
 #include "xrServer_Objects_ALife.h"
+#include "PFOnlineQueue.h"
 
 class CALifeObjectRegistry
 {
@@ -22,9 +23,13 @@ protected:
 	// todo: needed to be refactored because Level contains objects as vector so it is better to have vector and some unordered_set for searching id if we want to make searching faster than std::find of vector?
 	xr_vector<CSE_ALifeDynamicObject*> m_objects_as_vec;
 private:
+	// COP_ENGINE_PATCH: COP-ENG-339 - transient state follows this registry on unload/reload.
+	PFOnline::Queue m_pending_online;
+
 			bool					save					(IWriter &memory_stream, CSE_ALifeDynamicObject *object, u32 &object_count);
 
 public:
+	PFOnline::Queue& pending_online() { return m_pending_online; }
 	static	CSE_ALifeDynamicObject	*get_object				(IReader &file_stream);
 
 public:

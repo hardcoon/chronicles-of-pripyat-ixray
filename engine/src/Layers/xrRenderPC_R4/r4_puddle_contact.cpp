@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "r4_puddle_contact.h"
+#include "PFStaticPack.h" // COP_ENGINE_PATCH: COP-ENG-346
 #include "r4_puddle_contact_math.h"
 #include "../xrRender/SSSSettings.h"
 #include "../../xrEngine/Fmesh.h"
@@ -137,7 +138,10 @@ void SSSPuddleContactReset()
 void SSSPuddleContactBegin(IReader* level, const xr_vector<ref_shader>& shaders)
 {
     SSSPuddleContactReset();
-    if (!level || g_dedicated_server || !loadImage(contact.noise, "pf_sss\\fx\\puddles_perlin")) return;
+    if (!level || g_dedicated_server) return;
+    const bool terrain = loadImage(contact.noise, "pf_sss\\fx\\puddles_perlin");
+    const bool batching = PFStaticPack::Collecting();
+    if (!terrain && !batching) return;
     IReader* visuals = level->open_chunk(fsL_VISUALS);
     if (!visuals) return;
     xr_vector<u32> materials(shaders.size(), u32(-2));
@@ -150,6 +154,11 @@ void SSSPuddleContactBegin(IReader* level, const xr_vector<ref_shader>& shaders)
             (header.type == MT_NORMAL || header.type == MT_PROGRESSIVE) && header.shader_id < shaders.size() &&
             data->find_chunk(OGF_GCONTAINER) >= 24)
         {
+            // COP_ENGINE_PATCH: COP-ENG-346. Reuse this traversal without
+            // changing the read position or making batches depend on puddles.
+            if (batching && header.type == MT_NORMAL)
+                PFStaticPack::Request(index, shaders[header.shader_id]._get(), data);
+            if (!terrain) { data->close(); continue; }
             u32& image = materials[header.shader_id];
             if (image == u32(-2)) image = imageFor(shaders[header.shader_id]);
             if (image != u32(-1))

@@ -15,6 +15,8 @@
 #include "alife_schedule_registry.h"
 #include "alife_spawn_registry.h"
 #include "alife_object_registry.h"
+#include "xrServer_Objects_ALife_Monsters.h"
+#include "../xrEngine/IGame_Persistent.h"
 #include "ef_storage.h"
 #include "xrServer.h"
 #include "Level.h"
@@ -29,14 +31,72 @@ using namespace luabind; //Alundaio
 
 extern string_path g_last_saved_game;
 
-class CSwitchPredicate 
+// COP_ENGINE_PATCH: COP-ENG-339
+namespace
+{
+bool ambient_object(CSE_ALifeDynamicObject* object)
+{
+	if (object->m_bOnline || object->ID_Parent != 0xffff || object->m_tSpawnID != ALife::_SPAWN_ID(-1) ||
+		object->m_story_id != INVALID_STORY_ID || object->m_spawn_story_id != INVALID_SPAWN_STORY_ID ||
+		!object->can_save() || !object->can_switch_online() || !object->can_switch_offline())
+		return false;
+
+	const char* data = object->m_ini_string.c_str();
+	return !data || (!strstr(data, "story_id") && !strstr(data, "on_death") &&
+		!strstr(data, "on_info") && !strstr(data, "target_smart") && !strstr(data, "logic@"));
+}
+
+bool can_defer_online(CALifeSwitchManager& manager, CSE_ALifeDynamicObject* object)
+{
+	if (object->m_bOnline || object->ID_Parent != 0xffff || object->m_tSpawnID != ALife::_SPAWN_ID(-1))
+		return false;
+
+	// Standalone NPCs may have quest or escort assignments visible only to Lua.
+	auto* squad = object->cast_online_offline_group();
+	if (!squad || !manager.graph().actor())
+		return false;
+
+	const auto& actor_position = manager.graph().actor()->o_Position;
+	constexpr float near_sqr = 40.f * 40.f;
+	const float range = manager.online_distance();
+	const float dist = actor_position.distance_to_sqr(object->o_Position);
+	if (dist <= near_sqr || dist > range * range)
+		return false;
+
+	const char* section = object->s_name.c_str();
+	if (!PFOnline::ambient_squad(section) || !ambient_object(squad) || squad->squad_members().empty() ||
+		!pSettings->section_exist(section) || pSettings->line_exist(section, "target_smart") ||
+		pSettings->line_exist(section, "spawn_point") || pSettings->line_exist(section, "story_id") ||
+		pSettings->line_exist(section, "on_death"))
+		return false;
+
+	// Keep the commander, members, inventory and registration callbacks atomic.
+	bool in_range = false;
+	for (const auto& entry : squad->squad_members())
+	{
+		auto* member = entry.second;
+		if (!member || manager.objects().object(entry.first, true) != member || member->m_group_id != squad->ID ||
+			!member->g_Alive() || !PFOnline::ambient_member(member->s_name.c_str()) || !ambient_object(member))
+			return false;
+		const float member_dist = actor_position.distance_to_sqr(member->o_Position);
+		if (member_dist <= near_sqr)
+			return false;
+		in_range |= member_dist <= range * range;
+	}
+	return in_range;
+}
+}
+
+class CSwitchPredicate
 {
 private:
 	CALifeSwitchManager *m_switch_manager;
+	PFOnline::Queue* m_pending;
 
 public:
-	IC			CSwitchPredicate(CALifeSwitchManager *switch_manager)
+	IC			CSwitchPredicate(CALifeSwitchManager *switch_manager, PFOnline::Queue* pending)
 	{
+		m_pending = pending;
 		m_switch_manager			= switch_manager;
 	}
 
@@ -51,7 +111,11 @@ public:
 
 	IC	void	operator()		(CALifeLevelRegistry::_iterator &i, u64 cycle_count) const
 	{
-		m_switch_manager->switch_object((*i).second);
+		// COP_ENGINE_PATCH: COP-ENG-339 - defer the whole attempt before it can touch client data.
+		auto* object = (*i).second;
+		if (m_pending && can_defer_online(*m_switch_manager, object) && m_pending->defer(object->ID, Device.dwFrame))
+			return;
+		m_switch_manager->switch_object(object);
 	}
 };
 
@@ -90,12 +154,55 @@ float CALifeUpdateManager::shedule_Scale	()
 	return (.5f); // (schedule_min + schedule_max)*0.5f
 }
 
+// COP_ENGINE_PATCH: COP-ENG-339
+bool CALifeUpdateManager::can_pace_online() const
+{
+	static const bool enabled = !strstr(Core.Params, "-pf_no_alife_queue");
+	return enabled && !m_changing_level && initialized() && can_register_objects() && !g_dedicated_server &&
+		g_pGameLevel && Level().bReady && Level().game_configured && Level().Server == &server() &&
+		OnServer() && IsGameTypeSingle() && !Device.dwPrecacheFrame && !Device.Paused() &&
+		g_loading_events.empty() && !load_screen_renderer.IsActive() && graph().actor();
+}
+
 void CALifeUpdateManager::update_switch()
+{
+	// Explicit startup passes from game_sv_Single must always finish synchronously.
+	update_switch_impl(false);
+}
+
+void CALifeUpdateManager::update_switch_impl(bool pace)
 {
 	init_ef_storage();
 
 	PROF_EVENT("ALife/switch");
-	graph().level().update(CSwitchPredicate(this), Device.dwPrecacheFrame > 0);
+	auto* pending = pace ? &objects().pending_online() : nullptr;
+	graph().level().update(CSwitchPredicate(this, pending), Device.dwPrecacheFrame > 0);
+}
+
+void CALifeUpdateManager::process_pending_online()
+{
+	if (!initialized() || objects().pending_online().empty() || !can_pace_online())
+		return;
+
+	// Keep ordinary ALife in charge of all entities whose state changed while waiting.
+	CSE_ALifeDynamicObject* candidate = nullptr;
+	if (!objects().pending_online().take(Device.dwFrame, [&](u16 id)
+	{
+		candidate = objects().object(id, true);
+		return candidate && graph().level().object(id, true) == candidate &&
+			!Level().Objects.net_Find(id) && can_defer_online(*this, candidate);
+	}))
+		return;
+
+	PROF_EVENT("ALife/pending_online");
+	init_ef_storage();
+	static bool announced = false;
+	if (!announced)
+	{
+		announced = true;
+		Msg("* [ALife] COP-ENG-339 first deferred online attempt, frame=%u section=%s", Device.dwFrame, candidate->s_name.c_str());
+	}
+	switch_object(candidate);
 }
 
 void CALifeUpdateManager::update_scheduled(bool init_ef)
@@ -110,7 +217,7 @@ void CALifeUpdateManager::update_scheduled(bool init_ef)
 void CALifeUpdateManager::update()
 {
 	PROF_EVENT("AI: A-Life Update");
-	update_switch();
+	update_switch_impl(can_pace_online());
 	update_scheduled(false);
 }
 

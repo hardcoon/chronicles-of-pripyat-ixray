@@ -174,6 +174,47 @@ void	CBlender_Tree::Compile	(CBlender_Compile& C)
 //////////////////////////////////////////////////////////////////////////
 // R3
 //////////////////////////////////////////////////////////////////////////
+#if RENDER == R_R4
+// COP_ENGINE_PATCH: COP-ENG-335. Only replace known deferred tree programs.
+// Keep an unknown shader pack intact. The optional VS is independent of the
+// source file's VFS owner and its hash ignores checkout line endings.
+static LPCSTR PickTreeVertexShader()
+{
+	constexpr LPCSTR original = "deffer_lod";
+	if (strstr(Core.Params, "-no_tree_instancing") ||
+		!FS.exist("$game_shaders$", "d3d11\\pf_tree_lod.vs.hlsl"))
+		return original;
+
+	IReader* file = FS.r_open("$game_shaders$", "d3d11\\deffer_lod.vs.hlsl");
+	if (!file)
+		return original;
+
+	const auto* bytes = static_cast<const u8*>(file->pointer());
+	u32 signature = 2166136261u;
+	for (size_t i = 0; i < file->length(); ++i)
+		if (bytes[i] != '\r')
+			signature = (signature ^ bytes[i]) * 16777619u;
+	FS.r_close(file);
+
+	switch (signature)
+	{
+	case 0xd527d640u: // stock
+		return "pf_tree_lod";
+	case 0x6c18dd4cu: // SSS
+		if (FS.exist("$game_shaders$", "d3d11\\pf_tree_lod_sss.vs.hlsl") &&
+			FS.exist("$game_shaders$", "d3d11\\pf_sss_tree_wind.hlsli"))
+			return "pf_tree_lod_sss";
+		break;
+	case 0x09159409u: // Winter has a wider TEXCOORD7; do not share its VS cache with SSS.
+		if (FS.exist("$game_shaders$", "d3d11\\pf_tree_lod_winter.vs.hlsl") &&
+			FS.exist("$game_shaders$", "d3d11\\pf_sss_tree_wind.hlsli"))
+			return "pf_tree_lod_winter";
+		break;
+	}
+	return original;
+}
+#endif
+
 void	CBlender_Tree::Compile	(CBlender_Compile& C)
 {
 	IBlender::Compile	(C);
@@ -182,9 +223,16 @@ void	CBlender_Tree::Compile	(CBlender_Compile& C)
 		RImplementation.addShaderOption("USE_TREEWAVE", "1");
 	}
 
+	// COP_ENGINE_PATCH: COP-ENG-335. Shadow and reflection passes keep original VSs.
+	LPCSTR deferredVS = "deffer_lod";
+#if RENDER == R_R4
+	static LPCSTR const supportedVS = PickTreeVertexShader();
+	if (C.TessMethod == 0 || !RImplementation.o.dx11_enable_tessellation)
+		deferredVS = supportedVS;
+#endif
 	switch (C.iElement)	{
 		case SE_R2_NORMAL_HQ:
-			uber_deffer(C, true, "deffer_lod", "deffer_base", oBlend.value, 0, true);
+			uber_deffer(C, true, deferredVS, "deffer_base", oBlend.value, 0, true);
 			C.r_Stencil(TRUE, D3DCMP_ALWAYS, 0xff, 0x7f, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE, D3DSTENCILOP_KEEP);
 			C.r_StencilRef(0x01);
 			#ifdef USE_DX11
@@ -195,7 +243,7 @@ void	CBlender_Tree::Compile	(CBlender_Compile& C)
 		
 		break;
 		case SE_R2_NORMAL_LQ:
-			uber_deffer(C, false, "deffer_lod", "deffer_base", oBlend.value, 0, true);
+			uber_deffer(C, false, deferredVS, "deffer_base", oBlend.value, 0, true);
 			C.r_Stencil(TRUE, D3DCMP_ALWAYS, 0xff, 0x7f, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE, D3DSTENCILOP_KEEP);
 			C.r_StencilRef(0x01);
 			#ifdef USE_DX11

@@ -23,6 +23,9 @@ class CALifeUpdateManager :
 	public ISheduled
 {
 private:
+	// COP_ENGINE_PATCH: COP-ENG-339
+	bool can_pace_online() const;
+	void update_switch_impl(bool pace);
 	bool				m_first_time;
 	bool				m_isOnBeforeChangeLevel = false;
 	const char*			m_onBeforeChangeLevelName = {};
@@ -48,6 +51,7 @@ public:
 	virtual float		shedule_Scale			();
 	virtual void		shedule_Update			(u32 dt);	
 	virtual bool		shedule_Needed			()				{return true;};
+			void		process_pending_online	();
 			void		update_switch			();
 			void		update_scheduled		(bool init_ef = true);
 			void		load					(LPCSTR game_name = 0, bool no_assert = false, bool new_only = false);

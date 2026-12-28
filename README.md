@@ -1,6 +1,12 @@
 # Исходники движка Chronicles of Pripyat
 
-Снимок исходников **IX-Ray Modified [eng-333]** для игрового обновления **2026.12.28-dev.157**.
+Снимок исходников **IX-Ray Modified [eng-346]** для игрового обновления **2026.12.29-dev.158**.
+
+В eng-334–346 оптимизирована отрисовка статических объектов, деревьев и дальних зданий в R4. Часть переходов удалённых отрядов A-Life в активное состояние распределена между кадрами.
+
+Для генерации геометрии дальних зданий используется [pf_hlod.py](engine/tools/pf_hlod.py), NumPy и meshoptimizer из SDK. Файлы уровня `level.pfhlod`, `level.pfhom` и шейдеры деревьев (SSS / ascii1457) входят в поставку игры.
+
+Для dev.157 использовался [eng-333](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/8ab6f28b56b1824c54a91bcdcf6453c73384084a).
 
 В eng-332 появилась отдельная громкость выброса (`snd_volume_emission`, от 0 до 1). Исходная громкость сохраняется при 1. В eng-333 восстановлено использование кэша проверок видимости после расчистки бара «Ракета».
 
@@ -34,8 +40,8 @@ cmake --build --preset Engine-x64-Windows-RelWithDebInfo --target xrEngine xrCor
 
 ### Происхождение кода
 
-За основу взята [ревизия IX-Ray 1.6 STCoP](https://github.com/ixray-team/ixray-1.6-stcop/tree/955cc805fd8e5609389598b57dff765fbc205b29). Снимок eng-333 опубликован отдельно от игровых пакетов. Шейдеры движка находятся в [`engine/gamedata/shaders/`](engine/gamedata/shaders/). Дополнительные игровые настройки, аддоны и их переопределения поставляются с самой игрой.
+За основу взята [ревизия IX-Ray 1.6 STCoP](https://github.com/ixray-team/ixray-1.6-stcop/tree/955cc805fd8e5609389598b57dff765fbc205b29). Снимок eng-346 опубликован отдельно от игровых пакетов. Шейдеры движка находятся в [`engine/gamedata/shaders/`](engine/gamedata/shaders/). Дополнительные игровые настройки, аддоны и их переопределения поставляются с самой игрой.
 
 Авторские уведомления IX-Ray и сторонних библиотек сохранены в исходных файлах. [Лицензия IX-Ray](engine/doc/LICENSE.rus.md) · [Участники проекта](engine/doc/CONTRIBUTORS.rus.md)
 
-Build source: `fc83a58933f216d74fd4739d0e1deff44468273b`.
+Build source: `4a8cca8b7b1b2656e0248eed9044d7f041b879f1`.

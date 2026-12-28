@@ -10,6 +10,13 @@
 #include "FBasicVisual.h"
 #include "CHudInitializer.h"
 #include "SkeletonCustom.h"
+#if RENDER == R_R4
+#include "FVisual.h"
+#include "../xrRenderPC_R4/PFStaticPack.h"
+#include "FTreeVisual.h"
+#include <tuple>
+#include <vector>
+#endif
 using namespace		R_dsgraph;
 
 extern float		r_ssaDISCARD;
@@ -21,6 +28,113 @@ ICF float calcLOD	(float ssa/*fDistSq*/, float R)
 {
 	return			_sqrt(clampr((ssa - r_ssaGLOD_end)/(r_ssaGLOD_start-r_ssaGLOD_end),0.f,1.f));
 }
+
+#if RENDER == R_R4
+#include "../xrRenderPC_R4/PFStaticPack.inl"
+#endif
+#if RENDER == R_R4
+namespace
+{
+// COP_ENGINE_PATCH: COP-ENG-335. Only one fully bound material at a time.
+// The geometry handle identifies the declaration, VB, IB and stride. PM
+// windows sharing the mesh can still have different draw ranges.
+struct TreeDraw
+{
+	FTreeVisual* tree;
+	float lod;
+	u32 firstIndex;
+	u32 vertices;
+	u32 triangles;
+
+	auto key() const
+	{
+		return std::make_tuple(reinterpret_cast<size_t>(tree->rm_geom._get()),
+			tree->vBase, firstIndex, vertices, triangles);
+	}
+};
+
+bool RenderTreeBatches(const mapNormalItems& items, std::vector<TreeDraw>& draws)
+{
+	if (items.size() < 2 || RCache.LOD.c_LOD)
+		return false;
+
+	const auto extra = RCache.get_c("pf_tree_extra");
+	if (!extra || (extra->destination & 0xffu) != RC_dest_vertex)
+		return false;
+
+	draws.clear();
+	draws.reserve(items.size());
+	for (const _NormalItem& item : items)
+	{
+		if (item.pVisual->Type != MT_TREE_ST && item.pVisual->Type != MT_TREE_PM)
+			return false;
+		auto* tree = static_cast<FTreeVisual*>(item.pVisual);
+		const float lod = calcLOD(item.ssa, tree->vis.sphere.R);
+		TreeDraw draw{tree, lod, tree->iBase, tree->vCount, tree->dwPrimitives};
+		if (tree->Type == MT_TREE_PM)
+		{
+			const auto& window = static_cast<FTreeVisual_PM*>(tree)->SelectWindow(lod);
+			draw.firstIndex += window.offset;
+			draw.vertices = window.num_verts;
+			draw.triangles = window.num_tris;
+		}
+		draws.push_back(draw);
+	}
+
+	std::sort(draws.begin(), draws.end(), [](const TreeDraw& a, const TreeDraw& b)
+	{
+		return a.key() < b.key();
+	});
+
+	// Instance zero uses the original constants. The shader's extra array
+	// holds 31 more instances of 7 float4s, including current world/view rows.
+	constexpr u32 maxCount = 32;
+	constexpr u32 stride = 7;
+	for (size_t first = 0; first < draws.size();)
+	{
+		const TreeDraw& draw = draws[first];
+		const auto key = draw.key();
+		u32 count = 1;
+		while (count < maxCount && first + count < draws.size() && draws[first + count].key() == key)
+			++count;
+
+		void* output = nullptr;
+		if (count > 1)
+			RCache.get_ConstantDirect(extra->name, (count - 1) * stride * u32(sizeof(Fvector4)), &output, nullptr, nullptr);
+		if (!output)
+		{
+			// Includes singleton meshes and an unexpected constant buffer layout.
+			for (u32 i = 0; i < count; ++i)
+				draws[first + i].tree->Render(draws[first + i].lod);
+			first += count;
+			continue;
+		}
+
+		auto* rows = static_cast<Fvector4*>(output);
+		for (u32 i = 1; i < count; ++i)
+			draws[first + i].tree->WriteInstance(rows + (i - 1) * stride, RCache.get_xform_view());
+
+		draw.tree->FTreeVisual::Render(draw.lod);
+		RCache.set_Geometry(draw.tree->rm_geom);
+		RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, draw.tree->vBase, 0,
+			draw.vertices, draw.firstIndex, draw.triangles, count, 0);
+		// The backend counts only the first instance. Preserve geometry totals
+		// for comparisons with the original path, but count a single submission.
+		RCache.stat.verts += (count - 1) * draw.vertices;
+		RCache.stat.polys += (count - 1) * draw.triangles;
+		RCache.stat.r.s_flora.add(count * draw.vertices);
+		static bool announced = false;
+		if (!announced)
+		{
+			announced = true;
+			Msg("* [R4] Tree instancing active: first batch %u instances", count);
+		}
+		first += count;
+	}
+	return true;
+}
+}
+#endif
 
 // ALPHA
 void __fastcall sorted_L1		(mapSorted_Node *N)
@@ -50,6 +164,10 @@ void R_dsgraph_structure::r_dsgraph_render_graph(u32 _priority, bool _clear)
 
 		// Render several passes
 		PROF_EVENT("NORMAL_SHADER_PASSES");
+#if RENDER == R_R4
+		// COP_ENGINE_PATCH: COP-ENG-335. Scratch is local to this submission.
+		std::vector<TreeDraw> treeDraws;
+#endif
 		for ( u32 iPass = 0; iPass<SHADER_PASSES_MAX; ++iPass)
 		{
 			//mapNormalVS&	vs				= mapNormal	[_priority];
@@ -57,6 +175,10 @@ void R_dsgraph_structure::r_dsgraph_render_graph(u32 _priority, bool _clear)
 			for (mapNormalVS::TNode& Nvs : vs)
 			{
 				RCache.set_VS					(Nvs.key);
+#if RENDER == R_R4
+				const bool treePass = _priority == 0 && iPass == 0 && RImplementation.phase == CRender::PHASE_NORMAL &&
+					Nvs.key && *Nvs.key->cName && strncmp(*Nvs.key->cName, "pf_tree_lod", 11) == 0;
+#endif
 
 #ifdef USE_DX11
 				//	GS setup
@@ -95,6 +217,22 @@ void R_dsgraph_structure::r_dsgraph_render_graph(u32 _priority, bool _clear)
 									RImplementation.apply_lmaterial		();
 
 									mapNormalItems&				items	= Ntex.val;
+#if RENDER == R_R4
+									// COP_ENGINE_PATCH: COP-ENG-340. Only one exact pass / material at a time.
+                                    if (!treePass && _priority == 0 && iPass == 0 && !Ngs.key && !Nps.val.hs && !Nps.val.ds &&
+                                        RImplementation.phase == CRender::PHASE_NORMAL && Nvs.key && *Nvs.key->cName &&
+                                        !strncmp(*Nvs.key->cName, "deffer_base", 11) && PFStaticPack::Render(items))
+                                    {
+                                        if (_clear) items.clear();
+                                        continue;
+                                    }
+									if (treePass && !Ngs.key && !Nps.val.hs && !Nps.val.ds &&
+										RenderTreeBatches(items, treeDraws))
+									{
+										if (_clear) items.clear();
+										continue;
+									}
+#endif
 									for (_NormalItem& Ni : items)
 									{
 										float LOD = calcLOD(Ni.ssa, Ni.pVisual->vis.sphere.R);

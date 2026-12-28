@@ -4,6 +4,11 @@
 
 #include 	"SkeletonCustom.h"
 #include	"SkeletonX.h"
+#if defined(USE_DX11) && defined(R_R4) && RENDER == R_R4 && !defined(_EDITOR)
+// COP_ENGINE_PATCH: COP-ENG-342
+#define PF_R4_ANIMATION_LOD
+#include "../xrRenderPC_R4/PFBones.h"
+#endif
 #include "../../xrEngine/Fmesh.h"
 #ifndef _EDITOR
 #include	"../../xrEngine/Render.h"
@@ -399,6 +404,9 @@ void CKinematics::CalculateBones_Invalidate	()
 void CKinematics::Spawn			()
 {
 	inherited::Spawn			();
+#ifdef PF_R4_ANIMATION_LOD
+	PFBones::Forget(*this);
+#endif
 	// bones
 	for (u32 i=0; i<bones->size(); i++)
 		bone_instances[i].construct();
@@ -777,11 +785,24 @@ void CKinematics::StoreVisualMatrix(Fmatrix& world_matrix)
 		if(dwFirstRenderFrame != 0) {
 			mOldWorldMartrix.set(mOldWorldMartrixTmp);
 			mOldWorldMartrixTmp.set(world_matrix);
+#ifdef PF_R4_ANIMATION_LOD
+			bool hold = PFBones::MayHold(*this);
+			for (u32 i = 0; hold && i < children.size(); ++i)
+			{
+				const auto* part = LL_GetChild(i);
+				hold = part && part->SupportsPoseLod();
+			}
+			hold = hold && PFBones::TryHold(*this);
+#endif
 
 			for(u16 i = 0; i < LL_BoneCount(); ++i) {
 				auto& Bi = LL_GetBoneInstance(i);
 
 				Bi.mRenderTransform_old.set(Bi.mRenderTransform_tmp);
+#ifdef PF_R4_ANIMATION_LOD
+				if (hold)
+					continue; // Retain the pose actually submitted for next frame's motion vectors.
+#endif
 				Bi.mRenderTransform_tmp.set(Bi.mRenderTransform);
 			}
 		}

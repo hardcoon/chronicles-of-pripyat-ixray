@@ -138,6 +138,8 @@ void CALifeObjectRegistry::load(IReader& file_stream)
 	Msg("* Loading objects...");
 	R_ASSERT2(file_stream.find_chunk(OBJECT_CHUNK_DATA), "Can't find chunk OBJECT_CHUNK_DATA!");
 
+	// COP_ENGINE_PATCH: COP-ENG-339 - the save contains only native offline objects.
+	m_pending_online = {};
 	m_objects.clear();
 
 	u32							count = file_stream.r_u32();

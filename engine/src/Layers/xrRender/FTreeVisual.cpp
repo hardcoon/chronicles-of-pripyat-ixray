@@ -158,6 +158,27 @@ void FTreeVisual::Render	(float LOD)
 	RCache.tree.set_c_sun(s * c_scale.sun, s * c_bias.sun, 0, 0);
 }
 
+#if RENDER == R_R4
+// COP_ENGINE_PATCH: COP-ENG-335. Match dx10ConstantBuffer::set(RC_3x4) exactly.
+// The deferred VS consumes only the hemi components of c_scale and c_bias.
+// Reflections, which also read RGB, use the original shader and draw path.
+void FTreeVisual::WriteInstance(Fvector4* rows, const Fmatrix& view) const
+{
+	const auto pack = [](Fvector4* out, const Fmatrix& m)
+	{
+		out[0].set(m._11, m._21, m._31, m._41);
+		out[1].set(m._12, m._22, m._32, m._42);
+		out[2].set(m._13, m._23, m._33, m._43);
+	};
+	Fmatrix viewWorld;
+	viewWorld.mul_43(view, xform);
+	pack(rows, xform);
+	pack(rows + 3, viewWorld);
+	const float s = ps_r__Tree_SBC * 1.3333f;
+	rows[6].set(s * c_scale.hemi, s * c_bias.hemi, s * c_scale.sun, s * c_bias.sun);
+}
+#endif
+
 #define PCOPY(a)	a = pFrom->a
 void	FTreeVisual::Copy	(dxRender_Visual *pSrc)
 {
@@ -239,16 +260,32 @@ void FTreeVisual_PM::Load		(const char* N, IReader *data, u32 dwFlags)
 		pSWI					= RImplementation.getSWI	(ID);
 	}
 }
+#if RENDER == R_R4
+// COP_ENGINE_PATCH: COP-ENG-335. Reuse the native PM window calculation for both paths.
+const FSlideWindow& FTreeVisual_PM::SelectWindow(float LOD)
+{
+#else
 void FTreeVisual_PM::Render		(float LOD)
 {
 	inherited::Render			(LOD);
+#endif
 	int lod_id					= last_lod;
 	if (LOD>=0.f) {
 		lod_id					= iFloor((1.f-LOD)*float(pSWI->count-1)+0.5f);
 		last_lod				= lod_id;
 	}
 	VERIFY						(lod_id>=0 && lod_id<int(pSWI->count));
+#if RENDER == R_R4
+	return pSWI->sw[lod_id];
+}
+
+void FTreeVisual_PM::Render(float LOD)
+{
+	inherited::Render(LOD);
+	const FSlideWindow& SW = SelectWindow(LOD);
+#else
 	FSlideWindow& SW			= pSWI->sw[lod_id];
+#endif
 	RCache.set_Geometry			(rm_geom);
 	RCache.Render				(D3DPT_TRIANGLELIST,vBase,0,SW.num_verts,iBase+SW.offset,SW.num_tris);
 	RCache.stat.r.s_flora.add	(SW.num_verts);

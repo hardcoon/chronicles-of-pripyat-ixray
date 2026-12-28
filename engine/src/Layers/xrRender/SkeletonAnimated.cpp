@@ -6,6 +6,11 @@
 
 #include	"AnimationKeyCalculate.h"
 #include	"SkeletonX.h"
+#if defined(USE_DX11) && defined(R_R4) && RENDER == R_R4 && !defined(_EDITOR)
+// COP_ENGINE_PATCH: COP-ENG-341
+#define PF_R4_WORLD_BONES
+#include "../xrRenderPC_R4/PFBones.inl"
+#endif
 #include "../../xrEngine/Fmesh.h"
 #include "../../xrCore/AnimNotify/AnimNotify.h"
 #ifdef DEBUG
@@ -1004,6 +1009,10 @@ void	CKinematicsAnimated::LL_BoneMatrixBuild	( CBoneInstance &bi, const Fmatrix 
 
 void CKinematicsAnimated::BuildBoneMatrix(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* parent, u8 channel_mask /*= (1<<0)*/)
 {
+#ifdef PF_R4_WORLD_BONES
+	if (PFBones::Consume(*this, bd, bi, parent, channel_mask))
+		return;
+#endif
 	SKeyTable	keys;
 	LL_BuldBoneMatrixDequatize(bd, channel_mask, keys);
 
@@ -1013,6 +1022,9 @@ void CKinematicsAnimated::BuildBoneMatrix(const CBoneData* bd, CBoneInstance& bi
 void CKinematicsAnimated::OnCalculateBones()
 {
 	UpdateTracks();
+#ifdef PF_R4_WORLD_BONES
+	PFBones::Prepare(*this);
+#endif
 }
 
 IBlendDestroyCallback* CKinematicsAnimated::GetBlendDestroyCallback()

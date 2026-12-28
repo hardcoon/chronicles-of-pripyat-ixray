@@ -242,6 +242,11 @@ shared_str	s_bones_array_const;
 #ifdef USE_DX11
 shared_str	s_bones_array_const_old;
 #endif // USE_DX11
+#if defined(USE_DX11) && defined(R_R4) && RENDER == R_R4 && !defined(_EDITOR)
+// COP_ENGINE_PATCH: COP-ENG-342
+#define PF_R4_ANIMATION_LOD
+#include "../xrRenderPC_R4/PFBonesLOD.inl"
+#endif
 
 //////////////////////////////////////////////////////////////////////
 // Body Part
@@ -291,6 +296,12 @@ void CSkeletonX::_Render	(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 	}
 #endif
 
+#ifdef PF_R4_ANIMATION_LOD
+	const bool held = PFBones::Held(*Parent);
+#else
+	constexpr bool held = false;
+#endif
+
 	RCache.stat.r.s_dynamic.add		(vCount);
 	switch (RenderMode)
 	{
@@ -301,7 +312,9 @@ void CSkeletonX::_Render	(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 	case RM_SINGLE:	
 		{
 			//PROF_EVENT("RM_SINGLE")
-			Fmatrix	W;	W.mul_43(RCache.xforms.m_w, Parent->LL_GetTransform_R(u16(RMS_boneid)));
+			Fmatrix W;
+			W.mul_43(RCache.xforms.m_w, held ? Parent->LL_GetTransform_R_old(u16(RMS_boneid)) :
+				Parent->LL_GetTransform_R(u16(RMS_boneid)));
 
 			RCache.set_xform_world	(W);
 
@@ -337,11 +350,14 @@ void CSkeletonX::_Render	(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 			{
 				//PROF_EVENT("SEND_MATRICES")
 				u16 count = u16(RMS_bonecount);
+#ifdef PF_R4_ANIMATION_LOD
+				if (!held || !PFBones::UploadHeld(*Parent, count, array, array_old))
+#endif
 				for (u16 mid = 0; mid < count; mid++)
 				{
 					u32 id = u32(mid * 3);
 
-					Fmatrix& M = Parent->LL_GetTransform_R(mid);
+					Fmatrix& M = held ? Parent->LL_GetTransform_R_old(mid) : Parent->LL_GetTransform_R(mid);
 					RCache.set_ca(&*array, id + 0, M._11, M._21, M._31, M._41);
 					RCache.set_ca(&*array, id + 1, M._12, M._22, M._32, M._42);
 					RCache.set_ca(&*array, id + 2, M._13, M._23, M._33, M._43);

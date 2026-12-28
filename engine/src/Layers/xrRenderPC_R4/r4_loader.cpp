@@ -1,5 +1,8 @@
 #include "stdafx.h"
+#include "PFSunDepth.h"
+#include "PFHiZ.h" // COP_ENGINE_PATCH: COP-ENG-336
 #include "r4.h"
+#include "PFStaticPack.h" // COP_ENGINE_PATCH: COP-ENG-340
 #include "../xrRenderDX10/PFMiniOS.h" // COP_ENGINE_PATCH: COP-ENG-315
 #include "PFSkybox.h"
 #include "../xrRender/ResourceManager.h"
@@ -32,6 +35,9 @@ using namespace FVF;
 
 void CRender::level_Load(IReader* fs)
 {
+    PFStaticPack::Reset();
+    PFSunDepth::BeginLevel();
+    PFHiZ::Reset(true); // COP_ENGINE_PATCH: COP-ENG-336
     // COP_ENGINE_PATCH: COP-ENG-163 - a loaded save starts a new temporal scene.
     if (Target) Target->reset_dlss_history();
 	R_ASSERT						(0!=g_pGameLevel);
@@ -61,11 +67,18 @@ void CRender::level_Load(IReader* fs)
 			*delim					= 0;
 			xr_strcpy					(n_tlist,delim+1);
 			Shaders[i]				= dxRenderDeviceRender::Instance().Resources->Create(n_sh,n_tlist);
+			if (strcmp(n_sh, "default") == 0)
+            {
+                PFStaticPack::Material(Shaders[i]._get());
+                PFHiZ::RegisterOpaque(Shaders[i]._get()); // COP_ENGINE_PATCH: COP-ENG-336
+                PFSunDepth::RegisterOpaque(Shaders[i]._get()); // COP_ENGINE_PATCH: COP-ENG-337
+            }
 		}
 		chunk->close();
 	}
 
     // COP_ENGINE_PATCH: COP-ENG-192 - select terrain ranges before buffer bytes are discarded.
+    PFStaticPack::ReadProxies(); // COP_ENGINE_PATCH: COP-ENG-345
     SSSPuddleContactBegin(fs, Shaders);
 	// Components
 	Wallmarks					= new CWallmarksEngine	();
@@ -131,6 +144,8 @@ void CRender::level_Load(IReader* fs)
 
 	// signal loaded
 	PFSkyboxLoad(); // COP_ENGINE_PATCH: COP-ENG-244: optional external visual scene.
+    PFStaticPack::Join(); // COP_ENGINE_PATCH: COP-ENG-346
+    PFHiZ::Initialize(); // COP_ENGINE_PATCH: COP-ENG-336
 	b_loaded					= TRUE	;
 }
 
@@ -168,6 +183,9 @@ void CRender::LoadPuddles()
 
 void CRender::level_Unload()
 {
+    PFStaticPack::Reset();
+    PFSunDepth::BeginLevel();
+    PFHiZ::Reset(true); // COP_ENGINE_PATCH: COP-ENG-336
     PFSkyboxUnload(); // COP_ENGINE_PATCH: COP-ENG-244: also clear on aborted loads.
     PFMiniOS::WorldReset(); // COP_ENGINE_PATCH: COP-ENG-315 - release input; F5/F9 never reset the VM.
     PFOnlineTv::Stop(); // COP_ENGINE_PATCH: COP-ENG-194 - no audio across levels/saves.
@@ -284,6 +302,7 @@ void CRender::LoadBuffers		(CStreamReader *base_fs,	BOOL _alternative)
 			fs->r				(pData,vCount*vSize);
             if (!_alternative) SSSPuddleContactVertices(i, pData, vCount, vSize, dcl);
 			dx10BufferUtils::CreateVertexBuffer(&_VB[i], pData, vCount*vSize);
+            if (!_alternative) PFStaticPack::Vertices(i, _VB[i], pData, vCount, vSize);
 			xr_free(pData);
 
 //			fs->advance			(vCount*vSize);
@@ -317,6 +336,7 @@ void CRender::LoadBuffers		(CStreamReader *base_fs,	BOOL _alternative)
 			fs->r				(pData,iCount*2);
             if (!_alternative) SSSPuddleContactIndices(i, reinterpret_cast<const u16*>(pData), iCount);
 			dx10BufferUtils::CreateIndexBuffer(&_IB[i], pData, iCount*2);
+            if (!_alternative) PFStaticPack::Indices(i, _IB[i], reinterpret_cast<const u16*>(pData), iCount);
 			xr_free(pData);
 
 //			fs().advance		(iCount*2);
@@ -338,12 +358,14 @@ void CRender::LoadVisuals(IReader *fs)
 		V = Models->Instance_Create	(H.type);
 		V->Load(0,chunk,0);
 		Fvisual::bindMask(V, index, H.type, chunk);
+        if (H.type == MT_NORMAL) PFStaticPack::Record(static_cast<Fvisual*>(V), index);
 		Visuals.push_back(V);
 
 		chunk->close();
 		index++;
 	}
 	StaticMask::finish();
+    PFStaticPack::Finish();
 }
 
 void CRender::LoadLights(IReader *fs)

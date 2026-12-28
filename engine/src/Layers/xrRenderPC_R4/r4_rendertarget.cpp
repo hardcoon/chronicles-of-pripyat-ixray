@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "PFSunDepth.h"
 #include "../xrRender/SSSSettings.h"
 
 #include "../xrRender/ResourceManager.h"
@@ -904,6 +905,7 @@ CRenderTarget::CRenderTarget()
 
 CRenderTarget::~CRenderTarget	()
 {
+    PFSunDepth::Reset();
 	_RELEASE					(t_ss_async);
 
 	// Textures
