@@ -38,6 +38,7 @@ local function read_settings()
         retreat = number("retreat_factor", 1.2, 1.01, 2),
         duration_min = number("duration_min_ms", 20000, 1000, 3600000),
         duration_max = number("duration_max_ms", 60000, 1000, 3600000),
+        global_cooldown = number("global_cooldown_ms", 25000, 0, 86400000),
         cooldown = number("point_cooldown_ms", 60000, 3000, 86400000),
         chance = number("chance_percent", 100, 0, 100),
         range = number("light_range", 6, .5, 20),
@@ -81,6 +82,7 @@ local function stop(reason, now)
     s.pending[active.id] = nil
     s.removed = s.removed + 1
     s.reason = reason
+    s.cooldown_until = now + cfg.global_cooldown
     s.next_attempt = now + cfg.interval
     log("STOP id=%d reason=%s", active.id, reason)
 end
@@ -210,7 +212,7 @@ end
 local function tick()
     if not cfg then read_settings() end
     local now, actor = time_global(), db.actor
-    if s.last and now < s.last then s.next_attempt, s.previous = nil, nil end
+    if s.last and now < s.last then s.next_attempt, s.previous, s.cooldown_until = nil, nil, nil end
     s.last = now
     if not actor or not alife() then return end
     -- Restore/spawn callbacks can run before native level synchronization ends.
@@ -261,7 +263,8 @@ local function tick()
     s.next_attempt = now + cfg.interval
     local previous = s.previous or position
     s.previous = position
-    if s.active then return end
+    -- Keep movement samples current even while window selection is suspended.
+    if s.active or (s.cooldown_until and now < s.cooldown_until) then return end
     s.attempts = s.attempts + 1
     if math.random(1,100) > cfg.chance then return end
     local choices = nearby(position, previous, now)
@@ -323,7 +326,13 @@ function status()
 end
 function save_state(storage)
     local now, state = time_global(), {ids = {}, used = {}}
-    if s.active then state.ids[#state.ids+1] = s.active.id end
+    if s.active then
+        state.ids[#state.ids+1] = s.active.id
+        -- Loading removes the transient source, so its cooldown starts on load.
+        state.cooldown_ms = cfg.global_cooldown
+    elseif s.cooldown_until and s.cooldown_until > now then
+        state.cooldown_ms = s.cooldown_until - now
+    end
     for id in pairs(s.pending) do state.ids[#state.ids+1] = id end
     for id, deadline in pairs(s.used) do
         if deadline > now then state.used[id] = deadline-now end
@@ -334,8 +343,12 @@ function load_state(storage) s.restored = storage.pf_echo_lights end
 function on_load()
     local restored, now = s.restored, time_global()
     s.active, s.next_attempt, s.previous, s.last, s.failed = nil, nil, nil, nil, nil
-    s.used, s.restored = {}, nil
+    s.used, s.restored, s.cooldown_until = {}, nil, nil
     if type(restored) == "table" then
+        local remaining = restored.cooldown_ms
+        if type(remaining) == "number" and remaining > 0 then
+            s.cooldown_until = now + math.min(remaining, cfg.global_cooldown)
+        end
         for _, id in ipairs(restored.ids or {}) do
             if type(id) == "number" then s.pending[id] = true end
         end
@@ -348,6 +361,7 @@ end
 function on_net_destroy()
     -- The engine owns destruction while unloading the level.
     s.active, s.pending, s.used, s.restored = nil, {}, {}, nil
+    s.cooldown_until = nil
     s.previous, s.next_attempt, s.last, s.ray = nil, nil, nil, nil
     sync_schedule()
 end
