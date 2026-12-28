@@ -8,6 +8,13 @@
 
 XRSOUND_API extern float psSoundCull;
 
+// COP_ENGINE_PATCH: COP-ENG-332 - preserve effect timing, priorities and culling.
+// Apply the emission slider only at the output, including for quiet 3D loops.
+static inline float sound_bus_volume(esound_type type)
+{
+	return type == st_Music ? psSoundVMusic : psSoundVEffects * psSoundVFactor;
+}
+
 inline u32 calc_cursor(const float& fTimeStarted, float& fTime, const float& fTimeTotal, const WAVEFORMATEX& wfx)
 {
 	
@@ -52,7 +59,7 @@ void CSoundRender_Emitter::update(float dt)
 		fTimeToPropagade					= fTime;
 		fade_volume							= 1.f;
 		occluder_volume						= SoundRender->get_occlusion	(p_source.position,.2f,occluder);
-		smooth_volume						= p_source.base_volume*p_source.volume*(owner_data->s_type==st_Effect?psSoundVEffects*psSoundVFactor:psSoundVMusic)*(b2D?1.f:occluder_volume);
+		smooth_volume						= p_source.base_volume*p_source.volume*sound_bus_volume(owner_data->s_type)*(b2D?1.f:occluder_volume);
 		if (update_culling(dt))	
 		{
 			m_current_state					= stPlaying;
@@ -75,7 +82,7 @@ void CSoundRender_Emitter::update(float dt)
 		fTimeToPropagade					= fTime;
 		fade_volume							= 1.f;
 		occluder_volume						= SoundRender->get_occlusion	(p_source.position,.2f,occluder);
-		smooth_volume						= p_source.base_volume*p_source.volume*(owner_data->s_type==st_Effect?psSoundVEffects*psSoundVFactor:psSoundVMusic)*(b2D?1.f:occluder_volume);
+		smooth_volume						= p_source.base_volume*p_source.volume*sound_bus_volume(owner_data->s_type)*(b2D?1.f:occluder_volume);
 		if (update_culling(dt))
 		{
 			m_current_state		  			= stPlayingLooped;
@@ -242,7 +249,7 @@ BOOL CSoundRender_Emitter::update_culling(float dt)
 		clamp(volume_att, 0.f, p_source.volume);
 
 		const float requested_volume = p_source.base_volume * p_source.volume *
-			(owner_data->s_type == st_Effect ? psSoundVEffects * psSoundVFactor : psSoundVMusic) * vehicle_radio_boost;
+			sound_bus_volume(owner_data->s_type) * vehicle_radio_boost;
 		float fade_scale = bStopping || requested_volume < psSoundCull ? -1.f : 1.f;
 		fade_volume += dt * 10.f * fade_scale;
 		//LostAlphaRus out
@@ -263,7 +270,7 @@ BOOL CSoundRender_Emitter::update_culling(float dt)
 	//LostAlphaRus in
 	// COP_ENGINE_PATCH: COP-ENG-289 - retain the stock falloff and amplify only the radio's result.
 	smooth_volume = p_source.base_volume * volume_att *
-		(owner_data->s_type == st_Effect ? psSoundVEffects * psSoundVFactor : psSoundVMusic) *
+		sound_bus_volume(owner_data->s_type) *
 		occluder_volume * fade_volume * vehicle_radio_boost;
 	//LostAlphaRus out
 

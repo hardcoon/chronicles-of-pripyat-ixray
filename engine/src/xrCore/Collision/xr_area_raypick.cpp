@@ -23,6 +23,29 @@ namespace CObjectSpaceThreadData
 	thread_local xrXRC xrc;
 	thread_local collide::rq_results r_temp;
 	thread_local xr_vector<ISpatialShared> r_spatial;
+
+	// COP_ENGINE_PATCH: COP-ENG-333. Keep ray_cache ABI and renderer-owned
+	// storage intact. Allocate only on threads using a masked level. An
+	// address selects a slot, never a lifetime or a pointer to read back.
+	struct MaskedRay
+	{
+		StaticMask::RayStamp stamp{};
+		collide::ray_cache ray;
+		bool matches(const Fvector& p, const Fvector& d, float f) const
+		{
+			return ray.start.x == p.x && ray.start.y == p.y && ray.start.z == p.z &&
+				ray.dir.x == d.x && ray.dir.y == d.y && ray.dir.z == d.z && ray.range == f;
+		}
+	};
+
+	static MaskedRay& masked_ray(const collide::ray_cache* hint)
+	{
+		constexpr size_t count = 4096;
+		static thread_local xr_vector<MaskedRay> slots;
+		if (slots.empty()) slots.resize(count);
+		const size_t key = reinterpret_cast<size_t>(hint) >> 2;
+		return slots[(key ^ (key >> 12)) & (count - 1)];
+	}
 }
 
 //--------------------------------------------------------------------------------
@@ -71,10 +94,25 @@ BOOL CObjectSpace::_RayTest(const Fvector& start, const Fvector& dir, float rang
 	// static test
 	if (tgt & rqtStatic) {
 		// If we get here - test static model
-		if (cache && StaticMask::revision(&Static) <= 1)
+		if (cache)
 		{
-			// 0. similar query???
-			if (cache->similar(start, dir, range)) {
+			// COP_ENGINE_PATCH: COP-ENG-333. Dynamic occluders were tested above.
+			const auto stamp = StaticMask::ray_stamp(&Static);
+			CObjectSpaceThreadData::MaskedRay* entry = nullptr;
+			if (stamp.model)
+			{
+				entry = &CObjectSpaceThreadData::masked_ray(cache);
+				if (entry->stamp != stamp)
+				{
+					// Drop both the old answer (including misses) and the polygon.
+					entry->ray = collide::ray_cache();
+					entry->stamp = stamp;
+				}
+				cache = &entry->ray;
+			}
+			// An unrelated ray can map to this slot. Require an exact match
+			// for a cached answer. A triangle always gets a fresh intersection.
+			if (entry ? entry->matches(start, dir, range) : cache->similar(start, dir, range)) {
 				return cache->result;
 			}
 
@@ -87,6 +125,11 @@ BOOL CObjectSpace::_RayTest(const Fvector& start, const Fvector& dir, float rang
 
 			// 2. Polygon doesn't pick - real database query
 			CObjectSpaceThreadData::xrc.ray_query(&Static, start, dir, range);
+			if (entry && StaticMask::ray_stamp(&Static) != stamp)
+			{
+				entry->stamp = {};
+				return CObjectSpaceThreadData::xrc.r_count();
+			}
 			if (0 == CObjectSpaceThreadData::xrc.r_count()) {
 				cache->set(start, dir, range, FALSE);
 				return FALSE;

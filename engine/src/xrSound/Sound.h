@@ -19,6 +19,8 @@ class	XRSOUND_API					CSound_environment;
 class	XRSOUND_API					ISoundVoiceChat;
 
 XRSOUND_API extern u32				psSoundModel			;
+// COP_ENGINE_PATCH: COP-ENG-332 - listener-only submix of effects.
+XRSOUND_API extern float            psSoundVEmission;
 XRSOUND_API extern float			psSoundVEffects			;
 XRSOUND_API extern float			psSoundVFactor			;
 XRSOUND_API extern float			psSoundVMusic			;
@@ -62,6 +64,7 @@ enum {
 enum esound_type{
 	st_Effect			= 0,
 	st_Music			= 1,
+	st_Emission         = 2,
 	st_forcedword		= u32(-1),
 };
 
@@ -113,6 +116,8 @@ public:
 	IC CSound_emitter*		_feedback				()						{return _p?_p->feedback:0;}
 	IC CObject*				_g_object				()						{VERIFY(_p); return _p->g_object;}
 	IC int					_g_type					()						{VERIFY(_p); return _p->g_type;}
+	// Tag this reference only. Other users of the same OGG keep their own mix.
+	IC void mark_emission() { if (_p && _p->s_type == st_Effect) _p->s_type = st_Emission; }
 	IC esound_type			_sound_type				()						{VERIFY(_p); return _p->s_type;}
 	IC CSound_UserDataPtr	_g_userdata				()						{VERIFY(_p); return _p->g_userdata;}
 

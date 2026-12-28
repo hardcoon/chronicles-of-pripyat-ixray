@@ -14,6 +14,7 @@ public:
     ALuint						pSource;
 	ALuint						pBuffers[sdef_target_count];
     float						cache_gain;
+    float                       cache_emission_scale = 1.f; // COP_ENGINE_PATCH: COP-ENG-332
     float						cache_pitch;
     ALuint						Slot;
 

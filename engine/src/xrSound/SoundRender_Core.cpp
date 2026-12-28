@@ -20,6 +20,7 @@ float	psSoundOcclusionScale	= 0.5f;
 float	psSoundCull				= 0.01f;
 float	psSoundRolloff			= 0.75f;
 u32		psSoundModel			= 0;
+float   psSoundVEmission        = 1.f; // COP_ENGINE_PATCH: COP-ENG-332
 float	psSoundVEffects			= 1.0f;
 float	psSoundVFactor			= 1.0f;
 
@@ -338,6 +339,9 @@ void	CSoundRender_Core::play_no_feedback		( ref_sound& S, CObject* O, u32 flags,
 	ref_sound_data_ptr	orig = S._p;
 	S._p				= new ref_sound_data();
 	S._p->handle		= orig->handle;
+	// COP_ENGINE_PATCH: COP-ENG-332 - the delayed thunder owns a detached reference.
+	if (orig->s_type == st_Emission)
+		S.mark_emission();
 	S._p->g_type		= orig->g_type;
 	S._p->g_object		= O;
 	S._p->dwBytesTotal	= orig->dwBytesTotal;

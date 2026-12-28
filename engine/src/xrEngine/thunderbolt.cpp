@@ -82,11 +82,18 @@ SThunderboltCollection::SThunderboltCollection	()
 void SThunderboltCollection::load				(CInifile* pIni, CInifile* thunderbolts, LPCSTR sect)
 {
 	section			= sect;
+	// COP_ENGINE_PATCH: COP-ENG-332 - shared strike samples in normal storms stay untagged.
+	const bool emission = 0 == xr_strcmp(sect, "collection_surge");
 	int tb_count	= pIni->line_count(sect);
 	for (int tb_idx=0; tb_idx<tb_count; tb_idx++){
 		LPCSTR		N, V;
 		if (pIni->r_line(sect,tb_idx,&N,&V))
-			palette.push_back	(g_pGamePersistent->Environment().thunderbolt_description(*thunderbolts, N));
+		{
+			auto* desc = g_pGamePersistent->Environment().thunderbolt_description(*thunderbolts, N);
+			if (emission)
+				desc->snd.mark_emission();
+			palette.push_back(desc);
+		}
 	}
 }
 SThunderboltCollection::~SThunderboltCollection	()

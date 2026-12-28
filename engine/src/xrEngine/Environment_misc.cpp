@@ -381,6 +381,18 @@ void CEnvAmbient::load(
 	for (u32 k=0; k<cnt; ++k)
 		m_effects[k]		= create_effect(effects_config, _GetItem(effs,k,tmp));
 
+	// COP_ENGINE_PATCH: COP-ENG-332 - only these ambient sections belong to the
+	// emission. Wind samples can also occur in ordinary weather.
+	if (0 == xr_strcmp(*sect, "blowout") || 0 == xr_strcmp(*sect, "blowout_light") ||
+		0 == xr_strcmp(*sect, "blowout_ext"))
+	{
+		for (auto* channel : m_sound_channels)
+			for (auto& sound : channel->sounds())
+				sound.mark_emission();
+		for (auto* effect : m_effects)
+			effect->sound.mark_emission();
+	}
+
 	R_ASSERT					(!m_sound_channels.empty() || !m_effects.empty());
 }
 

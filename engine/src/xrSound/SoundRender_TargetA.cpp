@@ -179,8 +179,15 @@ void	CSoundRender_TargetA::fill_parameters()
 
 	VERIFY2(m_pEmitter,SE->source()->file_name());
     float	_gain	= m_pEmitter->smooth_volume;			clamp	(_gain,EPS_S,1.f);
-    if (!fsimilar(_gain,cache_gain, 0.01f))
+    // COP_ENGINE_PATCH: COP-ENG-332 - scale the clamped output, not the source
+    // volume used by AI. A 1% step or reuse by another bus must bypass the gain cache.
+    float scale = 1.f;
+    if (SE->owner_data->s_type == st_Emission && _valid(psSoundVEmission))
+        scale = clampr(psSoundVEmission, 0.f, 1.f);
+    _gain *= scale;
+    if (scale != cache_emission_scale || (scale > 0.f && !fsimilar(_gain, cache_gain, 0.01f * scale)))
 	{
+        cache_emission_scale = scale;
         cache_gain	= _gain;
         A_CHK(alSourcef	(pSource, AL_GAIN,				_gain));
     }

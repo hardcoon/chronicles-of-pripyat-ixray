@@ -36,6 +36,8 @@ public:
 	IC		void				SetPosition			(const Fvector &position);
 	IC		void				SetFrequency		(float frequency);
 	IC		void				SetVolume			(float volume);
+	// COP_ENGINE_PATCH: COP-ENG-332 - tag the instance selected by the surge manager.
+	void MarkEmission() { m_sound.mark_emission(); }
 	void SetVehicleRadioMix(const Fvector& position, bool listener_relative, float volume);
 	IC		const CSound_params	*GetParams			();
 	IC		void				SetParams			(CSound_params *sound_params);

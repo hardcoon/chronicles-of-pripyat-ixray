@@ -45,6 +45,7 @@ void CScriptSound::script_register(lua_State *L)
 			.def(								constructor<LPCSTR>())
 			.def(								constructor<LPCSTR,ESoundTypes>())
 			.def("get_position",				&CScriptSound::GetPosition)
+			.def("mark_emission", &CScriptSound::MarkEmission) // COP_ENGINE_PATCH: COP-ENG-332
 			.def("set_vehicle_radio_mix", &CScriptSound::SetVehicleRadioMix)
 			.def("set_position",				&CScriptSound::SetPosition)
 			.def("play",						(void (CScriptSound::*)(CScriptGameObject*))(&CScriptSound::Play))

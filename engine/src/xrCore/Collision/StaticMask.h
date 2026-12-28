@@ -28,6 +28,14 @@ namespace StaticMask
 	void prepare(const CDB::MODEL* owner, u32 cformCRC);
 	void release(const CDB::MODEL* owner);
 	Query query(const CDB::MODEL* owner);
+	// COP_ENGINE_PATCH: COP-ENG-333. Private xrCore key. A reloaded model can
+	// occupy the same address with the same bits and local revision.
+	struct RayStamp
+	{
+		u64 model, selection;
+		bool operator!=(const RayStamp& r) const { return model != r.model || selection != r.selection; }
+	};
+	RayStamp ray_stamp(const CDB::MODEL* owner);
 	XRCORE_API u32 revision(const CDB::MODEL* owner);
 	XRCORE_API Part* part(u32 visualId);
 	XRCORE_API void finish();

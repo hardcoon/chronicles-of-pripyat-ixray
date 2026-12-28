@@ -8,13 +8,18 @@ namespace StaticMask
 {
 	namespace
 	{
+		// COP_ENGINE_PATCH: COP-ENG-333. The worker barrier protects model life.
+		// Publish mask (low word) and revision (high) together, so even A-B-A
+		// during a CDB query invalidates its result before reuse.
+		std::atomic<u64> nextModel{0};
 		struct State
 		{
 			const CDB::MODEL* owner = nullptr;
 			xr_vector<Face> faces;
 			xr_vector<Part> parts;
 			xr_vector<xr_string> names;
-			std::atomic<u32> bits{0}, generation{0};
+			u64 model = 0;
+			std::atomic<u64> selection{0};
 			u32 defaults = 0;
 			bool ready = false;
 		};
@@ -142,7 +147,12 @@ namespace StaticMask
 		if (file) FS.r_close(file);
 		if (level) FS.r_close(level);
 		if (geom) FS.r_close(geom);
-		if (ok) { levelState.store(s); bound.store(owner); }
+		if (ok)
+		{
+			s->model = ++nextModel;
+			levelState.store(s);
+			bound.store(owner);
+		}
 		else
 		{
 			Msg("! [static masks] incompatible map or invalid selection, original geometry retained");
@@ -175,8 +185,7 @@ namespace StaticMask
 				return;
 			}
 		s->ready = true;
-		s->bits.store(s->defaults);
-		s->generation.store(1);
+		s->selection.store((u64(1) << 32) | s->defaults);
 		Msg("* [static masks] ready: %u groups, %u visuals, %u faces, enabled=%u",
 			u32(s->names.size()), u32(s->parts.size()), u32(s->faces.size()), s->defaults);
 	}
@@ -185,31 +194,42 @@ namespace StaticMask
 		if (bound.load(std::memory_order_acquire) != owner) return {};
 		const auto* s = levelState.load(std::memory_order_acquire);
 		if (!s) return {};
-		return {s->faces.data(), u32(s->faces.size()), s->bits.load(std::memory_order_acquire)};
+		return {s->faces.data(), u32(s->faces.size()), u32(s->selection.load(std::memory_order_acquire))};
+	}
+	RayStamp ray_stamp(const CDB::MODEL* owner)
+	{
+		if (bound.load(std::memory_order_acquire) != owner) return {};
+		const auto* s = levelState.load(std::memory_order_acquire);
+		if (!s) return {};
+		return {s->model, s->selection.load(std::memory_order_acquire)};
 	}
 	u32 revision(const CDB::MODEL* owner)
 	{
 		const auto* s = levelState.load(std::memory_order_acquire);
-		return s && bound.load() == owner ? s->generation.load() : 0;
+		return s && bound.load() == owner ? u32(s->selection.load() >> 32) : 0;
 	}
 	bool active(u32 bit)
 	{
 		const auto* s = levelState.load(std::memory_order_acquire);
-		return s && (s->bits.load() & bit);
+		return s && (s->selection.load() & bit);
 	}
 	bool hidden(LPCSTR name)
 	{
 		auto* s = levelState.load();
 		const u32 bit = named(s, name);
-		return bit && (s->bits.load() & bit);
+		return bit && (s->selection.load() & bit);
 	}
 	bool set(LPCSTR name, bool enabled)
 	{
 		auto* s = levelState.load();
 		const u32 bit = named(s, name);
 		if (!bit) return false;
-		const u32 before = enabled ? s->bits.fetch_or(bit) : s->bits.fetch_and(~bit);
-		if (bool(before & bit) != enabled) s->generation.fetch_add(1);
+		u64 before = s->selection.load();
+		while (bool(before & bit) != enabled)
+		{
+			const u64 after = (before ^ bit) + (u64(1) << 32);
+			if (s->selection.compare_exchange_weak(before, after)) break;
+		}
 		return true;
 	}
 }

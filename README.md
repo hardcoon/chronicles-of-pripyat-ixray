@@ -1,6 +1,10 @@
 # Исходники движка Chronicles of Pripyat
 
-Снимок исходников **IX-Ray Modified [eng-331]** для игрового обновления **2026.12.27-dev.156**.
+Снимок исходников **IX-Ray Modified [eng-333]** для игрового обновления **2026.12.28-dev.157**.
+
+В eng-332 появилась отдельная громкость выброса (`snd_volume_emission`, от 0 до 1). Исходная громкость сохраняется при 1. В eng-333 восстановлено использование кэша проверок видимости после расчистки бара «Ракета».
+
+Для dev.156 использовался [eng-331](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/5b96cf53d0344c8c5435f2a610769846b2071431).
 
 При поездке на машине движок ищет место для парковки в радиусе 150 м от маяка. Радиус задаётся параметром `vehicle_parking_radius` в разделе `[travel]` файла `ixr_addons/~pf-travel/configs/pf_travel.ltx`. Допустимые значения — от 5 до 500 м. После изменения перезапустите игру.
 
@@ -30,8 +34,8 @@ cmake --build --preset Engine-x64-Windows-RelWithDebInfo --target xrEngine xrCor
 
 ### Происхождение кода
 
-За основу взята [ревизия IX-Ray 1.6 STCoP](https://github.com/ixray-team/ixray-1.6-stcop/tree/955cc805fd8e5609389598b57dff765fbc205b29). Снимок eng-330 опубликован отдельно от игровых пакетов. Шейдеры движка находятся в [`engine/gamedata/shaders/`](engine/gamedata/shaders/). Дополнительные игровые настройки, аддоны и их переопределения поставляются с самой игрой.
+За основу взята [ревизия IX-Ray 1.6 STCoP](https://github.com/ixray-team/ixray-1.6-stcop/tree/955cc805fd8e5609389598b57dff765fbc205b29). Снимок eng-333 опубликован отдельно от игровых пакетов. Шейдеры движка находятся в [`engine/gamedata/shaders/`](engine/gamedata/shaders/). Дополнительные игровые настройки, аддоны и их переопределения поставляются с самой игрой.
 
 Авторские уведомления IX-Ray и сторонних библиотек сохранены в исходных файлах. [Лицензия IX-Ray](engine/doc/LICENSE.rus.md) · [Участники проекта](engine/doc/CONTRIBUTORS.rus.md)
 
-Build source: `c446c10e33ffdb3fc6ca356bd72158f9430b9d40`.
+Build source: `fc83a58933f216d74fd4739d0e1deff44468273b`.
