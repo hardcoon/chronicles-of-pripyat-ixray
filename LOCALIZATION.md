@@ -1,5 +1,59 @@
 # Журнал локализации игровых файлов
 
+## 2026.12.28-dev.157
+
+<details>
+<summary>Файлы локализации — 2026.12.28-dev.157</summary>
+
+Обновлены тексты заданий, предметов, настроек и интерфейса. Удалённых файлов нет.
+
+- A `gamedata/configs/text/chs/st_pf_emission_volume.xml`
+- A `gamedata/configs/text/cze/st_pf_emission_volume.xml`
+- A `gamedata/configs/text/eng/st_pf_emission_volume.xml`
+- A `gamedata/configs/text/eng/st_pf_insects.xml`
+- A `gamedata/configs/text/fra/st_pf_emission_volume.xml`
+- A `gamedata/configs/text/ger/st_pf_emission_volume.xml`
+- A `gamedata/configs/text/ita/st_pf_emission_volume.xml`
+- A `gamedata/configs/text/pol/st_pf_emission_volume.xml`
+- A `gamedata/configs/text/rus/st_pf_emission_volume.xml`
+- A `gamedata/configs/text/rus/st_pf_insects.xml`
+- A `gamedata/configs/text/spa/st_pf_emission_volume.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/chs/st_pf_hf_board.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/cze/st_pf_hf_board.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/eng/st_pf_hf_board.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/fra/st_pf_hf_board.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/ger/st_pf_hf_board.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/ita/st_pf_hf_board.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/pol/st_pf_hf_board.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/rus/st_pf_hf_board.xml`
+- A `ixr_addons/~HideoutFurniture/configs/text/spa/st_pf_hf_board.xml`
+- M `ixr_addons/~pf-chs/configs/text/chs/st_lz_nlc_natural_artifacts.xml`
+- A `ixr_addons/~pf-chs/configs/text/chs/st_pf_paq_items.xml`
+- M `ixr_addons/~pf-chs/configs/text/chs/st_pf_paq.xml`
+- A `ixr_addons/~pf-echo/configs/text/chs/st_pf_echo_raid.xml`
+- A `ixr_addons/~pf-echo/configs/text/eng/st_pf_echo_raid.xml`
+- A `ixr_addons/~pf-echo/configs/text/fra/st_pf_echo_raid.xml`
+- A `ixr_addons/~pf-echo/configs/text/rus/st_pf_echo_raid.xml`
+- A `ixr_addons/~pf-interiors/configs/text/chs/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-interiors/configs/text/cze/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-interiors/configs/text/eng/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-interiors/configs/text/fra/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-interiors/configs/text/ger/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-interiors/configs/text/ita/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-interiors/configs/text/pol/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-interiors/configs/text/rus/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-interiors/configs/text/spa/st_pf_interior_tabs.xml`
+- A `ixr_addons/~pf-pa-quests/configs/text/eng/st_pf_paq_items.xml`
+- M `ixr_addons/~pf-pa-quests/configs/text/eng/st_pf_paq.xml`
+- A `ixr_addons/~pf-pa-quests/configs/text/rus/st_pf_paq_items.xml`
+- M `ixr_addons/~pf-pa-quests/configs/text/rus/st_pf_paq.xml`
+- M `ixr_addons/~rkt-fit/configs/text/eng/st_pf_rkt_stages.xml`
+- M `ixr_addons/~rkt-fit/configs/text/rus/st_pf_rkt_stages.xml`
+- M `ixr_addons/zz_main/configs/text/eng/st_lz_nlc_natural_artifacts.xml`
+- M `ixr_addons/zz_main/configs/text/rus/st_lz_nlc_natural_artifacts.xml`
+
+</details>
+
 ## 2026.12.27-dev.156
 
 <details>
