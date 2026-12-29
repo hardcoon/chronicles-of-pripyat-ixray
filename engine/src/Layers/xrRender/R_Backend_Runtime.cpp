@@ -106,6 +106,7 @@ DX10_ONLY(gs					= nullptr);
 	m_PrimitiveTopology			= D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	m_bChangedRTorZB			= false;
 	m_pInputSignature			= nullptr;
+	R4ConstantSlots::pending = 0; // COP_ENGINE_PATCH: COP-ENG-351
 	for (int i=0; i<MaxCBuffers; ++i)
 	{
 		m_aPixelConstants[i] = 0;

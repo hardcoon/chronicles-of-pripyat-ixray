@@ -596,12 +596,16 @@ IC void CBackend::set_Constants			(R_constant_table* C_)
 			m_aDomainConstants[i] = 0;
 			m_aComputeConstants[i] = 0;
 		}
+		// COP_ENGINE_PATCH: COP-ENG-351 - rebinding without a draw must preserve dirty buffers.
+		// A null table returns above and leaves the previous bindings and mask intact.
+		u32 reboundSlots = 0;
 		R_constant_table::cb_table::iterator	it	= C_->m_CBTable.begin();
 		R_constant_table::cb_table::iterator	end	= C_->m_CBTable.end	();
 		for (; it!=end; ++it)
 		{
 			//ID3DxxBuffer*	pBuffer = (it->second)->GetBuffer();
-			u32				uiBufferIndex = it->first; 
+			u32				uiBufferIndex = it->first;
+			reboundSlots |= 1u << (uiBufferIndex & CB_BufferIndexMask);
 
 			if ( (uiBufferIndex&CB_BufferTypeMask) == CB_BufferPixelShader)
 			{
@@ -636,6 +640,8 @@ IC void CBackend::set_Constants			(R_constant_table* C_)
 			else
 				VERIFY("Invalid enumeration");
 		}
+
+		R4ConstantSlots::pending = reboundSlots;
 
 		ID3DBuffer*	tempBuffer[MaxCBuffers];
 

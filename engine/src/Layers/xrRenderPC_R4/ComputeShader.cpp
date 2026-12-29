@@ -44,6 +44,9 @@ ComputeShader& ComputeShader::set_c(shared_str name, const Fvector4& value)
 {
 	ref_constant c = m_ctable->get(name);
 	m_ctable->m_CBTable[GetCB(c)].second->set(&*c, c->ps, value);
+	// COP_ENGINE_PATCH: COP-ENG-351 - direct compute writes bypass GetCBuffer.
+	// An aliased graphics buffer can occupy a different slot. Recheck all on the next flush.
+	R4ConstantSlots::pending = ~0u >> (32 - CBackend::MaxCBuffers);
 	return *this;
 }
 

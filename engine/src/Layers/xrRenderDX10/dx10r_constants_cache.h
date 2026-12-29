@@ -2,6 +2,14 @@
 #define dx10r_constants_cacheH
 #pragma once
 
+// COP_ENGINE_PATCH: COP-ENG-351 - pending indices for the single DX11 immediate context.
+// Store slot numbers rather than raw buffer pointers. A slot can be shared by stages.
+namespace R4ConstantSlots
+{
+	inline u32 pending = 0;
+	inline void Mark(u32 index) { pending |= 1u << index; }
+}
+
 class	ECORE_API  R_constants
 {
 	enum	BufferType

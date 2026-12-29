@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <bit>
 
 
 #include "../xrRender/r_constants_cache.h"
@@ -13,6 +14,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aPixelConstants[iBufferIndex]);
+		R4ConstantSlots::Mark(iBufferIndex);
 		return *RCache.m_aPixelConstants[iBufferIndex];
 	}
 	else if (BType==BT_VertexBuffer)
@@ -22,6 +24,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aVertexConstants[iBufferIndex]);
+		R4ConstantSlots::Mark(iBufferIndex);
 		return *RCache.m_aVertexConstants[iBufferIndex];
 	}
 	else if (BType==BT_GeometryBuffer)
@@ -31,6 +34,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aGeometryConstants[iBufferIndex]);
+		R4ConstantSlots::Mark(iBufferIndex);
 		return *RCache.m_aGeometryConstants[iBufferIndex];
 	}
 	else if (BType==BT_HullBuffer)
@@ -40,6 +44,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aHullConstants[iBufferIndex]);
+		R4ConstantSlots::Mark(iBufferIndex);
 		return *RCache.m_aHullConstants[iBufferIndex];
 	}
 	else if (BType==BT_DomainBuffer)
@@ -49,6 +54,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aDomainConstants[iBufferIndex]);
+		R4ConstantSlots::Mark(iBufferIndex);
 		return *RCache.m_aDomainConstants[iBufferIndex];
 	}
 	else if (BType==BT_Compute)
@@ -58,6 +64,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aComputeConstants[iBufferIndex]);
+		R4ConstantSlots::Mark(iBufferIndex);
 		return *RCache.m_aComputeConstants[iBufferIndex];
 	}
 
@@ -70,9 +77,13 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 void R_constants::flush_cache()
 {
-	//PROF_EVENT("R_constants::flush_cache")
-	for (int i=0; i < CBackend::MaxCBuffers; ++i)
+	// COP_ENGINE_PATCH: COP-ENG-351 - visit pending indices in the original slot/stage order.
+	static_assert(CBackend::MaxCBuffers > 0 && CBackend::MaxCBuffers <= 32);
+	u32 slots = R4ConstantSlots::pending;
+	R4ConstantSlots::pending = 0;
+	for (; slots; slots &= slots - 1)
 	{
+		const auto i = std::countr_zero(slots);
 		if (RCache.m_aVertexConstants[i])
 			RCache.m_aVertexConstants[i]->Flush();
 

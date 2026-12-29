@@ -148,7 +148,7 @@ void CBackend::OnDeviceDestroy()
 	_RELEASE							(QuadIB);
 
 #ifdef USE_DX11
-	//DestroyConstantBuffers();
+	R4ConstantSlots::pending = 0; // COP_ENGINE_PATCH: COP-ENG-351
 #endif //USE_DX11
 }
 
