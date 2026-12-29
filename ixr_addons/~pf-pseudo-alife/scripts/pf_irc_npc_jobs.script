@@ -1,5 +1,5 @@
--- One fetch job per actual NPC life. COPID and IRC presence do not participate
--- in eligibility, delivery or payment. The facade owns all engine callbacks.
+-- One fetch job per actual NPC life. The facade supplies an optional current
+-- tier for new offers. Active jobs own their terms through delivery.
 local KEY = "pf_irc_npc_jobs_v1"
 local PSTOR = "pf_irc_npc_job"
 local impl = {}
@@ -22,7 +22,7 @@ function impl.call(label, callback, ...)
 end
 
 function configure_rewards(pools)
-    st.pools = {}
+    st.pools, st.members = {}, {}
     for tier, pool in pairs(pools) do
         local result, seen = {}, {}
         for _, section in ipairs(pool) do
@@ -31,7 +31,7 @@ function configure_rewards(pools)
             end
         end
         table.sort(result)
-        st.pools[tier] = result
+        st.pools[tier], st.members[tier] = result, seen
     end
 end
 
@@ -213,8 +213,6 @@ function configure_npc(npc)
     end
     npc:set_start_dialog("pf_irc_npc_talk")
     npc:disable_trade()
-    local tier = impl.tier(npc)
-    if st.pools then impl.reward(npc, tier, st.pools[tier]) end
     if db.actor then impl.recover_task(npc) end
     if db.actor and npc:alive() and xr_logic.pstor_retrieve(npc, "pf_irc_npc_hostile", false) then
         impl.hostile(npc)
@@ -272,23 +270,30 @@ end
 function impl.tier(npc)
     return npc and npc:section():match("^pf_irc_npc_(%a+)$")
 end
-function impl.rule(npc)
-    return rules[impl.tier(npc)]
-end
-function impl.reward(npc, tier, pool)
-    if tier == "novice" or not pool or #pool == 0 then return end
-    local cached = xr_logic.pstor_retrieve(npc, "pf_irc_npc_reward", "")
-    if cached ~= "" and system_ini():section_exist(cached) then return cached end
-    -- Private, stable draw for this actual NPC life. Saving before acceptance
-    -- or delivery cannot reroll it, even before the pstor cache first exists.
-    -- Nickname, task serial and global math.random do not participate.
+function impl.reward_seed(resident)
     local seed = 4261024
-    local key = npc:name() .. ":" .. npc:id() .. ":" .. npc:section()
+    local key = resident.name .. ":" .. resident.id .. ":" .. resident.section
     for i = 1, #key do seed = (seed * 31 + string.byte(key, i)) % 2147483647 end
-    seed = math.max(1, seed) * 16807 % 2147483647
-    local reward = pool[seed % #pool + 1]
-    xr_logic.pstor_store(npc, "pf_irc_npc_reward", reward)
-    return reward
+    return math.max(1, seed) * 16807 % 2147483647
+end
+-- Reserve one section per pool on the saved NPC life, even for novices.
+-- Keep the original deterministic draw and any valid legacy spawn reward.
+-- No item is created until delivery.
+function prepare_rewards(resident, npc)
+    if not st.pools then return end
+    local rewards, seed = resident.job_rewards or {}, nil
+    if not resident.job_rewards and npc and resident.tier then
+        rewards[resident.tier] = xr_logic.pstor_retrieve(npc, "pf_irc_npc_reward", "")
+    end
+    rewards.novice = nil
+    for tier, pool in pairs(st.pools) do
+        if not st.members[tier][rewards[tier]] then
+            seed = seed or impl.reward_seed(resident)
+            rewards[tier] = #pool > 0 and pool[seed % #pool + 1] or nil
+        end
+    end
+    resident.job_rewards = rewards
+    return rewards
 end
 function impl.job(npc)
     if not npc then return end
@@ -311,10 +316,17 @@ function impl.job(npc)
 end
 function raketa_speaker(first,second) return impl.npc(first,second) end
 function raketa_helped(npc) return impl.value(npc)=="done" end
-function can_offer(first, second)
+function offer_context(first, second)
+    local npc = impl.npc(first, second)
+    if not npc or not db.storage[npc:id()] then return end
+    local root = st.root or st.pending
+    if root and root.closed and impl.same_life(root.closed[tostring(npc:id())], npc) then return end
+    return npc, impl.job(npc)
+end
+function can_offer(first, second, tier)
     if not allowed(first, second) then return false end
     local npc = impl.npc(first, second)
-    local tier = impl.tier(npc)
+    tier = tier or impl.tier(npc)
     local pool = st.pools and st.pools[tier]
     return rules[tier] ~= nil and (tier == "novice" or (pool ~= nil and #pool > 0)) and impl.value(npc) == ""
 end
@@ -415,16 +427,20 @@ function insult(first, second)
         tostring(npc:id()), tostring(npc:general_goodwill(db.actor)), tostring(db.actor:general_goodwill(npc)), tostring(npc:vision_enabled()))
     return true
 end
-function accept(first, second)
-    if not can_offer(first, second) then return false end
+function accept(first, second, tier, rewards)
+    if not can_offer(first, second, tier) then return false end
     impl.init()
     local npc = impl.npc(first, second)
-    local tier, rule = impl.tier(npc), impl.rule(npc)
+    tier = tier or impl.tier(npc)
+    local rule = rules[tier]
     st.root.serial = st.root.serial + 1
     local id = "pf_irc_npc_fetch_" .. npc:id() .. "_" .. st.root.serial
-    local pool = st.pools and st.pools[tier]
+    if not rewards and tier ~= "novice" then
+        rewards = prepare_rewards({name = npc:name(), id = npc:id(), section = npc:section(), tier = impl.tier(npc)}, npc)
+    end
     local job = {task_id = id, id = npc:id(), name = npc:name(), section = npc:section(), nick = npc:character_name(),
-        tier = tier, count = rule.count, money = rule.money, reward = impl.reward(npc, tier, pool)}
+        tier = tier, count = rule.count, money = rule.money, reward = rewards and rewards[tier]}
+    if job.reward then xr_logic.pstor_store(npc, "pf_irc_npc_reward", job.reward) end
     st.root.jobs[id], st.keys = job, nil
     xr_logic.pstor_store(npc, PSTOR, "active")
     xr_logic.pstor_store(npc, PSTOR .. "_task", id)
@@ -471,15 +487,15 @@ function deliver(first, second)
     if job.reward then impl.call("artifact news", news_manager.relocate_item, db.actor, "in", job.reward) end
     return true
 end
-function offer_text(speaker)
+function offer_text(speaker, tier)
     local npc = impl.npc(speaker)
-    local rule = impl.rule(npc)
+    local rule = rules[tier or impl.tier(npc)]
     if not rule then return game.translate_string("pf_irc_npc_bye") end
     return string.format(game.translate_string("pf_irc_npc_offer"), rule.count)
 end
 function waiting_text(speaker)
     local npc = impl.npc(speaker)
-    local job, rule = impl.job(npc), impl.rule(npc)
+    local job, rule = impl.job(npc), rules[impl.tier(npc)]
     local count = job and job.count or rule and rule.count or 5
     return string.format(game.translate_string("pf_irc_npc_waiting"), count)
 end

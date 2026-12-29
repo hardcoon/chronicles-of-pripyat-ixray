@@ -90,6 +90,7 @@ function update()
             local record, reason = pf_pa_world.spawn_irc(row.identity, row.nick, row.rank, row.irc_nick,
                 row.values and row.values.armor_id)
             if record then
+                pf_irc_npc_jobs.prepare_rewards(record)
                 break -- At most one creation per second, spread across the map.
             end
             if reason == "limit" or reason == "placement" or reason == "create" then break end
@@ -104,16 +105,37 @@ function hello_text(speaker)
     return game.translate_string("pf_irc_npc_hello")
 end
 
+-- Resolve only while offering work. The dialogue can stay open across a
+-- statistics update, so acceptance must take its own single snapshot.
+local function cached_job_tier(identity)
+    if not getFS():exist("$game_scripts$", "pf_irc_chat_config.script") then return nil end
+    local profile = pf_irc_chat_config.get_active_profile()
+    return pf_pa_world.irc_tier(pf_player_stats_cache.cached_rank(profile, identity))
+end
+
+local function job_terms(first, second)
+    local npc, job = pf_irc_npc_jobs.offer_context(first, second)
+    if job then return job.tier end
+    local resident = pf_pa_world.irc_resident(npc)
+    if not resident then return nil end
+    -- Residents from older saves acquire their choices at the first offer.
+    local rewards = pf_irc_npc_jobs.prepare_rewards(resident, npc)
+    local ok, tier = pcall(cached_job_tier, resident.identity)
+    if ok then return tier, rewards end
+    printf("[PF_IRC_NPC] Rank lookup failed, using spawn tier: %s", tostring(tier))
+    return nil, rewards
+end
+
 function allowed(...) return pf_irc_npc_jobs.allowed(...) end
 function can_introduce(...) return pf_irc_npc_jobs.can_introduce(...) end
 function introduce(...) return pf_irc_npc_jobs.introduce(...) end
-function can_offer(...) return pf_irc_npc_jobs.can_offer(...) end
+function can_offer(first, second) return pf_irc_npc_jobs.can_offer(first, second, job_terms(first, second)) end
 function active(...) return pf_irc_npc_jobs.active(...) end
 function can_deliver(...) return pf_irc_npc_jobs.can_deliver(...) end
-function accept(...) return pf_irc_npc_jobs.accept(...) end
+function accept(first, second) return pf_irc_npc_jobs.accept(first, second, job_terms(first, second)) end
 function deliver(...) return pf_irc_npc_jobs.deliver(...) end
 function answer_text(...) return pf_irc_npc_jobs.answer_text(...) end
-function offer_text(...) return pf_irc_npc_jobs.offer_text(...) end
+function offer_text(speaker) return pf_irc_npc_jobs.offer_text(speaker, job_terms(speaker)) end
 function waiting_text(...) return pf_irc_npc_jobs.waiting_text(...) end
 function insult(...) return pf_irc_npc_jobs.insult(...) end
 function provoke(...) return pf_irc_npc_jobs.provoke(...) end
