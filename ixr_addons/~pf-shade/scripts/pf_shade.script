@@ -51,6 +51,30 @@ function I.load()
     R.saved=saved
 end
 
+-- These two actor callbacks also cover optics that keep the main camera FOV.
+function I.zoom_in(actor,weapon)
+    R.zoom=weapon:id()
+end
+
+function I.zoom_out()
+    R.zoom=nil
+end
+
+-- Only an existing hunter can interrupt a journey. A queued night, the
+-- first two stories and a hunter withdrawn to let the player escape cannot.
+function beacon_limit()
+    if S and S.kind==3 and S.id and not S.grab and not S.pull and not S.abort then return 100 end
+end
+
+function beacon_arrived()
+    if not beacon_limit() then return end
+    -- The travel UI can still own the pause. Reposition from the settled
+    -- player coordinates on the next world update, even after a quicksave.
+    S.rear,S.retry_at,S.rear_until=50,nil,nil
+    S.seq,S.path,S.cursor,S.last_seen=0,{},nil,nil
+    R.safety,R.weapon=0,nil
+end
+
 local function arrival_delay(saved)
     if saved and saved>=15*60 and saved<=30*60 then return saved end
     return math.random(15,30)*60
@@ -73,6 +97,8 @@ end
 
 function I.restore()
     if not cfg then I.settings() end
+    db.actor:set_callback(callback.weapon_zoom_in,I.zoom_in)
+    db.actor:set_callback(callback.weapon_zoom_out,I.zoom_out)
     S=R.saved or alife_storage_manager.get_state().pf_shade or {intro=0}
     R.saved,R.live=nil,true
     -- Older local saves can contain a live object or a partially elapsed night.
@@ -95,7 +121,7 @@ function I.clear()
     pf_shade_car.reset()
     pf_shade_nav.reset()
     R.next,R.roof,R.safety,R.missing,R.check=0,0,0,0,0
-    R.outside=nil
+    R.outside,R.weapon=nil,nil
 end
 
 function I.finish()
@@ -228,6 +254,12 @@ end
 
 function I.play(c,now)
     local stage=pf_shade_stage
+    -- The cabin figure is already concealed. After the blackout the car and
+    -- its neighbours can go offline before the actor has finished rising.
+    if S.cabin and S.scare then
+        if stage.scare(S,c)=="end" then I.finish() end
+        return
+    end
     local gone
     c.o,gone=stage.client(S)
     if gone then I.finish() return end
@@ -240,7 +272,19 @@ function I.play(c,now)
     S.age=S.age+c.dt
     stage.effects(c.dt)
     c.p=stage.point(S.p)
+    -- The invulnerable fixture does not receive hit callbacks. Compare the
+    -- same equipped weapon across adjacent frames without taking weapon_fired
+    -- from Bodycam/Winter. Keep the pre-recoil sight line for one frame.
+    local item=S.kind==3 and not c.car and not S.grab and not S.rear and c.a:active_item()
+    if item then
+        local id,ammo=item:id(),item:get_ammo_in_magazine_and_chamber()
+        c.zoom=R.zoom==id
+        c.fired=R.weapon==id and now-R.sample_at<200 and ammo<R.ammo
+        c.was_on_target=c.fired and R.on_target
+        R.weapon,R.ammo,R.sample_at=id,ammo,now
+    else R.weapon=nil end
     local clip=pf_shade_encounter.update(S,c)
+    R.on_target=c.on_target
     if clip=="withdraw" then return I.withdraw() end
     if clip=="end" or clip=="kill" then
         I.finish()
@@ -280,6 +324,16 @@ function I.tick()
     if active then
         local view_vehicle=S.cabin and S.cabin.driver or (S.pull and S.vehicle)
         pf_shade_car.update(a,true,view_vehicle)
+    end
+    -- Both departure fades run before the actual teleport. Do not start a
+    -- grab under a black screen and then carry it across the whole map.
+    if beacon_limit() then
+        local travel,beacons=rawget(_G,"pf_travel"),rawget(_G,"lz_nm_beacons")
+        if (travel and travel.is_active and travel.is_active()) or
+            (beacons and beacons.travel_pending and beacons.travel_pending()) then
+            R.time,R.game=nil,nil
+            return
+        end
     end
     if not active and not R.request then
         -- An old fast-mode save may already be counting a night in the gap.

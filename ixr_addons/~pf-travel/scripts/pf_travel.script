@@ -263,6 +263,7 @@ function impl.finish(reason)
     elseif trip.event and trip.event.kind=="enemy" and trip.event.enemy_type=="npc"
         and (reason=="fight" or reason=="stop") then pf_travel_events.alert_npcs(trip.event) end
     impl.cleanup()
+    if trip.shade_arrived and ratio>0 then trip.shade_arrived() end
     lz_nm_core.refresh_actor_menu()
     impl.message(reason=="complete" and "complete" or (reason=="emission" and "emission_stop"
         or (reason=="fuel" and "car_empty_stop" or "stopped")))
@@ -384,11 +385,21 @@ function impl.real_seconds(route,vehicle)
     end
     return route.total/1000*settings.real_seconds_per_km*multiplier
 end
+function impl.shade_limit()
+    local shade=rawget(_G,"pf_shade")
+    local limit=shade and shade.beacon_limit and shade.beacon_limit()
+    if limit then return limit,shade.beacon_arrived end
+end
+
 function impl.start_route(trip)
     trip.start_minutes=level.get_time_hours()*60+level.get_time_minutes()
     trip.phase="scanning"
     trip.rescan_events=nil
-    if pf_travel_filter.encounters_disabled() then
+    -- Use the actual road/foot route. The pursuit takes precedence over
+    -- optional encounters, including changes to filters during the trip.
+    local limit,arrived=impl.shade_limit()
+    if limit then trip.shade_ratio,trip.shade_arrived=limit/trip.route.total,arrived end
+    if limit or pf_travel_filter.encounters_disabled() then
         trip.scan=nil;trip.events={};trip.index=1;trip.last_real=time_global_async();trip.phase="travelling"
     else trip.scan=pf_travel_events.begin_scan(db.actor,trip.route,impl.settings(),pf_travel_route.nearest_progress) end
     local delay=pf_travel_events.emission_delay()
@@ -449,7 +460,7 @@ function impl.tick()
     end
     if trip.window.is_ready and not trip.window:is_ready() then trip.last_real=now;return end
     if trip.window.settings_open or trip.event then trip.last_real=now;return end
-    if trip.rescan_events then
+    if trip.rescan_events and not trip.shade_ratio then
         trip.rescan_events=nil
         local earliest=trip.last_event_progress and trip.last_event_progress+impl.settings().event_spacing/trip.route.total
         trip.scan_from=math.max(trip.progress,earliest or trip.progress)
@@ -466,6 +477,9 @@ function impl.tick()
     local emission_ratio=trip.emission_ratio and math.max(trip.emission_ratio,impl.settings().departure_grace_distance/trip.route.total)
     if emission_ratio and not pf_travel_filter.ignores({kind="emission"}) and emission_ratio<stop_ratio then
         stop_ratio,stop_reason=math.max(trip.progress,emission_ratio),"emission"
+    end
+    if trip.shade_ratio and trip.shade_ratio<stop_ratio then
+        stop_ratio,stop_reason=trip.shade_ratio,"stop"
     end
     progress=math.min(progress,stop_ratio)
     local event=trip.events[trip.index]
@@ -598,7 +612,33 @@ function begin(id)
     if not faded then printf("[pf_travel] launch fade: %s",tostring(why)) end
     return true
 end
+-- Instant mode still uses its own fade, validation, time and wear.
+-- Check after the fade, before it charges or moves the actor.
+function impl.legacy_limit(object,pending)
+    local limit,arrived=impl.shade_limit()
+    if not limit then return end
+    if pending.level_name~=level.name() or not getFS():exist("$game_scripts$","pf_squad_route.script") then
+        impl.message("no_route");return false
+    end
+    local ok,route=pcall(pf_travel_route.build,db.actor,object,pf_squad_route)
+    if not ok or not route then impl.message("no_route");return false end
+    if route.total<=limit then
+        return nil,function() arrived();lz_nm_core.message("lz_nm_beacon_travel_complete") end
+    end
+    local found,point,ratio=pcall(pf_travel_route.stop_landing,route,limit/route.total)
+    if not found or not point or not ratio or ratio<=0 then impl.message("landing_failed");return false end
+    local minutes=math.floor((pending.whole_hours*60+pending.minutes)*ratio+.5)
+    pending.whole_hours,pending.minutes=math.floor(minutes/60),minutes%60
+    pending.damage=pending.damage*ratio
+    return point,function()
+        arrived()
+        impl.message("stopped")
+        pf_travel_cooldown.start()
+    end
+end
+
 function impl.install()
+    lz_nm_beacons.pf_travel_limit=impl.legacy_limit
     pf_travel_cooldown.configure(impl.settings().beacon_cooldown_minutes,impl.settings().encounter_cooldown_minutes)
     lz_nm_beacons.pf_travel_confirmation_text=pf_travel_cooldown.confirmation_text
     local message=lz_nm_core.message

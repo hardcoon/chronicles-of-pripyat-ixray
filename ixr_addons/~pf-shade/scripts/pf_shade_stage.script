@@ -4,8 +4,8 @@ local camera_id,dark_id,rise_id=105361,105364,105365
 -- Positional one-shots use X-Ray's min/max radius. Only the two close
 -- player reactions and the synchronised capture play in camera space.
 local sounds={
-    heel={"heela","heelb","heelc",gain=.88,near=11,far=50},
-    palm={"palma","palmb","palmc",gain=.82,near=9,far=45},
+    heel={"heela","heelb","heelc",gain=.88*1.15,near=11,far=50},
+    palm={"palma","palmb","palmc",gain=.82*1.15,near=9,far=45},
     turn={"turn",gain=.71,near=5,far=33},
     first={"breatha",gain=.76,near=1.8,far=9},
     second={"breathb",gain=.56,near=1.8,far=9},
@@ -65,11 +65,24 @@ function breath_position(p)
     adjust_breath(r.sounds.breathb,p)
 end
 
-function quiet()
-    for _,name in ipairs({"breatha","breathb"}) do
+local function stop_cue(key)
+    for _,name in ipairs(sounds[key]) do
         local snd=r.sounds[name]
         if snd and snd:playing() then snd:stop() end
     end
+end
+
+function quiet()
+    stop_cue("first")
+    stop_cue("second")
+end
+
+function quiet_cabin()
+    quiet()
+    stop_cue("claw")
+    stop_cue("palm")
+    stop_cue("heel")
+    stop_cue("stall")
 end
 
 local function cut_camera()
@@ -152,7 +165,7 @@ local function restrain(seated)
     r.blocked={}
     for _,key in ipairs({"kFWD","kBACK","kL_STRAFE","kR_STRAFE","kJUMP","kUSE","kWPN_FIRE","kWPN_ZOOM"}) do
         local id=key_bindings[key]
-        if id and not (seated and key=="kUSE") and not level.is_block_action(id) then
+        if id and not level.is_block_action(id) then
             level.block_action(id)
             r.blocked[#r.blocked+1]=id
         end
@@ -217,21 +230,31 @@ local function rise(c,t)
     return r.rise_start and t>=math.max(2.50,r.rise_start+(r.rise_time or 0))
 end
 
+-- The impact locks Use. Under full black, validate a destination before
+-- releasing the driver. A failed physics detach must never move the car.
+local function leave_seat(s,c,t)
+    if t<(r.retry or 0) or not c.car or c.car:id()~=s.cabin.driver then return false end
+    r.retry=t+.20
+    if not pf_shade_car.stopped(c.car) then return false end
+    local p=pf_shade_nav.wake_point(c.car:position())
+    if not p or not pf_shade_car.eject(c.a,c.car) then return false end
+    level.show_weapon(false)
+    r.weapon_hidden=true
+    c.a:set_actor_position(p)
+    return true
+end
+
 -- Only the second encounter can stun the actor.
 function scare(s,c)
     if not r.dark then
-        quiet()
+        if s.cabin then quiet_cabin() else quiet() end
         restrain(s.cabin)
         if level.is_ui_shown() then
             r.indicators=true
             level.hide_indicators_safe()
         end
-        -- No foot grab or camera path through a closed car. Keep this
-        -- choice for the entire fade even if the actor exits during it.
-        if not s.cabin then
-            r.heading=-c.dev.cam_dir:getH()
-            camera(s)
-        end
+        r.heading=-c.dev.cam_dir:getH()
+        if not s.cabin then camera(s) end
         r.dark=true
         level.add_pp_effector([[pf_shade\dark.ppe]],dark_id,true)
     end
@@ -245,26 +268,32 @@ function scare(s,c)
     local u=math.max(0,math.min(1,(t+.13)/.31,(2.50-t)/.91))
     level.set_pp_effector_factor(dark_id,.001+.999*u*u*(3-2*u))
     if t>=.30 and not r.hidden then
+        if s.cabin then
+            -- Cap retries inside the opaque interval. If there is no safe
+            -- exit, finish the fade in the seat and restore all controls.
+            if t>1.55 or not leave_seat(s,c,t) then
+                if t>=2.50 then return "end" end
+                return "idle"
+            end
+            s.scare,t=.30,.30
+        else
+            c.o:set_render_visible(false)
+            cut_camera()
+        end
         r.hidden=true
-        c.o:set_render_visible(false)
-        cut_camera()
-        if not s.cabin then
-            -- The standing first-person body would intersect the low camera.
-            player_hud.show_legs(false)
-            r.legs=true
-            for _,key in ipairs({"kCROUCH","kACCEL","kL_LOOKOUT","kR_LOOKOUT","kCAM_2","kCAM_3"}) do
-                local id=key_bindings[key]
-                if id and not level.is_block_action(id) then
-                    level.block_action(id)
-                    r.blocked[#r.blocked+1]=id
-                end
+        -- The standing first-person body would intersect the low camera.
+        player_hud.show_legs(false)
+        r.legs=true
+        for _,key in ipairs({"kCROUCH","kACCEL","kL_LOOKOUT","kR_LOOKOUT","kCAM_2","kCAM_3"}) do
+            local id=key_bindings[key]
+            if id and not level.is_block_action(id) then
+                level.block_action(id)
+                r.blocked[#r.blocked+1]=id
             end
         end
         if r.sounds.grab and r.sounds.grab:playing() then r.sounds.grab:stop() end
     end
-    if s.cabin then
-        if t>=2.50 then return "end" end
-    elseif rise(c,t) then return "end" end
+    if rise(c,t) then return "end" end
     return s.cabin and "idle" or "grab_close"
 end
 
@@ -361,7 +390,7 @@ local function searching(s,clip)
 end
 
 function draw(s,o,clip,dt,c)
-    if s.gap_at then
+    if s.gap_at or s.rear then
         if not r.gap then o:set_render_visible(false) end
         r.gap=true
         return
@@ -398,9 +427,7 @@ function draw(s,o,clip,dt,c)
         local x,z=s.p.x-eye.x,s.p.z-eye.z
         local d2=x*x+z*z
         local rear=x*dir.x+z*dir.z<=0 or dir.y<-.65
-        if s.cabin then r.from_car=true
-        elseif s.scare or not c or not c.view then r.from_car=nil end
-        local hide=r.from_car or (not s.scare and ((r.concealed and d2<5.6^2) or (not s.dash and rear and d2<5^2)))
+        local hide=s.cabin~=nil or s.flank_at~=nil or (not s.scare and ((r.concealed and d2<5.6^2) or (not s.dash and rear and d2<5^2)))
         if hide~=(r.concealed==true) then
             o:set_render_visible(not hide)
             r.concealed=hide

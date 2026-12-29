@@ -1,6 +1,7 @@
 -- Only unpaused play time advances these timers. Looking at the hunter
 -- never stops the approach, the driver's door countdown or the attack.
 local sprint_ratio=.80
+local aim_radius=20
 -- Roughly 1.1 seconds to contact at full pursuit speed. Commit only
 -- once per pursuit, even if the actor sidesteps or briefly disappears.
 local function last_cry(s,c)
@@ -94,6 +95,7 @@ end
 
 local function escape(s,withdraw)
     s.breaks=(s.breaks or 0)+1
+    s.rear,s.retry_at,s.rear_until=nil,nil,nil
     s.gait=nil
     s.tracked,s.lost,s.perch=nil,0,nil
     s.homing,s.search=nil,nil
@@ -167,12 +169,52 @@ function resume(s,c)
     s.withdrawn,s.rest,s.roof_at=nil,nil,nil
 end
 
+-- A hostile contact supersedes waiting, a stale trail or an obstacle.
+-- Keep the same encounter and the number of escapes already earned.
+local function pursue(s,c)
+    s.rest,s.wait,s.entering,s.perch,s.search=nil,nil,nil,nil,nil
+    s.pass,s.passed,s.homing=nil,nil,nil
+    s.seen,s.tracked,s.lost,s.fast_until=true,true,0,s.age+4
+    s.cursor,s.last_seen=s.seq+1,pf_shade_stage.pack(c.pos)
+    s.roof_at=s.age+1
+end
+
+local function behind(s,c)
+    if s.retry_at and s.age<s.retry_at then return "idle" end
+    local nav=pf_shade_nav
+    local p,lv=nav.reserve(c.pos,nil,nil,s.rear,true)
+    -- Narrow yards may have no usable vertex on the far ring. Keep the
+    -- rear arc and safety checks even when falling back to a closer spot.
+    if not p then p,lv=nav.sighting(c.pos,c.dev,nil,nil,true,c.car) end
+    if not p and s.age<(s.rear_until or math.huge) then
+        s.rear_until=s.rear_until or s.age+1.5
+        s.retry_at=s.age+.5
+        return "idle"
+    end
+    -- If the entire rear arc is blocked, resume the approach from the last
+    -- valid point. Never leave an invisible hunter waiting indefinitely.
+    s.rear,s.rear_until=nil,nil
+    s.retry_at=not p and s.age+2 or nil
+    if p then
+        nav.reset()
+        pf_shade_stage.relocate(s,p,lv,c.pos)
+    end
+    pursue(s,c)
+    return "idle"
+end
+
 local function lost(s,c)
     if s.rest then
         s.rest=s.rest-c.dt
-        if s.rest>0 and not (c.sees and c.d<=20) then return "crouch" end
-        s.rest,s.lost,s.sensor=nil,0,nil
-        pf_shade_trail.begin(s)
+        -- Reacquire at the same distance as normal detection, including
+        -- old saves with a visible hunter still in its crouching respite.
+        if (c.sees or c.view) and c.d<=48 then
+            pursue(s,c)
+        elseif s.rest>0 then return "crouch"
+        else
+            s.rest,s.lost,s.sensor=nil,0,nil
+            pf_shade_trail.begin(s)
+        end
     end
     -- One escape per contact. Staying hidden throughout a respite cannot
     -- grant another escape until the hunter has found the actor again.
@@ -286,9 +328,23 @@ function update(s,c)
     -- Once the driver has been reached, camera changes and intermittent
     -- sight rays through the vehicle cannot pause the four-second clock.
     if s.door then return at_car(s,c) end
+    -- Older saves can have an optics retry pending during a chase.
+    -- The separate 50 m return after beacon travel must still complete.
+    if s.rear==aim_radius and s.tracked then
+        s.rear,s.retry_at,s.rear_until=nil,nil,nil
+    end
+    if s.rear then return behind(s,c) end
+    if c.shot then pursue(s,c) end
     if c.car or c.d>14 then s.pass,s.passed=nil,nil end
     local pause=lost(s,c)
     if pause then return pause end
+    -- Resolve a shot and detection first. Briefly losing sight of the
+    -- actor does not end pursuit, even when the running animation slows.
+    if c.aim and not s.tracked and not s.wait and s.age>=(s.retry_at or 0) then
+        s.rear=aim_radius
+        m.sound("heel",m.point(c.p,.28))
+        return behind(s,c)
+    end
     if catch_up(s,c) then return "idle" end
     -- This clock controls the gait only. The 50 m / 10 s escape and the
     -- trail cursor are independent, including while waiting at a doorway.
