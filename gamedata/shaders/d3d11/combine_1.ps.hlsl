@@ -10,6 +10,7 @@
 #include "pf_sun_intensity.hlsli"
 
 Texture2D<float> s_occ;
+uniform float4 pf_horizon;
 
 struct _input
 {
@@ -69,6 +70,12 @@ float4 main(_input I) : SV_Target
 #ifdef USE_LEGACY_LIGHT
 	Fog *= Fog;
 #endif
+
+    // COP-ENG-350. Blend into the rendered sky before R4 drops individual
+    // building sections. ViewDist uses the same radial metric as the CPU.
+    float edge = saturate(O.ViewDist * pf_horizon.x + pf_horizon.y);
+    float fade = edge * edge * (3.0f - 2.0f * edge);
+    Fog = lerp(Fog, 1.0f, O.Depth >= 0.02f ? fade * pf_horizon.z : 0.0f);
 
     return float4(Color, Fog);
 }
