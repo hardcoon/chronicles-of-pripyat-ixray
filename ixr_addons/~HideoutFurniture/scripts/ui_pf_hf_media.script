@@ -7,68 +7,24 @@ function pf_hf_media_dialog:__init(id,kind,context) super()
     self.id=id;self.kind=kind;self.context=context;self.octave=4;self.instrument=1
     self.max_volume=context and context.max_volume or 1
     self.keys={};self.buttons={}
-    local xml=CScriptXmlInit();xml:ParseFile(kind=="radio" and "ui_pf_hf_radio.xml" or "ui_pf_hf_media.xml");xml:InitWindow("main",0,self)
+    local xml=CScriptXmlInit()
+    xml:ParseFile(kind=="radio" and "ui_pf_hf_radio.xml" or "ui_pf_hf_media.xml")
+    xml:InitWindow("main",0,self)
+    if kind=="radio" then self:init_radio(xml);self:refresh_radio();return end
     self.panel=xml:InitStatic("main:panel",self)
     self.title=xml:InitTextWnd("main:title",self)
     self.status=xml:InitTextWnd("main:status",self)
     self.hint=xml:InitTextWnd("main:hint",self)
     local callbacks={close=function() self:Close() end,
-        toggle=function() local own=self:state();own.is_on=not own.is_on;self:refresh() end,
         previous=function() self:change(-1) end,next=function() self:change(1) end,
         quieter=function() self:volume(-.1) end,louder=function() self:volume(.1) end,
         lower=function() self.octave=math.max(1,self.octave-1);self:refresh() end,
         higher=function() self.octave=math.min(7,self.octave+1);self:refresh() end}
-    if kind=="radio" then
-        callbacks.lower=nil;callbacks.higher=nil
-        callbacks.yanov=function() pf_hf_media.radio_set_collection(self.id,"yanov",self:state());self:refresh() end
-        callbacks.mix_2k7=function() pf_hf_media.radio_set_collection(self.id,"2k7",self:state());self:refresh() end
-        callbacks.personal=function() pf_hf_media.radio_set_collection(self.id,"personal",self:state());self:refresh() end
-        callbacks.zonefm=function() pf_hf_media.radio_set_collection(self.id,"zonefm",self:state());self:refresh() end
-        callbacks.ordered=function() pf_hf_media.radio_set_order(self.id,"ordered",self:state());self:refresh() end
-        callbacks.shuffle=function() pf_hf_media.radio_set_order(self.id,"shuffle",self:state());self:refresh() end
-        callbacks.repeat_track=function() pf_hf_media.radio_toggle_repeat(self.id,self:state());self:refresh() end
-    end
     for name,fn in pairs(callbacks) do
         local button=xml:Init3tButton("main:"..name,self)
         self:Register(button,name);self:AddCallback(name,ui_events.BUTTON_CLICKED,fn,self)
         self.buttons[name]=button
     end
-    if kind=="radio" then
-        self.icons={};self.selected={}
-        self.controls_divider=xml:InitStatic("main:controls_divider",self)
-        self.controls_divider:Enable(false)
-        self.volume_divider=xml:InitStatic("main:volume_divider",self)
-        self.volume_divider:Enable(false)
-        for _,name in ipairs({"previous","toggle","next","ordered","shuffle","repeat_track","quieter","louder","close"}) do
-            if name=="ordered" or name=="shuffle" or name=="repeat_track" then
-                local selected=xml:InitStatic("main:"..name.."_selected",self.buttons[name])
-                selected:Enable(false);self.selected[name]=selected
-            end
-            local icon=xml:InitStatic("main:"..name.."_icon",self.buttons[name])
-            icon:Enable(false);self.icons[name]=icon
-        end
-        for _,name in ipairs({"yanov","mix_2k7","zonefm","personal"}) do
-            local selected=xml:InitStatic("main:"..name.."_selected",self.buttons[name])
-            selected:Enable(false);self.selected[name]=selected
-        end
-        self.track=xml:InitTextWnd("main:track",self)
-        self.power=xml:InitTextWnd("main:power",self)
-        self.volume_text=xml:InitTextWnd("main:volume_text",self)
-        -- A radio-only slider: the stock trackbar uses global backend textures
-        -- and a thumb whose size cannot be changed through the Lua API.
-        self.volume_slider=xml:Init3tButton("main:volume_slider",self)
-        self:Register(self.volume_slider,"volume_slider")
-        self:AddCallback("volume_slider",ui_events.BUTTON_DOWN,function()
-            self.volume_drag=true;self:volume_from_cursor();self:refresh()
-        end,self)
-        self:AddCallback("volume_slider",ui_events.BUTTON_CLICKED,function()
-            self:volume_from_cursor();self.volume_drag=false;self:refresh()
-        end,self)
-        self.volume_fill=xml:InitStatic("main:volume_fill",self.volume_slider)
-        self.volume_thumb=xml:InitStatic("main:volume_thumb",self.volume_slider)
-        self.volume_fill:Enable(false);self.volume_thumb:Enable(false)
-    end
-    if kind=="piano" then
     for index=0,23 do
         local name="note_"..index
         local button=xml:Init3tButton("main:"..name,self)
@@ -77,117 +33,428 @@ function pf_hf_media_dialog:__init(id,kind,context) super()
         self.keys[index+1]=button
         button:Show(kind=="piano")
     end
-    end
-    self.buttons.toggle:Show(kind=="radio")
-    if kind=="radio" then self:fit_radio_aspect() end
     self:refresh()
 end
 function pf_hf_media_dialog:state()
     return self.context and self.context.state or pf_hf_furniture.state(self.id)
 end
+
+-- The player belongs to the receiver. The two list cursors belong to this dialog.
+local tone={
+    text=GetARGB(255,215,207,186),dim=GetARGB(255,170,162,140),
+    active=GetARGB(255,232,172,71),bright=GetARGB(255,243,229,199),
+    line=GetARGB(96,182,169,139),playing=GetARGB(52,255,225,172),
+    rail=GetARGB(255,81,73,55),scroll=GetARGB(255,52,47,37),
+    grip=GetARGB(255,182,144,82),knob=GetARGB(255,222,198,150),
+    selected=GetARGB(32,236,230,209),hover=GetARGB(18,255,255,235)}
+local mode_buttons={ordered=true,shuffle=true,repeat_track=true}
+local function point(x,y) return vector2():set(x,y) end
+local function limit(v,maximum) return math.max(0,math.min(maximum,v)) end
+local function clock(ms)
+    if not ms then return "--:--" end
+    local n=math.floor(ms/1000)
+    return string.format("%d:%02d",math.floor(n/60),n%60)
+end
+local function title_of(track) return track.title and translate(track.title) or track.name end
+local function contains(w,p)
+    local q=w:GetWndPos()
+    return p.x>=q.x and p.x<q.x+w:GetWidth() and p.y>=q.y and p.y<q.y+w:GetHeight()
+end
+
+function pf_hf_media_dialog:init_radio(xml)
+    self.rects={};self.icons={};self.selected={};self.meter={};self.volume_faces={}
+    self.catalog=pf_hf_media.radio_collections()
+    local function keep(w,child,x,y,h)
+        local pos=w:GetWndPos()
+        self.rects[#self.rects+1]={window=w,x=x or pos.x,y=y or pos.y,w=w:GetWidth(),h=h or w:GetHeight(),child=child}
+        return w
+    end
+    local function art(path,parent,x,y,h)
+        local w=keep(xml:InitStatic(path,parent or self),parent~=nil,x,y,h)
+        w:Enable(false)
+        return w
+    end
+    local function text(path)
+        local w=keep(xml:InitTextWnd(path,self))
+        w:Enable(false)
+        return w
+    end
+    local function button(name,fn)
+        local w=keep(xml:Init3tButton("main:"..name,self))
+        w:SetText("");self:Register(w,name)
+        self:AddCallback(name,ui_events.BUTTON_CLICKED,fn,self)
+        return w
+    end
+    self.panel=art("main:panel")
+    for _,name in ipairs({"header_rule","columns_rule","player_rule","progress","progress_fill"}) do
+        self[name]=art("main:"..name)
+    end
+    self.progress:SetTextureColor(tone.rail)
+    for _,name in ipairs({"title","playlists_title","tracks_title","hint","empty","track","elapsed","duration","slash","volume_text"}) do
+        self[name]=text("main:"..name)
+    end
+    self.track:SetEllipsis(true);self.hint:SetEllipsis(true)
+    local title_y=self.title:GetWndPos().y+self.title:GetHeight()/2
+    for side=-1,1,2 do
+        for n=0,15 do
+            local height=n%4==0 and 11 or 5
+            local tick=art("main:tick",nil,512+side*(70+5*n),title_y-height/2,height)
+            tick:SetTextureColor(GetARGB(180-9*n,255,248,220))
+        end
+    end
+    local meter_base=self.track:GetWndPos().y+self.track:GetHeight()/2+8
+    for i,height in ipairs({7,14,9,16,6}) do
+        self.meter[i]=art("main:meter",nil,202+(i-1)*5,meter_base-height,height)
+    end
+    for _,name in ipairs({"close","ordered","shuffle","repeat_track","previous","toggle","next","quieter","louder","current"}) do
+        local key=name
+        local b=button(key,function() self:radio_action(key) end)
+        self.buttons[key]=b
+        if mode_buttons[key] then self.selected[key]=art("main:mode_selected",b) end
+        if key=="quieter" or key=="louder" then
+            local face=xml:InitStatic("main:volume_face",b)
+            face:Enable(false);face:SetTextureColor(GetARGB(226,5,5,4))
+            self.volume_faces[key]=face
+        end
+        if key~="current" then
+            self.icons[key]=art("main:"..key.."_icon",b)
+            if key=="toggle" then self.icons[key]:SetTextureColor(tone.active) end
+        end
+    end
+    self.volume_slider=button("volume_slider",function() self:drag_volume();self.drag=nil end)
+    self:AddCallback("volume_slider",ui_events.BUTTON_DOWN,function() self.drag="volume";self:drag_volume() end,self)
+    art("main:volume_rail",self.volume_slider):SetTextureColor(tone.rail)
+    self.volume_fill=art("main:volume_fill",self.volume_slider)
+    self.volume_thumb=art("main:volume_thumb",self.volume_slider)
+
+    -- One transparent list item gives the engine a real wheel/scroll range.
+    -- Only visible rows need widgets, even with thousands of personal MP3s.
+    local function column(name,source)
+        local w=keep(xml:InitListBox("main:"..name,self))
+        local line=w:GetItemHeight()
+        local col={window=w,line=line,slots=math.floor(w:GetHeight()/line),
+            step=math.max(1,math.floor(w:GetHeight()/10)),source=source,rows={},top=0}
+        self:Register(w,name)
+        self:AddCallback(name,ui_events.LIST_ITEM_CLICKED,function() self:click_row(col) end,self)
+        self:AddCallback(name,ui_events.WINDOW_LBUTTON_DB_CLICK,function() self:click_row(col) end,self)
+        for i=1,col.slots do
+            local row={}
+            local function field(key,is_text)
+                local path=(source and "source:" or "row:")..key
+                row[key]=is_text and text(path) or art(path)
+                local rect=self.rects[#self.rects]
+                rect.y=rect.y+(i-1)*line
+                return row[key]
+            end
+            field("back");field("mark")
+            if source then field("count",true)
+            else
+                field("rule"):SetTextureColor(tone.line)
+                field("index",true);field("playing"):SetTextureColor(tone.active);field("time",true)
+            end
+            field("name",true):SetEllipsis(true)
+            col.rows[i]=row
+        end
+        local scroll=name.."_scroll"
+        col.scroll=button(scroll,function() self:drag_scroll(col);self.drag=nil end)
+        art("main:scroll_rail",col.scroll):SetTextureColor(tone.scroll)
+        col.thumb=art("main:scroll_thumb",col.scroll)
+        self:AddCallback(scroll,ui_events.BUTTON_DOWN,function()
+            local y=GetCursorPosition().y-col.scroll:GetWndPos().y
+            local dy=y-col.thumb:GetWndPos().y
+            col.grab=dy>=0 and dy<=col.thumb:GetHeight() and dy or col.thumb:GetHeight()/2
+            self.drag=col;self:drag_scroll(col)
+        end,self)
+        return col
+    end
+    self.library=column("library",true)
+    self.songs=column("songs",false)
+    self:fit_radio_aspect()
+    self:radio_current()
+end
+
 function pf_hf_media_dialog:fit_radio_aspect()
     local screen=device()
-    local width=math.max(1,tonumber(screen.width) or 1024)
-    local height=math.max(1,tonumber(screen.height) or 768)
-    local kx=(4/3)/(width/height)
-    if self.radio_kx==kx then return end
-    if not self.radio_rects then
-        self.radio_rects={}
-        local function keep(window,child)
-            local p=window:GetWndPos()
-            self.radio_rects[#self.radio_rects+1]={window=window,x=p.x,y=p.y,
-                width=window:GetWidth(),height=window:GetHeight(),child=child}
+    local kx=(4/3)*math.max(1,screen.height)/math.max(1,screen.width)
+    if self.kx==kx and self.screen_height==screen.height then return end
+    self.kx=kx;self.screen_height=screen.height
+    for _,r in ipairs(self.rects) do
+        r.window:SetWndPos(point(r.child and r.x*kx or 512+(r.x-512)*kx,r.y))
+        r.window:SetWidth(r.w*kx);r.window:SetHeight(r.h)
+    end
+    -- IX-Ray rounds the origin and size separately. Inset by whole screen pixels.
+    local scale=math.max(1,screen.height)/768
+    local inset=math.max(1,math.floor(scale+.5))/scale
+    for key,face in pairs(self.volume_faces) do
+        local b=self.buttons[key]
+        face:SetWndPos(point(inset*kx,inset))
+        face:SetWidth(b:GetWidth()-2*inset*kx);face:SetHeight(b:GetHeight()-2*inset)
+    end
+    self.last_volume=nil;self.last_time=nil;self.dirty=true
+    for _,col in ipairs({self.library,self.songs}) do
+        if col.items then self:fill_column(col,col.items,col.top) end
+    end
+end
+
+function pf_hf_media_dialog:fill_column(col,items,top)
+    local w=col.window
+    col.items=items;col.range=math.max(0,#items-col.slots)
+    col.top=limit(top or 0,col.range)
+    w:RemoveAll()
+    local pad=CUIListBoxItem(col.line)
+    w:AddExistingItem(pad)
+    -- AddExistingItem resets the item's size to one default row.
+    pad:SetHeight(w:GetHeight()+col.range*col.step)
+    pad:SetWidth(w:GetWidth()-(col.range>0 and 8*self.kx or 0))
+    w:SetScrollPos(col.top*col.step)
+    col.scroll:Show(col.range>0)
+    col.thumb:SetHeight(math.max(24,col.scroll:GetHeight()*col.slots/math.max(col.slots,#items)))
+    self.dirty=true
+end
+function pf_hf_media_dialog:scroll_to(col,index,center)
+    if not index or index<1 then return end
+    local top=col.top
+    if center then top=index-1-math.floor(col.slots/2)
+    elseif index<=top then top=index-1
+    elseif index>top+col.slots then top=index-col.slots end
+    col.top=limit(top,col.range)
+    col.window:SetScrollPos(col.top*col.step)
+    self.dirty=true
+end
+function pf_hf_media_dialog:browse(index)
+    local collection=self.catalog[index]
+    if not collection then return end
+    local own=self:state()
+    self.view=index;self.last_click=nil
+    self.choice=own.collection==collection.id and own.track or nil
+    self:fill_column(self.songs,collection.tracks)
+    self:scroll_to(self.songs,self.choice,true)
+    self:scroll_to(self.library,index)
+    self.empty:Show(#collection.tracks==0)
+    self.dirty=true
+end
+function pf_hf_media_dialog:radio_current()
+    local collection=pf_hf_media.radio_selection(self:state())
+    if not self.library.items then self:fill_column(self.library,self.catalog) end
+    for i,entry in ipairs(self.catalog) do
+        if entry==collection then self:browse(i);return end
+    end
+end
+function pf_hf_media_dialog:drag_scroll(col)
+    local height=col.scroll:GetHeight()-col.thumb:GetHeight()
+    local y=GetCursorPosition().y-col.scroll:GetWndPos().y-(col.grab or col.thumb:GetHeight()/2)
+    col.window:SetScrollPos(math.floor(limit(y/math.max(1,height),1)*col.range+.5)*col.step)
+end
+function pf_hf_media_dialog:drag_volume()
+    local x=GetCursorPosition().x-self.volume_slider:GetWndPos().x-self.volume_thumb:GetWidth()/2
+    local value=limit(x/(self.volume_slider:GetWidth()-self.volume_thumb:GetWidth()),1)
+    self:state().volume=math.floor(value*self.max_volume*20+.5)/20
+end
+local function hit(col,p)
+    if not contains(col.window,p) or (col.range>0 and contains(col.scroll,p)) then return end
+    local n=math.floor((p.y-col.window:GetWndPos().y)/col.line)+1+col.top
+    if col.items[n] then return n end
+end
+function pf_hf_media_dialog:click_row(col)
+    local n=hit(col,GetCursorPosition())
+    if not n then return end
+    if col.source then self:browse(n);return end
+    local now=time_global()
+    local last=self.last_click
+    self.choice=n;self.dirty=true
+    if last and last.index==n and now-last.at>=0 and now-last.at<=360 then
+        self:start_selected()
+    else
+        self.last_click={index=n,at=now}
+    end
+end
+function pf_hf_media_dialog:start_selected()
+    self.last_click=nil
+    if self.choice and pf_hf_media.radio_play_track(self.id,self.catalog[self.view].id,self.choice,self:state()) then
+        self:scroll_to(self.songs,self.choice)
+        self.dirty=true
+    end
+end
+function pf_hf_media_dialog:radio_action(key)
+    local own=self:state()
+    self.last_click=nil
+    if key=="close" then self:Close();return
+    elseif key=="current" then self:radio_current()
+    elseif key=="previous" or key=="next" then
+        pf_hf_media.radio_change_track(self.id,key=="previous" and -1 or 1,own)
+    elseif key=="toggle" then
+        if own.is_on then own.is_on=false
+        elseif self.choice and self.choice>0 then self:start_selected()
+        else own.is_on=true end
+    elseif key=="louder" or key=="quieter" then
+        own.volume=limit(own.volume+(key=="louder" and .1 or -.1),self.max_volume)
+    elseif key=="repeat_track" then pf_hf_media.radio_toggle_repeat(self.id,own)
+    else pf_hf_media.radio_set_order(self.id,key,own) end
+    self:refresh_radio()
+end
+
+local function visible(w,show)
+    w:Show(show);w:Enable(false)
+end
+function pf_hf_media_dialog:draw_column(col,own)
+    if col.range>0 then
+        local y=(col.scroll:GetHeight()-col.thumb:GetHeight())*col.top/col.range
+        col.thumb:SetWndPos(point(col.thumb:GetWndPos().x,y))
+    end
+    for i,row in ipairs(col.rows) do
+        local index=i+col.top
+        local entry=col.items[index]
+        local current=entry~=nil and (col.source and self.view==index or
+            not col.source and self.catalog[self.view].id==own.collection and own.track==index)
+        local selected=not col.source and self.choice==index
+        local hover=entry~=nil and col.hover==index
+        local color=current and tone.active or (hover or selected) and tone.bright or tone.text
+        visible(row.name,entry~=nil)
+        visible(row.back,entry~=nil and (current or selected or hover))
+        visible(row.mark,current or selected)
+        if entry then row.back:SetTextureColor(current and tone.playing or selected and tone.selected or tone.hover) end
+        if col.source then
+            visible(row.count,entry~=nil)
+            if entry then
+                row.name:SetText(translate(entry.title));row.count:SetText(tostring(#entry.tracks))
+                row.count:SetTextColor(current and tone.active or tone.dim)
+            end
+        else
+            local playing=current and own.is_on
+            visible(row.rule,entry~=nil and not current)
+            visible(row.index,entry~=nil);visible(row.time,entry~=nil);visible(row.playing,playing)
+            if entry then
+                row.index:SetText(string.format("%02d",index))
+                row.index:SetTextColor(current and tone.active or tone.dim)
+                row.name:SetText(title_of(entry))
+                local indent=playing and 16 or 0
+                row.name:SetWndPos(point(512+(426+indent-512)*self.kx,row.name:GetWndPos().y))
+                row.name:SetWidth((325-indent)*self.kx)
+                row.time:SetText(clock(entry.duration_ms))
+                row.time:SetTextColor(current and tone.active or tone.dim)
+            end
         end
-        for _,window in ipairs({self.panel,self.title,self.status,self.hint,self.track,self.power,
-            self.volume_text,self.volume_slider,self.controls_divider,self.volume_divider}) do keep(window,false) end
-        for _,window in pairs(self.buttons) do keep(window,false) end
-        for _,window in pairs(self.icons) do keep(window,true) end
-        for _,window in pairs(self.selected) do keep(window,true) end
-        keep(self.volume_fill,true);keep(self.volume_thumb,true)
+        row.name:SetTextColor(color)
     end
-    for _,rect in ipairs(self.radio_rects) do
-        local x=rect.child and rect.x*kx or 512+(rect.x-512)*kx
-        rect.window:SetWndPos(vector2():set(x,rect.y))
-        -- SetWndSize's Lua wrapper bypasses virtual methods. SetWidth/Height
-        -- also resize the CUI3tButton background, keeping drawing and hitboxes equal.
-        rect.window:SetWidth(rect.width*kx)
-        rect.window:SetHeight(rect.height)
+end
+function pf_hf_media_dialog:column_input(col,cursor)
+    local hot=self.drag==col or contains(col.scroll,cursor)
+    if col.hot~=hot then
+        col.hot=hot
+        col.thumb:SetTextureColor(hot and tone.active or tone.grip)
     end
-    self.radio_kx=kx
-    self:refresh_radio_volume()
+    local top=limit(math.floor(col.window:GetCurrentScrollPos()/col.step+.5),col.range)
+    if col.top~=top then col.top=top;self.dirty=true;self.last_click=nil end
+    local index=hit(col,cursor)
+    if col.hover~=index then col.hover=index;self.dirty=true end
 end
-local function contains(window,cursor)
-    local p=window:GetWndPos()
-    return cursor.x>=p.x and cursor.x<=p.x+window:GetWidth() and
-        cursor.y>=p.y and cursor.y<=p.y+window:GetHeight()
-end
-function pf_hf_media_dialog:volume_from_cursor()
-    local p=self.volume_slider:GetWndPos()
-    local thumb=self.volume_thumb:GetWidth()
-    local value=(GetCursorPosition().x-p.x-thumb/2)/(self.volume_slider:GetWidth()-thumb)
-    self:state().volume=math.max(0,math.min(self.max_volume,math.floor(value*self.max_volume*20+.5)/20))
-end
-function pf_hf_media_dialog:refresh_radio_volume()
-    local value=self:state().volume/self.max_volume
-    local thumb=self.volume_thumb:GetWidth()
-    local x=(self.volume_slider:GetWidth()-thumb)*value
-    self.volume_thumb:SetWndPos(vector2():set(x,0))
-    self.volume_fill:SetWidth(math.max(.01,x+thumb/2-self.radio_kx))
-    self.volume_fill:Show(value>0);self.volume_fill:Enable(false)
-end
-function pf_hf_media_dialog:refresh_radio_hint()
+function pf_hf_media_dialog:refresh_radio()
+    local own=self:state()
+    if not own then return end
+    local collection,track=pf_hf_media.radio_selection(own)
     local cursor=GetCursorPosition()
-    local hint="pf_hf_radio_hint"
-    for name,button in pairs(self.buttons) do
-        if name~="yanov" and name~="mix_2k7" and name~="zonefm" and name~="personal" and contains(button,cursor) then
-            hint="pf_hf_radio_hint_"..name;break
+    self:column_input(self.library,cursor);self:column_input(self.songs,cursor)
+    if self.last_track~=track or self.last_on~=own.is_on or self.last_error~=own.personal_error then
+        if self.last_track~=track and self.catalog[self.view]==collection and
+            (not self.choice or self.choice==self.last_index or self.choice==own.track) then
+            self.choice=own.track
+            self:scroll_to(self.songs,own.track)
+        end
+        self.last_track=track;self.last_index=own.track;self.last_on=own.is_on;self.last_error=own.personal_error
+        self.track:SetText(not track and translate("pf_hf_radio_personal_empty") or
+            own.personal_error and translate("pf_hf_radio_personal_error") or title_of(track))
+        self.icons.toggle:InitTexture(own.is_on and "pf_hf_tv_icon_stop" or "pf_hf_tv_icon_play")
+        self.icons.toggle:SetTextureColor(tone.active)
+        self.buttons.previous:Enable(track~=nil);self.buttons.next:Enable(track~=nil)
+        for _,bar in ipairs(self.meter) do bar:SetTextureColor(own.is_on and tone.active or tone.line) end
+        self.dirty=true
+    end
+    if self.order~=own.play_order or self.repeat_track~=own.repeat_track then
+        self.order=own.play_order;self.repeat_track=own.repeat_track
+        for key,mark in pairs(self.selected) do
+            local chosen=key==self.order or (key=="repeat_track" and self.repeat_track)
+            visible(mark,chosen)
+            self.icons[key]:SetTextureColor(chosen and tone.active or tone.text)
         end
     end
-    if contains(self.volume_slider,cursor) then hint="pf_hf_radio_hint_volume" end
-    self.hint:SetText(translate(hint))
+    if self.last_volume~=own.volume then
+        self.last_volume=own.volume
+        self.volume_text:SetText(string.format("%d%%",math.floor(own.volume*100+.5)))
+        local thumb=self.volume_thumb:GetWidth()
+        local x=(self.volume_slider:GetWidth()-thumb)*limit(own.volume/self.max_volume,1)
+        self.volume_thumb:SetWndPos(point(x,self.volume_thumb:GetWndPos().y))
+        self.volume_fill:SetWidth(math.max(.01,x+thumb/2));visible(self.volume_fill,own.volume>0)
+    end
+    local hint="pf_hf_radio_double_click"
+    for key,b in pairs(self.buttons) do
+        if contains(b,cursor) then hint="pf_hf_radio_hint_"..key;break end
+    end
+    local volume_hot=self.drag=="volume" or contains(self.volume_slider,cursor)
+    if volume_hot then hint="pf_hf_radio_hint_volume" end
+    if self.last_hint~=hint then
+        self.volume_thumb:SetTextureColor(volume_hot and tone.active or tone.knob)
+        self.hint:SetText(translate(hint));self.last_hint=hint
+    end
+    if self.dirty then
+        self:draw_column(self.library,own);self:draw_column(self.songs,own)
+        self.buttons.toggle:Enable(track~=nil or self.choice~=nil and self.choice>0)
+        self.measure=1;self.dirty=false
+    end
+    -- At most one uncached duration per frame. Never index the user's entire MP3 folder.
+    if track and not track.duration_ms then
+        pf_hf_media.radio_duration(track)
+    else
+        while self.measure<=self.songs.slots do
+            local slot=self.measure
+            self.measure=slot+1
+            local entry=self.songs.items[self.songs.top+slot]
+            if entry then
+                local cached=entry.duration_ms
+                self.songs.rows[slot].time:SetText(clock(pf_hf_media.radio_duration(entry)))
+                if not cached then break end
+            end
+        end
+    end
+    local duration=track and track.duration_ms or 0
+    local elapsed=pf_hf_media.radio_progress(own)
+    local tick=math.floor(elapsed/100)
+    if self.last_time~=tick or self.length_ms~=duration then
+        self.last_time=tick;self.length_ms=duration
+        self.elapsed:SetText(clock(elapsed));self.duration:SetText(clock(duration>0 and duration or nil))
+        local progress=duration>0 and elapsed/duration or 0
+        self.progress_fill:SetWidth(math.max(.01,self.progress:GetWidth()*progress))
+        visible(self.progress_fill,progress>0)
+    end
 end
+function pf_hf_media_dialog:radio_key(dik)
+    if dik==DIK_keys.DIK_RETURN then self:start_selected();return end
+    if dik==DIK_keys.DIK_SPACE then self:radio_action("toggle");return end
+    local count=#self.songs.items
+    if count==0 then return end
+    local selected=self.choice or self.songs.top+1
+    if dik==DIK_keys.DIK_UP then selected=selected-1
+    elseif dik==DIK_keys.DIK_DOWN then selected=selected+1
+    elseif dik==DIK_keys.DIK_HOME then selected=1
+    elseif dik==DIK_keys.DIK_END then selected=count
+    elseif dik==DIK_keys.DIK_PRIOR then selected=selected-self.songs.slots
+    elseif dik==DIK_keys.DIK_NEXT then selected=selected+self.songs.slots
+    else return end
+    self.last_click=nil;self.choice=math.max(1,math.min(count,selected))
+    self:scroll_to(self.songs,self.choice)
+end
+
 function pf_hf_media_dialog:refresh()
+    if self.kind=="radio" then self:refresh_radio();return end
     local object=level.object_by_id(self.id)
     if not object then return end
-    self.title:SetText(translate(self.kind=="radio" and "pf_hf_radio_title" or
-        pf_hf_furniture.definition(object:section()).title))
+    self.title:SetText(translate(pf_hf_furniture.definition(object:section()).title))
     local own=self:state()
-    local status
-    if self.kind=="radio" then
-        local collection,track=pf_hf_media.radio_selection(own)
-        status=string.format("%d / %d",own.track,#collection.tracks)
-        self.track:SetText(not track and translate("pf_hf_radio_personal_empty") or
-            own.personal_error and translate("pf_hf_radio_personal_error") or
-            track.title and translate(track.title) or track.name)
-        self.power:SetText(translate(own.is_on and "pf_hf_on" or "pf_hf_off"))
-        self.volume_text:SetText(string.format("%d%%",math.floor(own.volume*100+.5)))
-        self:refresh_radio_volume()
-        self.icons.toggle:InitTexture(own.is_on and "ui_pf_hf_radio_stop" or "ui_pf_hf_radio_play")
-        local selected={ordered=own.play_order=="ordered",shuffle=own.play_order=="shuffle",
-            repeat_track=own.repeat_track,personal=own.collection=="personal",yanov=own.collection=="yanov",
-            mix_2k7=own.collection=="2k7",zonefm=own.collection=="zonefm"}
-        for name,icon in pairs(self.icons) do
-            icon:SetTextureColor(selected[name] and GetARGB(255,205,146,44) or GetARGB(255,205,197,178))
-        end
-        for name,mark in pairs(self.selected) do mark:Show(selected[name]);mark:Enable(false) end
-        self.buttons.ordered:Enable(not selected.ordered)
-        self.buttons.shuffle:Enable(not selected.shuffle)
-        self.buttons.toggle:Enable(track~=nil)
-        self.buttons.previous:Enable(track~=nil)
-        self.buttons.next:Enable(track~=nil)
-        self.buttons.personal:Enable(own.collection~="personal")
-        self.buttons.yanov:Enable(own.collection~="yanov")
-        self.buttons.mix_2k7:Enable(own.collection~="2k7")
-        self.buttons.zonefm:Enable(own.collection~="zonefm")
-        self:refresh_radio_hint()
-    else
-        status=translate(pf_hf_media.instrument_name(self.instrument)).." | "..
-            translate("pf_hf_octave").." "..self.octave.." | "..math.floor(own.volume*100+.5).."%"
-        self.hint:SetText(translate("pf_hf_piano_hint"))
-        for index,button in ipairs(self.keys) do
-            local note=pf_hf_media.piano_note((self.octave-1)*12+index-1)
-            button:SetText((note or "").."\n"..piano_keys[index]);button:Enable(note~=nil)
-        end
+    local status=translate(pf_hf_media.instrument_name(self.instrument)).." | "..
+        translate("pf_hf_octave").." "..self.octave.." | "..math.floor(own.volume*100+.5).."%"
+    self.hint:SetText(translate("pf_hf_piano_hint"))
+    for index,button in ipairs(self.keys) do
+        local note=pf_hf_media.piano_note((self.octave-1)*12+index-1)
+        button:SetText((note or "").."\n"..piano_keys[index]);button:Enable(note~=nil)
     end
     self.status:SetText(status)
 end
@@ -209,17 +476,14 @@ function pf_hf_media_dialog:play(index)
 end
 function pf_hf_media_dialog:OnKeyboard(dik,action)
     if self.kind=="radio" and dik==DIK_keys.MOUSE_1 then
-        if action==ui_events.WINDOW_KEY_PRESSED and contains(self.volume_slider,GetCursorPosition()) then
-            self.volume_drag=true;self:volume_from_cursor();self:refresh()
-        elseif action==ui_events.WINDOW_KEY_RELEASED then self.volume_drag=false end
+        if action==ui_events.WINDOW_KEY_RELEASED then self.drag=nil end
         return true
     end
     if action==ui_events.WINDOW_KEY_PRESSED then
         if dik==DIK_keys.DIK_ESCAPE then self:Close();return true end
         if self.context and dik==self.context.close_key then self:Close();return true end
-        if self.kind=="piano" then
-            for index,key in ipairs(piano_keys) do if dik==DIK_keys["DIK_"..key] then self:play(index-1);return true end end
-        end
+        if self.kind=="radio" then self:radio_key(dik);return true end
+        for index,key in ipairs(piano_keys) do if dik==DIK_keys["DIK_"..key] then self:play(index-1);return true end end
     end
     return true
 end
@@ -232,21 +496,25 @@ function pf_hf_media_dialog:Update()
     elseif object:position():distance_to(db.actor:position())>3.25 then self:Close();return end
     if self.kind=="radio" then
         self:fit_radio_aspect()
-        if self.volume_drag then
-            if contains(self.volume_slider,GetCursorPosition()) then self:volume_from_cursor()
-            else self.volume_drag=false end
+        if self.drag then
+            if not pf_runtime_editor.key_down(DIK_keys.MOUSE_1) then self.drag=nil
+            elseif self.drag=="volume" then self:drag_volume()
+            else self:drag_scroll(self.drag) end
         end
-        self:refresh()
+        self:refresh_radio()
     end
 end
 function pf_hf_media_dialog:Close()
-    self.volume_drag=false
+    self.drag=nil
     self:HideDialog();pf_hf_media.stop_notes()
     if active==self then active=nil end
 end
 function force_close() if active then active:Close() end end
 function show(id,kind,context)
-    if active or level.main_input_receiver() then return false end
+    if level.main_input_receiver() then return false end
+    -- A scripted event may hide a dialog without calling its Lua Close method.
+    -- With input already free, discard that stale reference on the next use.
+    force_close()
     active=pf_hf_media_dialog(id,kind,context);active:ShowDialog(true)
     return true
 end

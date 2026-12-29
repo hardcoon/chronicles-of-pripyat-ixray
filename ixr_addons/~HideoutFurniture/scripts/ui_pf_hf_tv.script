@@ -24,6 +24,22 @@ function tv_dialog:__init(context) super()
     for _,name in ipairs({'playlist_title','count','empty','source','index','track','url','status','elapsed','duration','quality_label','volume_label','volume_value','mode','order_label'}) do
         self[name]=keep(xml:InitTextWnd('main:'..name,self),'main')
     end
+    local function art(path,parent)
+        local a=keep(xml:InitStatic('main:'..path,parent or self),nil,parent~=nil)
+        a:Enable(false)
+        return a
+    end
+    for side=-1,1,2 do
+        for n=0,15 do
+            local tick=art('tick')
+            local rect=self.rects[#self.rects]
+            rect.h=n%4==0 and 11 or 5
+            rect.x=512+side*((context.audio_only and 104 or 85)+5*n)
+            rect.y=title:GetWndPos().y+(title:GetHeight()-rect.h)/2
+            tick:SetTextureColor(GetARGB(180-9*n,255,248,220))
+        end
+    end
+    self.volume_faces={}
     self.track:SetEllipsis(true);self.url:SetEllipsis(true)
     self.list=keep(xml:InitListBox('main:list',self),'main');self:Register(self.list,'playlist')
     self:AddCallback('playlist',ui_events.LIST_ITEM_SELECT,self.Select,self)
@@ -33,9 +49,15 @@ function tv_dialog:__init(context) super()
         self.buttons[name]=button;self:Register(button,name)
         if name~='add' then button:SetText('') end
         if name=='quality' then self.quality=button end
+        if name=='quieter' or name=='louder' then
+            local face=xml:InitStatic('main:volume_face',button)
+            face:Enable(false);face:SetTextureColor(GetARGB(226,5,5,4))
+            self.volume_faces[name]=face
+        end
         self:AddCallback(name,ui_events.BUTTON_CLICKED,function() self:Action(action) end,self)
         if name~='add' then self.icons[name]=keep(xml:InitStatic('main:'..name..'_icon',button),nil,true);self.icons[name]:Enable(false) end
     end
+    self.icons.play:SetTextureColor(GetARGB(255,232,172,71))
     self.scroll_buttons={}
     for _,name in ipairs({'scroll_up','scroll_down'}) do
         local direction=name=='scroll_up' and -1 or 1
@@ -46,7 +68,9 @@ function tv_dialog:__init(context) super()
         end,self)
     end
     local track=keep(xml:Init3tButton('main:playlist_scroll',self),'main');track:SetText('')
-    local thumb=keep(xml:InitFrameLine('main:playlist_scroll_thumb',track),nil,true);thumb:Enable(false)
+    art('playlist_scroll_rail',track):SetTextureColor(GetARGB(255,52,47,37))
+    local thumb=art('playlist_scroll_thumb',track)
+    thumb:SetTextureColor(GetARGB(255,182,144,82))
     self.scroll={window=track,thumb=thumb};self:Register(track,'playlist_scroll')
     self:AddCallback('playlist_scroll',ui_events.BUTTON_DOWN,function()
         local y=GetCursorPosition().y-track:GetWndPos().y;local top=thumb:GetWndPos().y
@@ -59,8 +83,10 @@ function tv_dialog:__init(context) super()
     self.sliders={}
     for _,name in ipairs({'seek','volume'}) do
         local key=name;local slider=keep(xml:Init3tButton('main:'..name,self),'main');slider:SetText('')
-        local fill=keep(xml:InitStatic('main:'..name..'_fill',slider),nil,true);fill:Enable(false)
-        local thumb=keep(xml:InitStatic('main:'..name..'_thumb',slider),nil,true);thumb:Enable(false)
+        art(name..'_rail',slider):SetTextureColor(GetARGB(255,81,73,55))
+        local fill=art(name..'_fill',slider)
+        local thumb=art(name..'_thumb',slider)
+        thumb:SetTextureColor(GetARGB(255,222,198,150))
         self.sliders[name]={window=slider,fill=fill,thumb=thumb};self:Register(slider,name)
         self:AddCallback(name,ui_events.BUTTON_DOWN,function() self.drag=key;self:Drag() end,self)
         self:AddCallback(name,ui_events.BUTTON_CLICKED,function() self:Drag();if self.seek_target then context.action('seek',self.seek_target);self.seek_target=nil end;self.drag=nil;context.action('flush') end,self)
@@ -88,10 +114,18 @@ function tv_dialog:__init(context) super()
 end
 function tv_dialog:Fit()
     local screen=device();local kx=(4/3)/(math.max(1,screen.width)/math.max(1,screen.height))
-    if self.kx==kx then return end;self.kx=kx
+    if self.kx==kx and self.screen_height==screen.height then return end
+    self.kx=kx;self.screen_height=screen.height
     for _,rect in ipairs(self.rects) do
         rect.window:SetWndPos(vector2():set(rect.child and rect.x*kx or 512+(rect.x-512)*kx,rect.y))
         rect.window:SetWidth(rect.w*kx);rect.window:SetHeight(rect.h)
+    end
+    local scale=math.max(1,screen.height)/768
+    local inset=math.max(1,math.floor(scale+.5))/scale
+    for key,face in pairs(self.volume_faces) do
+        local b=self.buttons[key]
+        face:SetWndPos(vector2():set(inset*kx,inset))
+        face:SetWidth(b:GetWidth()-2*inset*kx);face:SetHeight(b:GetHeight()-2*inset)
     end
     self.scroll.height=nil;self.list_version=nil
 end
@@ -99,11 +133,12 @@ function tv_dialog:LayoutRow(row)
     local width=self.list:GetWidth()-(#self.rows*self.list:GetItemHeight()>self.list:GetHeight() and 6*self.kx or 0)
     if row.width==width and row.scale==self.kx then return end
     row.window:SetWidth(width)
+    row.back:SetWidth(width);row.mark:SetWidth(2*self.kx)
     local x=math.max(8*self.kx,width-28*self.kx)
-    row.button:SetWndPos(vector2():set(x,2));row.button:SetWidth(20*self.kx);row.button:SetHeight(20)
+    row.button:SetWndPos(vector2():set(x,11));row.button:SetWidth(20*self.kx);row.button:SetHeight(20)
     row.icon:SetWndPos(vector2():set(3*self.kx,3));row.icon:SetWidth(14*self.kx);row.icon:SetHeight(14)
-    row.title:SetWndPos(vector2():set(8*self.kx,2));row.title:SetWidth(math.max(1,x-16*self.kx));row.title:SetHeight(22)
-    row.source:SetWndPos(vector2():set(8*self.kx,23));row.source:SetWidth(math.max(1,x-16*self.kx));row.source:SetHeight(17)
+    row.title:SetWndPos(vector2():set(10*self.kx,1));row.title:SetWidth(math.max(1,x-18*self.kx));row.title:SetHeight(22)
+    row.source:SetWndPos(vector2():set(10*self.kx,23));row.source:SetWidth(math.max(1,x-18*self.kx));row.source:SetHeight(17)
     row.width=width;row.scale=self.kx
 end
 function tv_dialog:RefreshList()
@@ -116,12 +151,17 @@ function tv_dialog:RefreshList()
         for index,track in ipairs(data.tracks) do
             -- MsgChain lets the row select itself, then dispatch the child button.
             local item=CUIListBoxItemMsgChain(self.list:GetItemHeight());self.list:AddExistingItem(item)
-            local title=item:GetTextItem();title:SetFont(self.playlist_title:GetFont());title:SetEllipsis(true)
+            -- Keep native row input, but draw the radio highlight behind both text fields.
+            item:SetColor(GetARGB(0,255,255,255))
+            local back=self.xml:InitStatic('playlist_row:back',item)
+            local mark=self.xml:InitStatic('playlist_row:mark',item)
+            back:SetTextureColor(GetARGB(52,255,225,172))
+            local title=item:AddTextField('',item:GetWidth());title:SetFont(self.track:GetFont());title:SetEllipsis(true)
             local source=item:AddTextField(string.format('%02d · %s',index,track.source),item:GetWidth())
-            source:SetFont(self.mode:GetFont());source:SetTextColor(GetARGB(255,150,145,133))
+            source:SetFont(self.mode:GetFont());source:SetTextColor(GetARGB(255,170,162,140))
             local button=self.xml:Init3tButton('playlist_row:play',item);button:SetText('')
             local icon=self.xml:InitStatic('playlist_row:play_icon',button);icon:Enable(false)
-            self.rows[index]={id=track.id,window=item,title=title,source=source,button=button,icon=icon}
+            self.rows[index]={id=track.id,window=item,back=back,mark=mark,title=title,source=source,button=button,icon=icon}
             local name='row_play_'..index;self:Register(button,name)
             if not self.row_callbacks[index] then
                 local slot=index
@@ -137,12 +177,29 @@ function tv_dialog:RefreshList()
         local row=self.rows[index]
         if row.name~=track.name then row.title:SetText(track.name);row.name=track.name end
         self:LayoutRow(row)
-        if track.id==data.current then selected=index-1 end
+        local current=track.id==data.current
+        if current then selected=index-1 end
+        if row.selected~=current then
+            row.selected=current
+            row.back:Show(current);row.back:Enable(false)
+            row.mark:Show(current);row.mark:Enable(false)
+            row.title:SetTextColor(current and GetARGB(255,232,172,71) or GetARGB(255,215,207,186))
+            row.icon:SetTextureColor(current and GetARGB(255,232,172,71) or GetARGB(255,215,207,186))
+        end
     end
     if rebuild then self.list:SetScrollPos(self.list:GetCurrentScrollPos()) end
     -- Selection/volume/quality saves must not destroy a button between down/up.
-    if #data.tracks>0 and (rebuild or self.list:GetSelectedIndex()~=selected) then self.list:SetSelectedIndex(selected) end
+    if #data.tracks>0 and (rebuild or self.list:GetSelectedIndex()~=selected) then
+        self.list:SetSelectedIndex(selected)
+        -- Follow an external track change without resetting manual scrolling on ordinary saves.
+        local top=self.list:GetCurrentScrollPos()
+        local line=self.list:GetItemHeight()
+        local y=selected*line
+        if y<top then self.list:SetScrollPos(y)
+        elseif y+line>top+self.list:GetHeight() then self.list:SetScrollPos(y+line-self.list:GetHeight()) end
+    end
     self.empty:Show(#data.tracks==0 and not self.edit_mode);self.syncing=false
+    self.list_current=data.current
     self.row_scale=self.kx;self.list_version=self.context.version();self:RefreshScroll()
 end
 function tv_dialog:Select()
@@ -213,7 +270,7 @@ function tv_dialog:RefreshScroll()
     local thumb_height=math.min(track_height,math.max(24,track_height*height/math.max(height,content)))
     local fraction=range>0 and math.max(0,math.min(1,self.list:GetCurrentScrollPos()/range)) or 0
     if scroll.height~=thumb_height then scroll.thumb:SetHeight(thumb_height);scroll.height=thumb_height end
-    scroll.thumb:SetWndPos(vector2():set(0,(track_height-thumb_height)*fraction))
+    scroll.thumb:SetWndPos(vector2():set(scroll.thumb:GetWndPos().x,(track_height-thumb_height)*fraction))
 end
 function tv_dialog:Drag()
     local name=self.drag
@@ -233,7 +290,7 @@ end
 function tv_dialog:Refresh()
     self:RefreshScroll()
     local context=self.context;local data=context.data();local info=context.status();local selected,index=context.current()
-    if self.list_version~=context.version() then self:RefreshList() end
+    if self.list_version~=context.version() or self.list_current~=data.current then self:RefreshList() end
     local selected_index=index;local track=selected
     for row_index,row in ipairs(data.tracks) do if row.id==info.track_id then track=row;index=row_index;break end end
     self.track:SetText(track and track.name or tr('pf_tv_empty'));self.url:SetText(track and track.url or '')
@@ -243,7 +300,6 @@ function tv_dialog:Refresh()
     self.volume_value:SetText(data.volume..'%')
     self.quality:SetText(data.quality==0 and tr('pf_tv_auto') or data.quality..'p')
     self.mode:SetText(tr(data.shuffle and 'pf_tv_random' or 'pf_tv_ordered')..' · '..tr('pf_tv_repeat_'..data.repeat_mode))
-    for row_index,row in ipairs(self.rows) do self:LayoutRow(row);row.title:SetTextColor(GetARGB(255,205,row.id==data.current and 146 or 197,row.id==data.current and 44 or 178)) end
     for _,name in ipairs({'rename','delete','play','next','previous','up','down'}) do self.buttons[name]:Enable(selected~=nil) end
     self.buttons.up:Enable(selected_index~=nil and selected_index>1);self.buttons.down:Enable(selected_index~=nil and selected_index<#data.tracks)
     -- Mix remains enabled for an empty playlist (the hidden six-click action).
@@ -258,8 +314,11 @@ function tv_dialog:Refresh()
     for _,name in ipairs({'seek','volume'}) do
         local slider=self.sliders[name];local fraction=name=='volume' and data.volume/100 or info.duration>0 and (self.seek_target or info.position)/info.duration or 0
         fraction=math.max(0,math.min(1,fraction));local x=(slider.window:GetWidth()-slider.thumb:GetWidth())*fraction
-        slider.thumb:SetWndPos(vector2():set(x,0));slider.fill:SetWidth(math.max(.01,x));slider.fill:Show(fraction>0)
-        slider.window:Enable(name=='volume' or info.duration>0)
+        slider.thumb:SetWndPos(vector2():set(x,slider.thumb:GetWndPos().y))
+        slider.fill:SetWidth(math.max(.01,x+slider.thumb:GetWidth()/2));slider.fill:Show(fraction>0);slider.fill:Enable(false)
+        local show=name=='volume' or info.duration>0
+        slider.thumb:Show(show);slider.thumb:Enable(false)
+        slider.window:Enable(show)
     end
 end
 function tv_dialog:Update()

@@ -25,12 +25,13 @@ function stop_notes()
     for _,sound in ipairs(voices) do sound:stop() end
     voices={}
 end
--- Collection IDs are saved, so tab order can change without changing saved selections.
+-- Only IDs are persisted. The order here defines the scrollable library.
 local collections={
+    {id="personal",title="pf_hf_playlist_personal",tracks={}},
     {id="yanov",title="pf_hf_playlist_yanov",tracks=pf_hf_radio_playlists.yanov},
     {id="2k7",title="pf_hf_playlist_2k7",tracks=pf_hf_radio_playlists.mix_2k7},
     {id="zonefm",title="pf_hf_playlist_zonefm",tracks={}},
-    {id="personal",title="pf_hf_playlist_personal",tracks={}}}
+    {id="gotik",title="pf_hf_playlist_gotik",tracks=pf_hf_radio_playlists.gotik}}
 local by_collection={}
 for _,collection in ipairs(collections) do by_collection[collection.id]=collection end
 local channel_offsets={}
@@ -58,6 +59,23 @@ local function load_personal()
     end
     personal.stamp=tostring(#tracks)..":"..tostring(hash)
 end
+function radio_collections()
+    load_personal()
+    return collections
+end
+
+-- Cache metadata on the session catalog, never on a saved radio.
+function radio_duration(track)
+    if track.duration_ms==nil then
+        local path=track.sound:gsub("/","\\")
+        local personal_track=path:sub(1,11)=="@usermusic\\"
+        local sound=sound_object(path)
+        if personal_track and not user_music.valid(path) then track.duration_ms=0
+        else track.duration_ms=sound:length() end
+    end
+    return track.duration_ms
+end
+
 local function reset_sequence(own)
     own.shuffle_tracks=nil
     own.radio_history={own.track}
@@ -69,7 +87,7 @@ function radio_selection(own)
         own.collection="zonefm"
         own.track=(channel_offsets[own.channel or 1] or 0)+math.max(1,own.track or 0)
     end
-    local collection=by_collection[own.collection] or collections[1]
+    local collection=by_collection[own.collection] or by_collection.yanov
     own.collection=collection.id
     if collection.id=="personal" then
         load_personal()
@@ -135,6 +153,29 @@ function radio_set_collection(id,collection_id,own)
     end
     return true
 end
+-- Browsing is private to the dialog. Only an explicit play action changes stations.
+function radio_play_track(id,collection_id,index,own)
+    own=own or pf_hf_furniture.state(id)
+    local collection=by_collection[collection_id]
+    if not own or not collection then return false end
+    if collection.id=="personal" then load_personal() end
+    local track=collection.tracks[index]
+    if not track then return false end
+    own.collection=collection.id
+    own.track=index
+    own.track_revision=(own.track_revision or 0)+1
+    own.is_on=true
+    own.personal_error=nil
+    if collection.id=="personal" then
+        own.personal_stamp=personal.stamp
+        own.personal_track_name=track.name
+    elseif collection.id=="yanov" then
+        own.yanov_track_count=#collection.tracks
+    end
+    reset_sequence(own)
+    return true
+end
+
 local function advance_track(own,step)
     local collection=radio_selection(own)
     if #collection.tracks==0 then return false end
@@ -196,7 +237,18 @@ local function set_radio_audible(binder,object,audible)
     end
 end
 
+-- sound_object exposes length in ms but no playhead or seek. Use the same
+-- pausable clock as the sound start. Reopening the dialog must not restart it.
+local clocks=setmetatable({},{__mode="k"})
+function radio_progress(own)
+    local clock=clocks[own]
+    if not own.is_on or not clock or clock.collection~=own.collection or
+        clock.index~=own.track or clock.revision~=own.track_revision then return 0 end
+    return math.max(0,math.min(clock.duration,time_global()-clock.started))
+end
+
 function stop_radio(binder)
+    if binder.clock_owner then clocks[binder.clock_owner]=nil;binder.clock_owner=nil end
     if binder.radio_sound then binder.radio_sound:stop();binder.radio_sound=nil end
     if binder.radio_duck_key then set_radio_audible(binder,nil,false) end
 end
@@ -224,7 +276,7 @@ function update_radio(object,binder,own,position,vehicle_listener_relative,liste
         binder.radio_sound:stop();binder.radio_sound=nil
     end
     if not binder.radio_sound then
-        binder.radio_sound=sound_object(track.sound:gsub("/","\\"))
+        binder.radio_sound=sound_object((track.sound:gsub("/","\\")))
         if own.collection=="personal" and not user_music.valid(track.sound) then
             stop_radio(binder)
             binder.radio_failed_count=(binder.radio_failed_count or 0)+1
@@ -238,6 +290,12 @@ function update_radio(object,binder,own,position,vehicle_listener_relative,liste
         -- Each OGG or personal MP3 supplies its own range at playback start.
         binder.radio_range=binder.radio_sound:playing() and binder.radio_sound.max_distance or 0
         binder.radio_selection=selection
+        if binder.radio_sound:playing() then
+            track.duration_ms=binder.radio_sound:length()
+            binder.clock_owner=own
+            clocks[own]={collection=own.collection,index=own.track,revision=own.track_revision,
+                started=time_global(),duration=track.duration_ms}
+        end
     end
     if vehicle_listener_relative~=nil then
         binder.radio_sound:set_vehicle_radio_mix(position,vehicle_listener_relative,own.volume)
