@@ -5,7 +5,7 @@
 #include "../../xrEngine/Fmesh.h"
 #include "../../xrEngine/IRenderable.h"
 #include "../../xrEngine/IGame_Persistent.h"
-#include "../../xrEngine/Environment.h"
+#include "PFVisualRange.h"
 
 #include "FLOD.h"
 #include "InteriorWeatherRange.h"
@@ -87,19 +87,9 @@ ICF bool ExperimentalFarViewRejectStatic(float distSQ, float radius, float ssa, 
 	// visual weather fog, including authored LOD impostors. Bounding-sphere near
 	// edges remain visible until the whole visual is hidden by fog.
 	// COP_ENGINE_PATCH: COP-ENG-014
-	// Match the early static cutoff to the shader-visible 0.65 fog range.
-	float visual_fog_near = 0.f;
-	float visual_fog_far = 0.f;
-	// COP_ENGINE_PATCH: COP-ENG-017
-	// COP_ENGINE_PATCH: COP-ENG-018
-	if (!PFFarViewAbsoluteVisualFog(psFarViewProfile, visual_fog_near, visual_fog_far))
-	{
-		visual_fog_far = g_pGamePersistent->Environment().CurrentEnv->fog_far *
-			PFFarViewDistanceScale(psFarViewProfile) +
-			PFFarViewFogExtension(psFarViewProfile);
-	}
-	if (PFFarViewHasVisualFog(psFarViewProfile) && nearest_distance >=
-		_min(far_plane, visual_fog_far))
+	// COP_ENGINE_PATCH: COP-ENG-350
+	const PFVisualRange range(psFarViewProfile, far_plane, g_pGamePersistent->Environment().CurrentEnv->fog_far);
+	if (PFFarViewHasVisualFog(psFarViewProfile) && nearest_distance >= range.limit)
 		return true;
 
 	if (visual_type == MT_LOD || nearest_distance <= _max(100.f, full_detail_distance))

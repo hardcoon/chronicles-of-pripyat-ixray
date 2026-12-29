@@ -9,7 +9,7 @@
 #include "../../xrEngine/xr_object.h"
 #include "../../xrEngine/CustomHUD.h"
 #include "../../xrEngine/IGame_Persistent.h"
-#include "../../xrEngine/Environment.h"
+#include "../xrRender/PFVisualRange.h"
 #include "../xrRender/SkeletonCustom.h"
 #include "../xrRender/LightTrack.h"
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -118,6 +118,33 @@ static class cl_depth_unpack : public R_constant_setup {
 	}
 } binder_depth_unpack;
 
+// COP_ENGINE_PATCH: COP-ENG-350
+// Only materials declaring pf_horizon opt into the final sky blend.
+static class cl_pf_horizon : public R_constant_setup {
+	virtual void setup(R_constant* C)
+	{
+		if (!g_pGamePersistent || !g_pGamePersistent->Environment().CurrentEnv || !PFFarViewHasVisualFog(psFarViewProfile))
+		{
+			RCache.set_c(C, 0.f, 0.f, 0.f, 0.f);
+			return;
+		}
+
+		const auto& env = *g_pGamePersistent->Environment().CurrentEnv;
+		const PFVisualRange range(psFarViewProfile, env.far_plane, env.fog_far);
+		// Camera smoothing can temporarily leave the projection closer than
+		// the new profile. Use the same world projection as depth_unpack.
+		const auto& p = Device.mProject_saved;
+		const float cameraFar = (p._33 > 1.f && p._43 < 0.f) ? p._43 / (1.f - p._33) : env.far_plane;
+		const float limit = _max(1.f, _min(range.limit, cameraFar));
+		// Keep dense fog and absolute fog bands intact. Ease in the extra
+		// blend as the weather crosses the camera range to avoid a pop.
+		const float ratio = range.fogFar / _max(1.f, _min(env.far_plane, cameraFar));
+		const float weight = clampr((ratio - 0.95f) * 20.f, 0.f, 1.f);
+		constexpr float begin = 0.80f, end = 0.985f;
+		RCache.set_c(C, 1.f / ((end - begin) * limit), -begin / (end - begin), weight, 0.f);
+	}
+} binder_pf_horizon;
+
 static class cl_water_intensity : public R_constant_setup		
 {	
 	virtual void setup	(R_constant* C)
@@ -225,6 +252,7 @@ void CRender::create()
 	dxRenderDeviceRender::Instance().Resources->RegisterConstantSetup("pos_decompression_params2", &binder_pos_decompress_params2);
 	dxRenderDeviceRender::Instance().Resources->RegisterConstantSetup("pos_decompression_params_hud", &binder_pos_decompress_params_hud);
 	dxRenderDeviceRender::Instance().Resources->RegisterConstantSetup("depth_unpack", &binder_depth_unpack);
+	dxRenderDeviceRender::Instance().Resources->RegisterConstantSetup("pf_horizon", &binder_pf_horizon);
 	dxRenderDeviceRender::Instance().Resources->RegisterConstantSetup("triLOD", &binder_LOD);
 
 	c_lmaterial = "L_material";
