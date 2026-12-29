@@ -7,6 +7,6 @@ inline bool PFInteriorInsideHorizon(float distance, float radius, float far_plan
 }
 inline float PFInteriorDetailBudget(float far_plane, u32 profile, float visibility, float detail_scale)
 {
-    const float factor = profile == 0 ? detail_scale : _min(visibility, 0.5f);
+    const float factor = PFFarViewDetailFactor(profile, visibility, detail_scale);
     return _max(100.f, _max(1.f, far_plane - PFFarViewCameraExtension(profile)) * factor);
 }

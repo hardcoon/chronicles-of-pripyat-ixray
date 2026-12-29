@@ -558,7 +558,7 @@ void	R_dsgraph_structure::r_dsgraph_render_subspace	(IRender_Sector* _sector, CF
 			if ((psFarViewProfile != 0 || ps_r4_full_detail_distance_scale < 1.f) && psDeviceFlags.test(rsR4) &&
 				g_pGamePersistent->Environment().CurrentEnv)
 			{
-				const float detail_budget_factor = (psFarViewProfile == 0) ? ps_r4_full_detail_distance_scale : _min(psVisDistance, 0.5f);
+				const float detail_budget_factor = PFFarViewDetailFactor(psFarViewProfile, psVisDistance, ps_r4_full_detail_distance_scale);
 				// COP_ENGINE_PATCH: COP-ENG-010
 				// COP_ENGINE_PATCH: COP-ENG-013
 				const float optimized_far_plane = _max(1.f,

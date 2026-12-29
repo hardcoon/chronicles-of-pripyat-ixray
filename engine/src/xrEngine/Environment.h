@@ -470,6 +470,17 @@ struct PFFarViewFogBand
 };
 extern ENGINE_API PFFarViewFogBand psFarViewSeasonalFog;
 
+// COP_ENGINE_PATCH: COP-ENG-357
+// Keep the camera and saved slider independent of the R4 full-detail cap.
+inline float PFFarViewDetailFactor(u32 profile, float visibility, float detail_scale)
+{
+	if (profile == PF_FAR_VIEW_STANDARD)
+		return detail_scale;
+
+	const float cap = profile == PF_FAR_VIEW_WEATHER ? 0.4f : 0.5f;
+	return _min(visibility, cap);
+}
+
 inline float PFFarViewDistanceScale(u32 profile)
 {
 	return (profile == PF_FAR_VIEW_STANDARD_PERFORMANCE || profile == PF_FAR_VIEW_ULTRA_PERFORMANCE) ?

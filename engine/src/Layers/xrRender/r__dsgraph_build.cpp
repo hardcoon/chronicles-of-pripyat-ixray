@@ -54,8 +54,8 @@ ICF bool ExperimentalFarViewRejectDynamic(float distSQ, float radius)
 		return false;
 
 	// The toggle is a one-click recommended profile: never raise a lower user
-	// budget, but cap higher saved values at the requested 0.5 equivalent.
-	const float detail_budget_factor = (psFarViewProfile == 0) ? ps_r4_full_detail_distance_scale : _min(psVisDistance, 0.5f);
+	// budget, but cap higher saved values according to the active profile.
+	const float detail_budget_factor = PFFarViewDetailFactor(psFarViewProfile, psVisDistance, ps_r4_full_detail_distance_scale);
 	// COP_ENGINE_PATCH: COP-ENG-010
 	// COP_ENGINE_PATCH: COP-ENG-013
 	// Camera extensions must not expand the expensive full-detail radius.
@@ -79,7 +79,7 @@ ICF bool ExperimentalFarViewRejectStatic(float distSQ, float radius, float ssa, 
 	// COP_ENGINE_PATCH: COP-ENG-013
 	const float optimized_far_plane = _max(1.f,
 		far_plane - PFFarViewCameraExtension(psFarViewProfile));
-	const float detail_budget_factor = (psFarViewProfile == 0) ? ps_r4_full_detail_distance_scale : _min(psVisDistance, 0.5f);
+	const float detail_budget_factor = PFFarViewDetailFactor(psFarViewProfile, psVisDistance, ps_r4_full_detail_distance_scale);
 	const float full_detail_distance = optimized_far_plane * detail_budget_factor;
 	const float nearest_distance = _sqrt(distSQ) - radius;
 
