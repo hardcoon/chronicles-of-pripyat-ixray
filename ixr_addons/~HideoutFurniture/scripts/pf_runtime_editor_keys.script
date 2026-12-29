@@ -11,10 +11,6 @@ local defaults = {
 }
 local fallbacks = {place = DIK_keys.DIK_F, cancel = DIK_keys.DIK_ESCAPE}
 
-local function profile_path()
-    return getFS():update_path("$app_data_root$", file_name)
-end
-
 function valid_key(key)
     return type(key) == "number" and key >= 1 and key < 512 and key % 1 == 0 and
         dik_to_keyname(key) ~= nil
@@ -22,7 +18,7 @@ end
 
 function read()
     local result = {}
-    local file = io.open(profile_path(), "rb")
+    local file = pf_profile.open(file_name)
     if not file then return result end
     local data = file:read(4097)
     file:close()
@@ -44,27 +40,7 @@ function save(draft)
             lines[#lines + 1] = name .. " = " .. key
         end
     end
-    local path = profile_path()
-    local temporary = path .. ".tmp"
-    local rename = os.rename
-    local ffi_ok, ffi = pcall(require, "ffi")
-    if ffi_ok and ffi.os == "Windows" then
-        pcall(ffi.cdef, "int __stdcall MoveFileExA(const char*, const char*, unsigned long);")
-        pcall(ffi.cdef, "unsigned long __stdcall GetCurrentProcessId(void);")
-        local kernel = ffi.load("kernel32")
-        temporary = path .. "." .. tonumber(kernel.GetCurrentProcessId()) .. ".tmp"
-        rename = function(source, destination)
-            -- Replace the previous profile atomically and keep it on failure.
-            return kernel.MoveFileExA(source, destination, 9) ~= 0
-        end
-    end
-    local file = io.open(temporary, "wb")
-    if not file then return false end
-    local written = file:write(table.concat(lines, "\r\n"), "\r\n")
-    local closed = file:close()
-    if written and closed and rename(temporary, path) then return true end
-    os.remove(temporary)
-    return false
+    return pf_profile.put(nil, file_name, table.concat(lines, "\r\n") .. "\r\n", nil, commands)
 end
 
 local function ini_value(ini, group, name)

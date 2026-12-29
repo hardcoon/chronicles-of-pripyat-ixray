@@ -35,8 +35,71 @@ local function capture_config(name)
     return nil
 end
 
-function begin_preview()
-    return capture_config(PREVIEW) ~= nil
+local function draft_bytes()
+    local bytes = capture_config(DRAFT)
+    os.remove(app_path(DRAFT .. ".ltx"))
+    return bytes
+end
+
+function begin_edit(dialog)
+    dialog.pf_pages = {}
+    -- Some engine controls preview changes immediately. Keep their original
+    -- values for rejection or a failed write, before any control is touched.
+    dialog.pf_native_initial = draft_bytes()
+end
+
+function register_page(dialog, panel, original, save)
+    panel:SetValues(original)
+    local pages = dialog.pf_pages
+    pages[#pages + 1] = {
+        panel = panel, save = save, original = original, shown = panel:GetValues()
+    }
+end
+
+-- Compare the controls to themselves. A float32 slider can round a value simply
+-- by displaying it. Preserve the exact source for untouched fields on that page.
+local function changes(panel, shown, original)
+    local values = panel:GetValues()
+    if not shown then return values end
+    local dirty = false
+    for key, initial in pairs(shown) do
+        if values[key] ~= initial then
+            dirty = true
+        elseif original and original[key] ~= nil then
+            values[key] = original[key]
+        end
+    end
+    for key in pairs(values) do
+        if shown[key] == nil then dirty = true end
+    end
+    if dirty then return values end
+end
+
+function alife_changes(dialog)
+    if dialog.dlg_alife then return changes(dialog.dlg_alife, dialog.pf_alife_initial) end
+end
+
+function begin_preview(dialog)
+    local initial = dialog and dialog.pf_native_initial
+    -- cfg_load looks up the file in the engine VFS. cfg_save registers the
+    -- scratch file there, while a file created only with io.open is invisible.
+    local current = capture_config(PREVIEW)
+    if not current then
+        finish_preview()
+        return false
+    end
+    if not initial or current == initial then return true end
+    local path = app_path(PREVIEW .. ".ltx")
+    local file = io.open(path, "wb")
+    if not file then
+        finish_preview()
+        return false
+    end
+    local wrote = file:write(initial)
+    local closed = file:close()
+    if wrote and closed then return true end
+    os.remove(path)
+    return false
 end
 
 function finish_preview()
@@ -58,13 +121,15 @@ function save(dialog)
     local batch = pf_settings_write.new()
     if not pf_video_settings.save_shadow(dialog, batch) then return false end
     local previous
-    if dialog.dlg_alife then
+    local population = alife_changes(dialog)
+    if population then
         previous = pf_pa_options.get()
-        local ok, why = pf_pa_options.save(dialog.dlg_alife:GetValues(), batch)
+        local ok, why = pf_pa_options.save(population, batch)
         if not ok then return false, dialog.dlg_alife:ValidationText(why) end
     end
 
-    if not pf_copyright_music.set_pack(dialog.dlg_sound:GetMusicPackValue(), batch) then return false end
+    local pack = dialog.dlg_sound:GetMusicPackValue()
+    if pack ~= pf_copyright_music.get_pack() and not pf_copyright_music.set_pack(pack, batch) then return false end
     if dialog.dlg_mod_options and not dialog.dlg_mod_options:SaveValues(batch) then return false end
 
     local gameplay = dialog.dlg_gameplay
@@ -74,10 +139,19 @@ function save(dialog)
     end
     if dialog.dlg_interiors and not dialog.dlg_interiors:SaveFlickerValue(batch) then return false end
 
-    local config = capture_config(DRAFT)
-    os.remove(app_path(DRAFT .. ".ltx"))
-    if not config or not batch:add(config_path(), config) then return false end
-    if not batch:commit() then return false end
+    for _, page in ipairs(dialog.pf_pages or {}) do
+        local values = changes(page.panel, page.shown, page.original)
+        if values then
+            local ok, why = page.save(values, batch)
+            if not ok then return false, why and game.translate_string(why) end
+        end
+    end
+
+    local config = draft_bytes()
+    if not config then return false end
+    if config ~= dialog.pf_native_initial and not batch:add(config_path(), config) then return false end
+    local ok, reason = batch:commit()
+    if not ok then return false, reason and game.translate_string(reason) end
 
     if previous and db.actor and alife() then
         local applied = pf_pa_options.get()

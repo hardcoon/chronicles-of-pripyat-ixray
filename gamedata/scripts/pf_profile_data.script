@@ -1,0 +1,199 @@
+-- Raw client data, separate from the option serializer. Use the same names
+-- for all consumers, including modules loaded before the options dialog.
+local groups = {
+    ["pf_player_stats.log"] = "statistics",
+    ["pf_player_stats_blacklist.cfg"] = "statistics",
+    ["pf_tv_playlist.ltx"] = "playlists",
+    ["pf_tv_playlist.ltx.prev"] = "playlists",
+    ["pf_st_watch_pose.ltx"] = "editor",
+    ["pf_video_defaults_v1.setting"] = "system",
+    ["pf_new_game_mode.request"] = "system",
+    ["pf_echo_hijack_debug.setting"] = "debug",
+    ["pf_travel_auto_pass.setting"] = "legacy",
+    ["pf_nocturne_check.log"] = "legacy"
+}
+local state = {paths={}, errors={}}
+local impl = {}
+local playlist = "pf_tv_playlist.ltx"
+
+function impl.filesystem()
+    if not state.fs then state.fs = rawget(_G, "lfs") or require("lfs") end
+    return state.fs
+end
+
+function impl.group(name)
+    if name:match("^pf_nocturne_%d+%-%d+%.stock$") then return "nocturne" end
+    return groups[name]
+end
+
+function impl.directory(group)
+    local fs = impl.filesystem()
+    local root = getFS():update_path("$app_data_root$", "pf_data")
+    local dir = root .. "\\" .. group
+    for _, folder in ipairs({root,dir}) do
+        if fs.attributes(folder, "mode") ~= "directory" then
+            local ok, why = fs.mkdir(folder)
+            if not ok then return nil, why end
+        end
+    end
+    return dir .. "\\"
+end
+
+-- Check absence explicitly. A locked/unreadable file must not become a
+-- missing ledger, a new empty playlist or an unapplied video marker.
+function impl.exists(path)
+    local file, why, code = io.open(path, "rb")
+    if file then file:close(); return true end
+    if code == 2 and not impl.filesystem().attributes(path, "mode") then return false end
+    return nil, why
+end
+
+-- Copy or compare in bounded chunks, including zero-length files. Do not
+-- accept an I/O failure as EOF. The caller reopens the staged copy to verify.
+function impl.transfer(source, target, copying)
+    local input, why = io.open(source, "rb")
+    if not input then return false, why end
+    local output, err = io.open(target, copying and "wb" or "rb")
+    if not output then input:close(); return false, err end
+    local remaining = input:seek("end")
+    local ok = remaining and input:seek("set", 0)
+    if not copying then
+        ok = ok and output:seek("end") == remaining and output:seek("set", 0)
+    end
+    while ok and remaining > 0 do
+        local n = math.min(remaining, 65536)
+        local bytes = input:read(n)
+        ok = bytes and #bytes == n
+        if ok then
+            if copying then ok = output:write(bytes)
+            else ok = output:read(n) == bytes end
+        end
+        remaining = remaining - n
+    end
+    local closed = output:close()
+    if input:close() and closed and ok then return true end
+    return false, "different contents or I/O error"
+end
+
+function impl.install(source, target)
+    local exists, why = impl.exists(target)
+    if exists == nil then return false, why end
+    -- An interrupted migration can have installed an exact copy already.
+    -- Never overwrite either variant when two campaigns have diverged.
+    if exists then return impl.transfer(source, target, false) end
+    -- Do not truncate files left by another process or an interrupted write.
+    local temp = target .. ".migrating"
+    if impl.exists(temp) ~= false then
+        temp = temp .. "." .. tostring(os.time())
+        if impl.exists(temp) ~= false then return false, "migration file in use" end
+    end
+    local ok, err = impl.transfer(source, temp, true)
+    if ok then ok, err = impl.transfer(source, temp, false) end
+    if ok then ok, err = os.rename(temp, target) end
+    if not ok then os.remove(temp); return false, err end
+    return true
+end
+
+function impl.stage(name, group, eager, pending)
+    local old = getFS():update_path("$app_data_root$", name)
+    local exists, err = impl.exists(old)
+    if exists == nil then return false, err end
+    if not exists and eager then return true end
+    local item = {name=name}
+    if exists then
+        local dir, why = impl.directory("legacy")
+        if not dir then return false, why end
+        item.old, item.archive = old, dir .. name
+        local occupied, why = impl.exists(item.archive)
+        if occupied ~= false then return false, why or "archive already exists" end
+    end
+    if group ~= "legacy" then
+        local dir, why = impl.directory(group)
+        if not dir then return false, why end
+        item.path = dir .. name
+        if exists then
+            local ok, reason = impl.install(old, item.path)
+            if not ok then return false, reason end
+        else
+            local present, reason = impl.exists(item.path)
+            if present == nil then return false, reason end
+        end
+    end
+    pending[#pending+1] = item
+    return true
+end
+
+function impl.move(name, group, eager)
+    local pending = {}
+    local names = group == "playlists" and {playlist,playlist..".prev"} or {name}
+    -- Both playlist files must validate before either original is retired.
+    -- If interrupted halfway through, an installed copy is reused on retry.
+    for _, file in ipairs(names) do
+        local ok, why = impl.stage(file, group, eager, pending)
+        if not ok then return false, file .. " (" .. tostring(why) .. ")" end
+    end
+    for _, item in ipairs(pending) do
+        if item.old then
+            local ok, why = os.rename(item.old, item.archive)
+            if not ok then return false, tostring(why) end
+        end
+    end
+    for _, item in ipairs(pending) do state.paths[item.name] = item.path end
+    return true
+end
+
+function impl.resolve(name, eager)
+    if state.paths[name] or state.errors[name] then return state.paths[name], state.errors[name] end
+    local group = impl.group(name)
+    if not group then return nil, "unknown data file" end
+    local ok, reason = impl.move(name, group, eager)
+    if not ok then
+        printf("! [PF DATA] Migration blocked: %s", reason)
+        state.errors[name] = reason
+        if group == "playlists" then
+            state.errors[playlist], state.errors[playlist..".prev"] = reason, reason
+        end
+    end
+    return state.paths[name], reason
+end
+
+function path(name)
+    return impl.resolve(name)
+end
+
+function impl.stock_names()
+    local names = {}
+    local fs = getFS()
+    if fs.file_list_open_ex then
+        -- Avoid lfs.dir on the engine's Win64 build (truncated find handles).
+        local files = fs:file_list_open_ex("$app_data_root$", FS.FS_ListFiles + FS.FS_RootOnly, "pf_nocturne_*.stock")
+        for i = 0, files:Size() - 1 do
+            local name = files:GetAt(i):NameFull()
+            if impl.group(name) == "nocturne" then names[#names+1] = name end
+        end
+    else
+        for name in impl.filesystem().dir(fs:update_path("$app_data_root$", "")) do
+            if impl.group(name) == "nocturne" then names[#names+1] = name end
+        end
+    end
+    return names
+end
+
+function migrate()
+    if state.done then return not state.failure, state.failure end
+    local ok, names = pcall(impl.stock_names)
+    if not ok then
+        state.failure = "cannot list Nocturne journals: " .. tostring(names)
+        printf("! [PF DATA] %s", state.failure)
+        names = {}
+    end
+    for name in pairs(groups) do
+        if name ~= playlist..".prev" then names[#names+1] = name end
+    end
+    for _, name in ipairs(names) do
+        local _, why = impl.resolve(name, true)
+        state.failure = state.failure or why
+    end
+    state.done = true
+    return not state.failure, state.failure
+end

@@ -36,7 +36,6 @@ void pf_nes_destroy(pf_nes_context*);
 uint32_t pf_nes_last_error(char*, uint32_t);
 uint64_t __stdcall GetTickCount64(void);
 int __stdcall MultiByteToWideChar(unsigned int, unsigned long, const char*, int, wchar_t*, int);
-int __stdcall MoveFileExW(const wchar_t*, const wchar_t*, unsigned long);
 ]]
 local function detail()
     local buffer = ffi.new("char[1024]")
@@ -57,13 +56,11 @@ local function wide_path(path)
     assert(ffi.C.MultiByteToWideChar(0, 0, path, -1, buffer, n) == n, "Cannot convert NES path")
     return buffer
 end
-local function volume_path()
-    return getFS():update_path("$app_data_root$", "pf_nes_volume.cfg")
-end
+local profile_key = "pf_nes_volume.cfg"
 function load_volume()
     -- A frontend preference, not a cartridge/world-save field. Missing or
     -- invalid settings use a quieter default; never execute configuration text.
-    local file=io.open(volume_path(),"rb")
+    local file=pf_profile.open(profile_key)
     if not file then return 50 end
     local text=file:read(64); file:close()
     local percent=text and tonumber(text:match("^volume=(%d+)%s*$"))
@@ -73,16 +70,8 @@ function save_volume(percent)
     if type(percent)~="number" or percent~=percent or percent<0 or percent>100 or percent%1~=0 then
         return false,"Invalid NES volume"
     end
-    local path=volume_path(); local temp=path..".tmp"
-    local file,reason=io.open(temp,"wb")
-    if not file then return false,reason end
-    local written=file:write(string.format("volume=%d\n",percent))
-    local flushed=file:flush(); local closed=file:close()
-    if not written or not flushed or not closed then return false,"Cannot write NES volume preference" end
-    -- Flush the temporary file before an atomic replace. Never truncate the
-    -- previous preference and never touch .pfnes/.levels or Stalker's settings.
-    if ffi.C.MoveFileExW(wide_path(temp),wide_path(path),9)==0 then
-        return false,"Cannot atomically replace NES volume preference"
+    if not pf_profile.put(nil, profile_key, string.format("volume=%d\n",percent)) then
+        return false,"Cannot save NES volume"
     end
     return true
 end

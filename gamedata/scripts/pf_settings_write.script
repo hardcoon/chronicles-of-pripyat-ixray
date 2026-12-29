@@ -21,12 +21,23 @@ local function prepare(entry)
     if has_original == nil then return false, why end
     entry.has_original = has_original
 
+    local deferred = type(entry.content) == "function"
+    local bytes = entry.content
+    if deferred then bytes = entry.content() end
+    if type(bytes) ~= "string" then return false, "invalid staged settings" end
     local file, why = io.open(entry.temp, "wb")
     if not file then return false, why end
     entry.staged = true
-    local written, write_error = file:write(entry.content)
+    local written, write_error = file:write(bytes)
     local closed, close_error = file:close()
     if not written or not closed then return false, write_error or close_error end
+    if deferred then
+        local check, why = io.open(entry.temp, "rb")
+        if not check then return false, why end
+        local actual = check:read("*a")
+        check:close()
+        if actual ~= bytes then return false, "profile verification failed" end
+    end
     return true
 end
 
@@ -88,15 +99,32 @@ function Batch:add(path, content, callback)
     return true
 end
 
+-- At most one fallible external write, after installation and before any
+-- callback. It must restore its own resource on failure (Winter ice).
+function Batch:set_final_write(write, error_key)
+    if self.final_write then return false end
+    self.final_write, self.final_error = write, error_key
+    return true
+end
+
 function Batch:commit()
     for _, step in ipairs({prepare, install}) do
         for _, entry in ipairs(self.entries) do
-            local ok, why = step(entry)
-            if not ok then
+            local ran, ok, why = pcall(step, entry)
+            if not ran or not ok then
+                if not ran then why = ok end
                 printf("! [PF SETTINGS] Cannot save %s (%s)", entry.path, tostring(why))
                 rollback(self.entries)
                 return false
             end
+        end
+    end
+    if self.final_write then
+        local ok, written = pcall(self.final_write)
+        if not ok or not written then
+            printf("! [PF SETTINGS] Cannot complete %s (%s)", self.final_error, tostring(written))
+            rollback(self.entries)
+            return false, self.final_error
         end
     end
     for _, entry in ipairs(self.entries) do

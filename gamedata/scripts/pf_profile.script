@@ -1,0 +1,260 @@
+-- Installation-local preferences. Adapters keep the existing option validators,
+-- units and defaults. A missing section is distinct from an explicitly empty one.
+local options, graphics = "pf_options.ltx", "pf_graphics.ltx"
+local files = {
+    ["pf_city_horrors.setting"] = {options,"gameplay",{"city_horrors"}},
+    ["pf_disable_green_stash_spawning.setting"] = {options,"gameplay",{"disable_green_stash_spawning"}},
+    ["pf_spawn_discoverable_vehicles.setting"] = {options,"gameplay",{"spawn_discoverable_vehicles"}},
+    ["pf_sleep_timelapse.setting"] = {options,"gameplay",{"sleep_timelapse"}},
+    ["pf_disable_minimap.setting"] = {options,"interface",{"disable_minimap"}},
+    ["pf_developer_access.setting"] = {options,"developer",{"access"}},
+    ["pf_travel.setting"] = {options,"travel",{"enabled"}},
+    ["pf_travel_events.setting"] = {options,"travel_ignore"},
+    ["pf_pa_options.setting"] = {options,"pseudo_alife"},
+    ["pf_player_stats_filters.cfg"] = {options,"stats_filters"},
+    ["pf_st_watch.setting"] = {options,"watch"},
+    ["pf_furniture_editor_keys.ltx"] = {options,"pf_runtime_editor_controls"},
+    ["pf_furniture_emission_flicker.setting"] = {options,"furniture",{"emission_flicker"}},
+    ["pf_hf_light_schedule.setting"] = {options,"lamp_schedule",
+        {"on","off","active","on_1","off_1","on_2","off_2","on_3","off_3"}},
+    ["pf_table_style.setting"] = {options,"board_games",{"design","color","side","roll","rug"}},
+    ["pf_nes_volume.cfg"] = {options,"nes"},
+    ["pf_sss.setting"] = {graphics,"sss"},
+    ["pf_sun_intensity.setting"] = {graphics,"lighting",{"sun_intensity"}},
+    ["pf_indoor_light.setting"] = {graphics,"lighting",{"indoor_light"}},
+    ["pf_insects.setting"] = {graphics,"environment",{"insects"}}
+}
+local cache, initialized = {}, false
+local function path(name)
+    return getFS():update_path("$app_data_root$",name)
+end
+
+local function read_bytes(file)
+    local f, why, code = io.open(file,"rb")
+    if not f then
+        if code == 2 then return nil end
+        return nil,why
+    end
+    local text = f:read("*a")
+    f:close()
+    if not text then return nil,"cannot read " .. file end
+    return text
+end
+
+local function lines(text)
+    text = text:gsub("\r\n","\n")
+    if text:sub(-1) ~= "\n" then text = text .. "\n" end
+    return text:gmatch("([^\n]*)\n")
+end
+
+local function sorted(t)
+    local keys = {}
+    for k in pairs(t) do keys[#keys+1]=k end
+    table.sort(keys)
+    return keys
+end
+
+local function render(profile)
+    local out = {}
+    for _,section in ipairs(sorted(profile)) do
+        out[#out+1] = "[" .. section .. "]"
+        local values = profile[section]
+        for _,k in ipairs(sorted(values)) do out[#out+1] = k .. "=" .. values[k] end
+        out[#out+1] = ""
+    end
+    return table.concat(out,"\n")
+end
+
+local function load_profile(name)
+    local file = path(name)
+    local text,why = read_bytes(file)
+    if why then return nil,why end
+    -- A process could have stopped between the two renames in Batch:commit.
+    local previous,err = read_bytes(file .. ".pfopt.prev")
+    if err then return nil,err end
+    if previous and not text then
+        local ok,reason = os.rename(file .. ".pfopt.prev",file)
+        if not ok then return nil,reason end
+        text = previous
+    end
+    local profile, section = {},nil
+    if not text then return profile end
+    for line in lines(text) do
+        if not line:match("^%s*$") and not line:match("^%s*;") then
+            local title = line:match("^%s*%[([%w_%.%-]+)%]%s*$")
+            if title and not profile[title] then
+                section = {}
+                profile[title] = section
+            else
+                local k,v = line:match("^%s*([%w_%.%-]+)%s*=%s*(.-)%s*$")
+                if not section or not k or section[k] then return nil,"invalid section/key in "..name end
+                section[k] = v
+            end
+        end
+    end
+    if not next(profile) then return nil,"empty profile "..name end
+    return profile
+end
+
+-- Convert positional legacy lines to named fields. Blank times are meaningful.
+local function merge(profile,spec,text,import,reset_keys)
+    local name,keys = spec[2],spec[3]
+    local row = profile[name] or {}
+    if import and profile[name] and (not keys or row[keys[1]] ~= nil) then return false end
+    local iter = lines(text)
+    if keys then
+        for _,k in ipairs(keys) do
+            local v = iter()
+            row[k] = v and v:match("^%s*(.-)%s*$")
+        end
+        if row[keys[1]] == nil then return false end
+    else
+        if name == "stats_filters" then
+            local version = (iter() or ""):match("^PF_STATS_FILTERS_([23])$")
+            if not version then return false end
+            row.version = version
+        elseif reset_keys then
+            -- Clear only known overrides. Other versions may have additional bindings.
+            for _,key in ipairs(reset_keys) do row[key] = nil end
+        end
+        for line in iter do
+            local key,value = line:match("^%s*([%w_%.%-]+)%s*=%s*(.-)%s*$")
+            if key then row[key]=value end
+        end
+        if not next(row) and name ~= "pf_runtime_editor_controls" then return false end
+    end
+    profile[name] = row
+    return true
+end
+
+local function export(profile,spec)
+    local name,keys = spec[2],spec[3]
+    local row = profile and profile[name]
+    if not row then return end
+    local out = {}
+    if keys then
+        if row[keys[1]] == nil then return end
+        local n = #keys
+        while n > 1 and row[keys[n]] == nil do n=n-1 end
+        for i=1,n do out[i]=row[keys[i]] or "" end
+    else
+        if name == "stats_filters" then out[1]="PF_STATS_FILTERS_" .. (row.version or "3") end
+        if name == "pf_runtime_editor_controls" then out[1]="["..name.."]" end
+        for _,k in ipairs(sorted(row)) do
+            if name ~= "stats_filters" or k ~= "version" then out[#out+1]=k.."="..row[k] end
+        end
+    end
+    return table.concat(out,"\n").."\n"
+end
+
+local function archive(sources)
+    if not next(sources) then return true end
+    local fs = rawget(_G,"lfs") or require("lfs")
+    for _,name in ipairs({"pf_data","pf_data\\legacy"}) do
+        if fs.attributes(path(name),"mode") ~= "directory" and not fs.mkdir(path(name)) then
+            return false,"cannot create "..name
+        end
+    end
+    for file,original in pairs(sources) do
+        local src,dst=path(file),path("pf_data\\legacy\\"..file)
+        if not fs.attributes(dst,"mode") and read_bytes(src)==original then
+            local ok,err=os.rename(src,dst)
+            if not ok then return false,err end
+        end
+    end
+    return true
+end
+
+function migrate()
+    if initialized then return true end
+    local batch, sources, pending = pf_settings_write.new(),{},{}
+    for _,name in ipairs({options,graphics}) do
+        local profile,why=load_profile(name)
+        if not profile then return false,why end
+        pending[name]=profile
+        local changed=false
+        for filename,spec in pairs(files) do
+            if spec[1]==name then
+                local source=filename
+                local text,err=read_bytes(path(source))
+                if not text and not err and (spec[2]=="sss" or spec[2]=="pseudo_alife") then
+                    source=filename..".previous"
+                    text,err=read_bytes(path(source))
+                end
+                if err then return false,err end
+                if text and merge(profile,spec,text,true) then
+                    sources[source]=text
+                    changed=true
+                end
+            end
+        end
+        if changed then
+            if not batch:add(path(name),function() return render(profile) end) then return false,name end
+        end
+    end
+    if not batch:commit() then return false,"could not save merged profiles" end
+    if next(sources) then
+        for name,profile in pairs(pending) do
+            local persisted,why=load_profile(name)
+            if not persisted or render(persisted)~=render(profile) then return false,why or name end
+        end
+    end
+    cache,initialized=pending,true
+    return archive(sources)
+end
+
+-- Expose just one section to an existing reader. No temporary file or Lua evaluation.
+local Reader = {}
+Reader.__index = Reader
+function Reader:close() self.at=#self.text+1;return true end
+function Reader:lines() return function() return self:read("*l") end end
+function Reader:read(fmt)
+    local text,at=self.text,self.at
+    if fmt=="*a" then self:close();return text:sub(at) end
+    if at>#text then return nil end
+    if type(fmt)=="number" then
+        self.at=at+fmt
+        return text:sub(at,self.at-1)
+    end
+    local e=text:find("\n",at,true) or (#text+1)
+    self.at=e+1
+    local value=text:sub(at,e-1)
+    if fmt=="*n" then return tonumber(value) end
+    return value
+end
+
+function open(filename)
+    local spec=assert(files[filename],filename)
+    if not initialized then migrate() end
+    local profile=cache[spec[1]] or load_profile(spec[1])
+    local text=export(profile,spec)
+    if text then return setmetatable({text=text,at=1},Reader) end
+    return io.open(path(filename),"r")
+end
+
+function put(batch,filename,text,callback,reset_keys)
+    local spec=assert(files[filename],filename)
+    if not initialized and not migrate() then return false end
+    local name=spec[1]
+    local tx=batch or pf_settings_write.new()
+    tx.profiles=tx.profiles or {}
+    local draft=tx.profiles[name]
+    if not draft then
+        draft=load_profile(name)
+        if not draft then return false end
+        tx.profiles[name]=draft
+        if not tx:add(path(name),function() return render(draft) end,
+            function() cache[name]=draft end) then return false end
+    end
+    if not merge(draft,spec,text,false,reset_keys) then return false end
+    if callback then pf_settings_write.after_save(tx,callback) end
+    if batch then return true end
+    return tx:commit()
+end
+
+function _G.pf_profile_initialize()
+    local ok,err=migrate()
+    if not ok then printf("! [PF SETTINGS] Migration deferred: %s",tostring(err)) end
+    local moved,reason=pf_profile_data.migrate()
+    if not moved then printf("! [PF SETTINGS] Data migration deferred: %s",tostring(reason)) end
+end

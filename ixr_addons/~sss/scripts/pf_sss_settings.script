@@ -369,13 +369,11 @@ function impl.normalize(values)
     result.water_ice=false;result.grass_anomalies=false
     return result
 end
-function impl.path(suffix)
-    return getFS():update_path("$app_data_root$", "pf_sss.setting" .. (suffix or ""))
-end
+local SETTING_FILE = "pf_sss.setting"
 function get()
     if not state.values then
         local values = defaults()
-        local file = io.open(impl.path(), "rb")
+        local file = pf_profile.open(SETTING_FILE)
         if file then
             local stored = {}
             for line in file:lines() do
@@ -470,35 +468,25 @@ function apply(values)
     if printf then printf("[SSS] applied master=%s AO=%s SSR=%s puddles=%s water=%s IL=%s",tostring(values.enabled),tostring(values.ao_enabled),tostring(values.ssr_enabled),tostring(values.puddles_enabled),tostring(values.water_enabled),tostring(values.il_enabled)) end
     return true
 end
-function save(values)
+function save(values, batch)
     local valid, why = validate(values)
     if not valid then return false,why end
     if not available() then return false,"pf_sss_unavailable" end
     values=impl.normalize(values)
     local lines = {"settings_version=12"}
     for _, item in ipairs(schema) do lines[#lines+1] = item.key .. "=" .. tostring(values[item.key]) end
-    local target,temp,previous = impl.path(),impl.path(".tmp"),impl.path(".previous")
-    local file = io.open(temp,"wb")
-    if not file then return false,"pf_sss_write_error" end
-    local written = file:write(table.concat(lines,"\n") .. "\n")
-    local closed = file:close()
-    if not written or not closed then os.remove(temp); return false,"pf_sss_write_error" end
-    local old = io.open(target,"rb")
-    if old then
-        old:close(); os.remove(previous)
-        if not os.rename(target,previous) then os.remove(temp);return false,"pf_sss_write_error" end
-    end
-    if not os.rename(temp,target) then
-        if old then os.rename(previous,target) end
-        os.remove(temp); return false,"pf_sss_write_error"
-    end
-    if old then os.remove(previous) end
-    state.values = impl.copy(values)
-    state.profile_update_pending = false
-    return apply(state.values)
+    local applied, reason
+    local saved = pf_profile.put(batch, SETTING_FILE, table.concat(lines,"\n").."\n", function()
+        state.values = impl.copy(values)
+        state.profile_update_pending = false
+        applied, reason = apply(state.values)
+    end)
+    if not saved then return false,"pf_sss_write_error" end
+    if not batch and not applied then return false, reason end
+    return true
 end
 
--- Puddle switch acts immediately; numeric controls are drafts until Apply.
+-- Direct callers can still change puddles immediately outside the options dialog.
 function set_enabled(enabled)
     local values=get();values.puddles_enabled=enabled==true
     return save(values)

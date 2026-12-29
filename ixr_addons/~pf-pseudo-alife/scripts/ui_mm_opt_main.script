@@ -144,6 +144,7 @@ function options_dialog:InitControls()
 end
 
 function options_dialog:SetCurrentValues()
+    pf_options_apply.begin_edit(self)
 	local opt = COptionsManager()
 
 	pf_video_settings.set_current_preset(self)
@@ -174,7 +175,10 @@ function options_dialog:SetCurrentValues()
 	self.dlg_gameplay:SetDeveloperAccessValue()
 
     self.dlg_alife:SetValues(pf_pa_options.get(),pf_pa_options.population_defaults())
-    if self.dlg_sss then self.dlg_sss:SetValues(pf_sss_settings.get()) end
+    self.pf_alife_initial = self.dlg_alife:GetValues()
+    if self.dlg_sss then
+        pf_options_apply.register_page(self, self.dlg_sss, pf_sss_settings.get(), pf_sss_settings.save)
+    end
 	self:UpdateDependControls()
 end
 
@@ -243,7 +247,7 @@ function options_dialog:InitCallBacks()
             end,self)
         end
         -- CUICheckButton sends BUTTON_CLICKED after changing its checked state.
-        self:AddCallback("sss_puddles", ui_events.BUTTON_CLICKED, self.OnSSSPuddles, self)
+        self:AddCallback("sss_puddles", ui_events.BUTTON_CLICKED, self.OnSSSDependent, self)
         for _,key in ipairs({"footsteps_enabled","wind_enabled","grass_wind_enabled","grass_enabled"}) do
             self:AddCallback("sss_"..key,ui_events.BUTTON_CLICKED,self.OnSSSDependent,self)
         end
@@ -312,18 +316,6 @@ end
 function options_dialog:OnSSSDependent()
     self.dlg_sss:UpdateEnabled()
 end
-function options_dialog:OnSSSPuddles()
-    local enabled = self.dlg_sss.controls.puddles_enabled:GetCheck() == true
-    local saved, why = pf_sss_settings.set_enabled(enabled)
-    self:UpdateDependControls()
-    if not saved then
-        self.dlg_sss.controls.puddles_enabled:SetCheck(pf_sss_settings.get().puddles_enabled)
-        self.message_box:InitMessageBox("message_box_ok")
-        self.message_box:SetText(game.translate_string(why))
-        self.message_box:ShowDialog(true)
-    end
-    self.dlg_sss:UpdateEnabled()
-end
 
 function options_dialog:OnAlifeDefaults()
     self.dlg_alife:SetPopulation(pf_pa_options.population_defaults())
@@ -340,31 +332,18 @@ end
 
 function options_dialog:OnBtnAccept()
     pf_video_settings.update_preset(self)
-    -- SSS page applies only its own drafts: no cfg_save, native resets or ALIFE saves.
-    if self.dlg_sss and self.tab:GetActiveId() == "sss" then
-        local saved, why = pf_sss_settings.save(self.dlg_sss:GetValues())
-        if not saved then
+    local values = pf_options_apply.alife_changes(self)
+    if values then
+        local valid, why = pf_pa_options.validate(values)
+        if not valid then
             self.message_box:InitMessageBox("message_box_ok")
-            self.message_box:SetText(game.translate_string(why))
+            self.message_box:SetText(self.dlg_alife:ValidationText(why))
             self.message_box:ShowDialog(true)
             return
         end
-        pf_video_settings.rollback_preset(self)
-        self.owner:ShowDialog(true)
-        self:HideDialog()
-        self.owner:Show(true)
-        return
     end
 
-    local valid, why = pf_pa_options.validate(self.dlg_alife:GetValues())
-    if not valid then
-        self.message_box:InitMessageBox("message_box_ok")
-        self.message_box:SetText(self.dlg_alife:ValidationText(why))
-        self.message_box:ShowDialog(true)
-        return
-    end
-
-    if not pf_options_apply.begin_preview() then
+    if not pf_options_apply.begin_preview(self) then
         pf_options_apply.show_error(self)
         return
     end
@@ -399,6 +378,8 @@ function options_dialog:OnBtnCancel()
 	opt:UndoGroup			("mm_opt_video_adv")
 	opt:UndoGroup("mm_opt_video_quality")
 	opt:UndoGroup			("mm_opt_sound")
+    opt:UndoGroup("mm_opt_controls")
+    opt:UndoGroup("key_binding")
     opt:UndoGroup("mm_opt_gameplay")
     pf_video_settings.rollback_preset(self)
 	opt:OptionsPostAccept	()
