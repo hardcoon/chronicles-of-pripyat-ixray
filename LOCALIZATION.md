@@ -1,5 +1,24 @@
 # Журнал локализации игровых файлов
 
+## 2026.12.30-dev.161
+
+<details>
+<summary>Файлы локализации — 2026.12.30-dev.161</summary>
+
+Частота выбросов. Добавлено 9 файлов, изменённых и удалённых файлов нет.
+
+- A `gamedata/configs/text/chs/st_pf_emission_interval.xml`
+- A `gamedata/configs/text/cze/st_pf_emission_interval.xml`
+- A `gamedata/configs/text/eng/st_pf_emission_interval.xml`
+- A `gamedata/configs/text/fra/st_pf_emission_interval.xml`
+- A `gamedata/configs/text/ger/st_pf_emission_interval.xml`
+- A `gamedata/configs/text/ita/st_pf_emission_interval.xml`
+- A `gamedata/configs/text/pol/st_pf_emission_interval.xml`
+- A `gamedata/configs/text/rus/st_pf_emission_interval.xml`
+- A `gamedata/configs/text/spa/st_pf_emission_interval.xml`
+
+</details>
+
 ## 2026.12.29-dev.160
 
 <details>
