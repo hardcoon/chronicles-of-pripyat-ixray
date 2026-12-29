@@ -308,7 +308,31 @@ class "CSurgeManager"
 function CSurgeManager:__init()
 end
 
-function CSurgeManager:initialize()
+-- Only an overridden cycle needs extra state. Keep its original roll so
+-- returning to normal restores the same deadline, including after a reload.
+-- The client preference always wins. The binder still writes one u32 delay.
+function CSurgeManager:schedule_emission(roll)
+	local root = alife_storage_manager.get_state()
+	local cycle = root.pf_emission_cycle
+	local period = pf_emission_interval.hours() * 3600
+	self.pf_interval_revision = pf_emission_interval.revision
+	if not roll and period == (cycle and cycle.period or 0) then
+		return -- Keep the saved delay, including any deferral due to sleep.
+	end
+
+	local normal = roll or (cycle and cycle.normal) or self._delta
+	root.pf_emission_cycle = period > 0 and {normal = normal, period = period} or nil
+	self._delta = period > 0 and period or normal
+	if not roll then
+		-- Never count missed emissions or grant artifacts for changing a setting.
+		local now = game.get_game_time()
+		if now:diffSec(self.last_surge_time) >= self._delta then
+			self.last_surge_time = now
+		end
+	end
+end
+
+function CSurgeManager:initialize(loading)
 	self.ini = ini_file("misc\\surge_manager.ltx")
 
 	self.levels_respawn = {zaton = false, jupiter = false, pripyat = false}
@@ -327,7 +351,10 @@ function CSurgeManager:initialize()
 	self.surge_time = 206
 	self.inited_time = game.CTime()
 	self.last_surge_time = game.get_game_time()
-	self._delta = math.random(START_MIN_SURGE_TIME, START_MAX_SURGE_TIME) -- global minutes, время между выбросами
+	self.pf_interval_revision = nil
+	if not loading then
+		self:schedule_emission(math.random(START_MIN_SURGE_TIME, START_MAX_SURGE_TIME))
+	end
 
 	self.count = 0
 	self.covers = {}
@@ -412,6 +439,10 @@ function CSurgeManager:update()
 		return
 	end
 	if not(self.started) then
+		-- Reconcile once after loading or a successful Apply, never mid-emission.
+		if self.pf_interval_revision ~= pf_emission_interval.revision then
+			self:schedule_emission()
+		end
 		local g_time = game.get_game_time()
 		if(self.time_forwarded) then
 			log("--->delta="..tostring(self._delta))
@@ -611,7 +642,7 @@ function CSurgeManager:skip_surge()
 	self.started 			= false
 	self.finished 			= true
 	self.levels_respawn 	= {zaton = true, jupiter = true, pripyat = true}
-	self._delta 			= math.random(MIN_SURGE_TIME, MAX_SURGE_TIME)
+	self:schedule_emission(math.random(MIN_SURGE_TIME, MAX_SURGE_TIME))
 	self.surge_message 		= ""
 	self.surge_task_sect 	= ""
 	self.task_given 		= false
@@ -635,7 +666,7 @@ function CSurgeManager:end_surge(manual)
 	self.finished 			= true
 	self.levels_respawn 	= {zaton = true, jupiter = true, pripyat = true}
 	self.last_surge_time 	= game.get_game_time()
-	self._delta 			= math.random(MIN_SURGE_TIME, MAX_SURGE_TIME)
+	self:schedule_emission(math.random(MIN_SURGE_TIME, MAX_SURGE_TIME))
 	self.surge_message 		= ""
 	self.surge_task_sect 	= ""
 	self.task_given 		= false
@@ -970,7 +1001,7 @@ end
 
 function CSurgeManager:load(packet)
 	set_save_marker(packet, "load", false, "SurgeHide")
-	self:initialize()
+	self:initialize(true)
 	self.finished = packet:r_bool()
 	self.started = packet:r_bool()
 	self.last_surge_time = utils.r_CTime(packet)
