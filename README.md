@@ -1,6 +1,10 @@
 # Исходники движка Chronicles of Pripyat
 
-Снимок исходников **IX-Ray Modified [eng-346]** для игрового обновления **2026.12.29-dev.158**.
+Снимок исходников **IX-Ray Modified [eng-385]** для игрового обновления **2026.12.31-dev.162**.
+
+При открытии рюкзака игрока движок размещает записки с флагом `inv_sort_last` после остальных предметов. Размер записок остаётся 2×1. Перетаскивание и добавление вещей в открытом рюкзаке не вызывают пересортировку.
+
+Для dev.160 и dev.161 использовался [eng-357](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/02aa4019354752360849b0e89c85c13ed5c95933), для dev.159 — [eng-350](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/526e44dbe3b24d13741fd3f1d71ba5ca08e9b146), для dev.158 — [eng-346](https://github.com/hardcoon/chronicles-of-pripyat-ixray/tree/8cfb6a93d60ea86d8b44f69731aeacf39a8f7e35).
 
 В eng-334–346 оптимизирована отрисовка статических объектов, деревьев и дальних зданий в R4. Часть переходов удалённых отрядов A-Life в активное состояние распределена между кадрами.
 
