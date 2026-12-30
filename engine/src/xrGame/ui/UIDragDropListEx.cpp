@@ -467,6 +467,38 @@ void CUIDragDropListEx::SetItem(CUICellItem* itm) //auto
 	SetItem						(itm,dest_cell_pos);
 }
 
+// COP_ENGINE_PATCH: COP-ENG-385 - when building the actor bag, do not
+// backfill holes above the last occupied cell (including multi-row items).
+void CUIDragDropListEx::SetItemAtEnd(CUICellItem* itm)
+{
+	xrCriticalSectionGuard guard(m_container->csUi);
+	const int columns = CellsCapacity().x;
+	const Ivector2 size = itm->GetGridSize();
+	if (!IsAutoGrow() || GetVerticalPlacement() || columns <= 0 || size.x > columns)
+	{
+		SetItem(itm);
+		return;
+	}
+	if (m_container->AddSimilar(itm))
+		return;
+
+	auto& cells = m_container->m_cells;
+	int end = static_cast<int>(cells.size());
+	while (end > 0 && cells[end - 1].Empty())
+		--end;
+
+	Ivector2 pos;
+	pos.set(end % columns, end / columns);
+	if (pos.x + size.x > columns)
+	{
+		pos.x = 0;
+		++pos.y;
+	}
+	while (pos.y + size.y > CellsCapacity().y)
+		m_container->Grow();
+	SetItem(itm, pos);
+}
+
 bool CUIDragDropListEx::SetItem(CUICellItem* itm, Fvector2 abs_pos) // start at cursor pos
 {
 	if (m_container->AddSimilar(itm))

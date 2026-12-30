@@ -16,10 +16,12 @@ struct Key
     // Match shared_str's native interned-address ordering, not a new alphabetic order.
     std::uintptr_t section = 0;
     std::uint16_t id = 0;
+    bool last = false; // COP_ENGINE_PATCH: COP-ENG-385 - actor bag only.
 };
 
 inline bool Before(const Key& a, const Key& b)
 {
+    if (a.last != b.last) return !a.last;
     if (a.width != b.width) return a.width > b.width;
     if (a.height != b.height) return a.height > b.height;
     if (a.group != b.group) return a.group < b.group;
@@ -61,11 +63,12 @@ public:
     }
 
     // Return at most one entry, including cancelled-entry cleanup.
-    bool Pop(std::uint16_t& id)
+    bool Pop(std::uint16_t& id, bool* last = nullptr)
     {
         if (Preparing() || heap.empty()) return false;
         std::pop_heap(heap.begin(), heap.end(), Later{});
         id = heap.back().id;
+        if (last) *last = heap.back().last;
         heap.pop_back();
         return pending.erase(id) != 0;
     }

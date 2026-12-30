@@ -120,6 +120,7 @@ public:
 			void EndItemBatch();
 			bool IsItemBatch() const { return m_itemBatch; }
 			virtual void	SetItem				(CUICellItem* itm); //auto
+					void	SetItemAtEnd		(CUICellItem* itm); // COP_ENGINE_PATCH: COP-ENG-385
 			virtual bool	SetItem				(CUICellItem* itm, Fvector2 abs_pos);  // start at cursor pos
 			virtual void	SetItem				(CUICellItem* itm, Ivector2 cell_pos); // start at cell
 					bool	CanSetItem			(CUICellItem* itm);

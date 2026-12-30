@@ -503,6 +503,13 @@ void CUIActorMenu::InitCellForSlot( u16 slot_idx )
 	//	helmet->ReloadBonesProtection();
 }
 
+// COP_ENGINE_PATCH: COP-ENG-385 - an opt-in placement rule, independent of
+// item type, icon size and the registry used by trading and the F1 catalog.
+static bool PlaceLastInActorBag(PIItem item)
+{
+	return READ_IF_EXISTS(pSettings, r_bool, item->object().cNameSect().c_str(), "inv_sort_last", false);
+}
+
 void CUIActorMenu::InitInventoryContents(CUIDragDropListEx* pBagList)
 {
 	ClearAllLists				();
@@ -543,6 +550,9 @@ void CUIActorMenu::InitInventoryContents(CUIDragDropListEx* pBagList)
 	}
 	std::sort					( ruck_list.begin(), ruck_list.end(), InventoryUtilities::GreaterRoomInRuck );
 
+	// Keep the existing sort order within each part, including stacks.
+	const auto notesBegin = std::stable_partition(ruck_list.begin(), ruck_list.end(),
+		[](PIItem item) { return !PlaceLastInActorBag(item); });
 	curr_list					= pBagList;
 
 	itb = ruck_list.begin();
@@ -554,7 +564,10 @@ void CUIActorMenu::InitInventoryContents(CUIDragDropListEx* pBagList)
 			continue;
 
 		CUICellItem* itm = create_cell_item( *itb );
-		curr_list->SetItem(itm);
+		if (itb >= notesBegin)
+			curr_list->SetItemAtEnd(itm);
+		else
+			curr_list->SetItem(itm);
 		if ( m_currMenuMode == mmTrade && m_pPartnerInvOwner )
 			ColorizeItem( itm, !CanMoveToPartner( *itb ) );
 
@@ -652,18 +665,24 @@ void CUIActorMenu::UpdateInventoryFill()
 				PIItem item = ResolveInventoryFillItem(index, id);
 				if (!item) return false;
 				key = InventoryUtilities::InventorySortKey(item);
+				key.last = index == 0 && PlaceLastInActorBag(item);
 				return true;
 			});
 		}
 		else
 		{
 			u16 id;
-			if (!queue.Pop(id)) continue;
+			bool last = false;
+			if (!queue.Pop(id, &last)) continue;
 			PIItem item = ResolveInventoryFillItem(index, id);
 			if (!item) continue;
 			CUIDragDropListEx* list = index == 0 ? m_pInventoryBagList : m_pDeadBodyBagList;
 			if (!batched[index]) { list->BeginItemBatch(); batched[index] = true; }
-			list->SetItem(create_cell_item(item, true));
+			CUICellItem* cell = create_cell_item(item, true);
+			if (last)
+				list->SetItemAtEnd(cell);
+			else
+				list->SetItem(cell);
 		}
 	}
 	if (batched[0]) m_pInventoryBagList->EndItemBatch();

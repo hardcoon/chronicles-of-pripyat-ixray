@@ -20,6 +20,7 @@ int main()
         {
             Key key;
             key.id = std::uint16_t(i);
+            key.last = i % 3 == 0;
             key.width = rng() % 5 + 1;
             key.height = rng() % 4 + 1;
             key.group = int(rng() % 12) - 2;
@@ -30,7 +31,13 @@ int main()
             q.Add(key.id);
             q.Add(key.id); // duplicate snapshot entries must not duplicate cells
         }
-        std::sort(expected.begin(), expected.end(), Before);
+        // COP_ENGINE_PATCH: COP-ENG-385 - compare asynchronous output against
+        // the synchronous size-first sort followed by a stable partition.
+        std::sort(expected.begin(), expected.end(), [](Key a, Key b) {
+            a.last = b.last = false;
+            return Before(a, b);
+        });
+        std::stable_partition(expected.begin(), expected.end(), [](const Key& k) { return !k.last; });
         unsigned prepared = 0;
         while (q.Preparing())
         {
@@ -43,7 +50,12 @@ int main()
         while (q.Busy())
         {
             std::uint16_t id;
-            if (q.Pop(id)) { check(id == expected.at(emitted).id); ++emitted; }
+            bool last = false;
+            if (q.Pop(id, &last)) {
+                check(id == expected.at(emitted).id);
+                check(last == expected.at(emitted).last);
+                ++emitted;
+            }
         }
         check(emitted == count);
         check(!q.Busy());
