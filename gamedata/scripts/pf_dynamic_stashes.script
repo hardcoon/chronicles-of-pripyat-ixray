@@ -1033,18 +1033,18 @@ end
 -- A reservation has no object yet (notably an undiscovered legendary
 -- stash). Once bound, use its live position, or its server position offline;
 -- a missing/reused physical ID must not emit a pulse from the old reservation.
-function impl.detector_slot_position(slot)
+function impl.detector_slot_position(slot, sim)
 	if not slot or not slot.point or not slot.state or slot.state.depleted then return nil end
 	if slot.id then
-		local box = alife():object(slot.id, true)
+		local box = (sim or alife()):object(slot.id, true)
 		local section = box and box:section_name() or nil
 		if not stash_sections[section] then return nil end
 		local client_box = level.object_by_id(slot.id)
 		if client_box then
 			if client_box:section() ~= section then return nil end
-			return client_box:position()
+			return client_box:position(), box
 		end
-		return box.position
+		return box.position, box
 	end
 	local point = slot.point.position
 	return vector():set(point[1], point[2], point[3])
@@ -1061,6 +1061,7 @@ function impl.nearest_detector_slot(actor_position, detector_data)
 	local nearest_ratio_sqr = math.huge
 	local reveal_slot = nil
 	local reveal_distance_sqr = math.huge
+	local sim
 	local function consider_slot(slot)
 		local tier = slot and tier_data[slot.tier] or nil
 		local slot_range = slot and detector_data.ranges[slot.tier] or nil
@@ -1070,7 +1071,9 @@ function impl.nearest_detector_slot(actor_position, detector_data)
 			(not tier.hint_required or slot.state.hinted or can_reveal)
 		if not slot or not slot.point or slot.state.depleted or not slot_range or
 			not available or impl.is_background_green_suppressed(slot) then return end
-		local position = impl.detector_slot_position(slot)
+		-- The simulator is shared only within this search. Re-read each moving box.
+		if slot.id and not sim then sim = alife() end
+		local position = impl.detector_slot_position(slot, sim)
 		if not position then return end
 		local distance_sqr = actor_position:distance_to_sqr(position)
 		local range_sqr = slot_range * slot_range
@@ -1125,12 +1128,15 @@ function impl.nearest_retrievable_slot(actor_position)
 	local nearest_distance_sqr = METAL_DETECTOR_DISTANCE_SQR + 1
 	for _, slot in pairs(slots) do
 		if slot and slot.point and slot.id and slot.state and not slot.state.depleted then
-			local distance_sqr = impl.position_distance_sqr(actor_position, slot.point)
 			local tier = tier_data[slot.tier]
 			local detector_accessible = tier and
 				(slot.state.discovered or not tier.hint_required)
-			if detector_accessible and
-				distance_sqr <= METAL_DETECTOR_DISTANCE_SQR and
+			-- The native search window enforces 3 m from the live box. Physics
+			-- can move it away from the saved point, including to another floor.
+			local box = detector_accessible and level.object_by_id(slot.id)
+			local distance_sqr = box and stash_sections[box:section()] and
+				actor_position:distance_to_sqr(box:position())
+			if distance_sqr and distance_sqr <= METAL_DETECTOR_DISTANCE_SQR and
 				(distance_sqr < nearest_distance_sqr or
 				(distance_sqr == nearest_distance_sqr and nearest_slot and
 					slot.index < nearest_slot.index)) then
@@ -1237,6 +1243,7 @@ function impl.build_mapping_cleanup_grid()
 end
 
 function impl.near_mapping_cleanup_point(position, grid)
+	local nearest_sqr
 	local cell_x = math.floor(position.x / MAPPING_CLEANUP_GRID_CELL_SIZE)
 	local cell_z = math.floor(position.z / MAPPING_CLEANUP_GRID_CELL_SIZE)
 	for query_x = cell_x - 1, cell_x + 1 do
@@ -1246,11 +1253,30 @@ function impl.near_mapping_cleanup_point(position, grid)
 				local bucket = column[query_z]
 				if bucket then
 					for _, point in ipairs(bucket) do
-						if impl.position_distance_sqr(position, point) <= FIND_DISTANCE_SQR then
-							return true
+						local d = impl.position_distance_sqr(position, point)
+						if d <= FIND_DISTANCE_SQR and (not nearest_sqr or d < nearest_sqr) then
+							nearest_sqr = d
 						end
 					end
 				end
+			end
+		end
+	end
+	return nearest_sqr ~= nil, nearest_sqr
+end
+
+-- Some current points lie inside an old mapping prop's cleanup radius.
+-- Before rebinding, keep the box only if it is closer to its saved point
+-- than to any old prop. An actual legacy box must still be removed.
+function impl.matches_saved_stash(position, section, saved_state, legacy_sqr)
+	local saved_slots = type(saved_state) == "table" and saved_state.slots
+	if type(saved_slots) ~= "table" then return false end
+	for _, saved in pairs(saved_slots) do
+		if type(saved) == "table" and not saved.depleted and
+			(not saved.container_model or saved.container_model == section) then
+			local point = candidate_by_id[tonumber(saved.point)]
+			if point and impl.position_distance_sqr(position, point) < legacy_sqr then
+				return true
 			end
 		end
 	end
@@ -1259,6 +1285,8 @@ end
 
 function impl.cleanup_legacy_stashes()
 	if legacy_cleanup_done then return end
+	local root = alife_storage_manager.get_state()
+	local saved_state = root and root[EXTERNAL_STATE_KEY] or nil
 	local remove_ids = {}
 	local remove_seen = {}
 	local mapping_grid = impl.build_mapping_cleanup_grid()
@@ -1277,7 +1305,9 @@ function impl.cleanup_legacy_stashes()
 			end
 		end
 		if not remove and stash_sections[section] then
-			remove = impl.near_mapping_cleanup_point(object.position, mapping_grid)
+			local position = object.position
+			local near, legacy_sqr = impl.near_mapping_cleanup_point(position, mapping_grid)
+			remove = near and not impl.matches_saved_stash(position, section, saved_state, legacy_sqr)
 		end
 		if remove and not remove_seen[object.id] then
 			remove_seen[object.id] = true
@@ -1287,8 +1317,6 @@ function impl.cleanup_legacy_stashes()
 	for _, id in ipairs(remove_ids) do impl.release_object(id) end
 	-- Remove the temporary guaranteed-test-cache state from saves in which that
 	-- container had already materialized or fired.
-	local root = alife_storage_manager.get_state()
-	local saved_state = root and root[EXTERNAL_STATE_KEY] or nil
 	if type(saved_state) == "table" then
 		saved_state.debug_ambush_stash_id = nil
 		saved_state.debug_ambush_triggered = nil
@@ -3484,7 +3512,6 @@ end
 
 function impl.apply_slot_item_conditions(box, slot)
 	if not box or not slot or slot.conditions_applied then return end
-	local protect_player_items = impl.stash_protects_player_items(box)
 	local targets = {}
 	for _, entry in ipairs(slot.state.loot_manifest or {}) do
 		if entry.condition then
@@ -3493,6 +3520,9 @@ function impl.apply_slot_item_conditions(box, slot)
 			table.insert(list, entry.condition)
 		end
 	end
+	-- A later manifest can still add a wear target, so leave the flag untouched.
+	if not next(targets) then return end
+	local protect_player_items = impl.stash_protects_player_items(box)
 	local seen = {}
 	local pending = false
 	for child_id in alife():get_children(box) do
@@ -5986,7 +6016,10 @@ function impl.update_slot(slot, actor_position, allow_materialize)
 		impl.ensure_ghost_city_note(slot, box)
 		impl.ensure_pripyat_city_note(slot, box)
 		impl.ensure_photo_card(slot, box)
-		if slot.loot_materialized then impl.apply_slot_item_conditions(box, slot) end
+		-- No client children while offline. Retry on return and always check on open.
+		if slot.loot_materialized and not slot.conditions_applied and box.online ~= false then
+			impl.apply_slot_item_conditions(box, slot)
+		end
 		impl.update_slot_marker(slot, actor_position, true, false)
 		if slot.state.discovered then return true, materialized end
 	end
@@ -6018,7 +6051,9 @@ function update()
 	local notes = rawget(_G, "pf_photographer_notes")
 	if notes and notes.reconcile_reward then notes.reconcile_reward(impl.spawn_item) end
 	local hacking = rawget(_G, "lz_pda_hacking")
-	if hacking and hacking.scan_actor_usb_inventory then
+	if hacking and hacking.sync_actor_usb_levels then
+		hacking.sync_actor_usb_levels()
+	elseif hacking and hacking.scan_actor_usb_inventory then
 		hacking.scan_actor_usb_inventory()
 	end
 
@@ -6028,7 +6063,9 @@ function update()
 	impl.find_existing_objects()
 	actor_position = actor_position or db.actor:position()
 	impl.update_stash_markers(now, actor_position)
-	local current_physical = impl.retire_far_undiscovered(actor_position)
+	-- Snapshot the three native vector fields once for this synchronous pass.
+	local origin = { x = actor_position.x, y = actor_position.y, z = actor_position.z }
+	local current_physical = impl.retire_far_undiscovered(origin)
 	impl.cleanup_checked_sources()
 	local discovered_any = false
 	local materialization_budget = MAX_MATERIALIZATIONS_PER_UPDATE
@@ -6037,7 +6074,7 @@ function update()
 		local allow_materialize = materialization_budget > 0 and
 			current_physical < MAX_PHYSICAL_STASHES
 		local is_discovered, materialized = impl.update_slot(
-			slot, actor_position, allow_materialize
+			slot, origin, allow_materialize
 		)
 		if materialized then
 			materialization_budget = materialization_budget - 1
