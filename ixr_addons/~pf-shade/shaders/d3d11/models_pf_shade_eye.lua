@@ -1,5 +1,5 @@
 function normal(shader, t_base, t_second, t_detail)
-    shader:begin("pf_shade_eye", "base_lplanes")
+    shader:begin("pf_shade_eye", "pf_shade_eye")
         :fog(false)
         :zb(true, false)
         :blend(true, blend.srcalpha, blend.one)
